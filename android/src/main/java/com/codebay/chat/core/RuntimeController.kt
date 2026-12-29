@@ -5,9 +5,8 @@ import com.codebay.chat.HttpFailure
 /** Coordinates runtime snapshots, pending approvals/elicitations, queue and message actions. */
 class RuntimeController(private val vm: ChatViewModel) {
     private val api = RuntimeApi { action, args -> vm.callRuntimeRaw(action, args) }
-    private val inflight = HashSet<String>()
+    private val inflight = HashMap<String, Int>()
     private var lastPollAt = 0L
-    private var overviewIndex = 0
 
     private val rt: RuntimeUiState get() = vm.state.runtime
 
@@ -67,7 +66,8 @@ class RuntimeController(private val vm: ChatViewModel) {
 
     fun poll() {
         val state = vm.state
-        if (!state.active || state.unpairing || inflight.isNotEmpty()) return
+        val gen = vm.currentRuntimeGeneration()
+        if (!state.active || state.unpairing || inflight.values.any { it == gen }) return
         val now = System.currentTimeMillis()
         if (now - lastPollAt < 2500L) return
         lastPollAt = now
@@ -77,11 +77,80 @@ class RuntimeController(private val vm: ChatViewModel) {
             return
         }
         if (state.screen != Screen.Home && state.screen != Screen.Contacts) return
-        val groups = state.convs.map { it.channelId }.filter { it.isNotEmpty() }.distinct()
-        if (groups.isEmpty()) return
-        val gid = groups[overviewIndex % groups.size]
-        overviewIndex = (overviewIndex + 1) % groups.size
-        refresh(gid, silent = true)
+        refreshOverview(silent = true)
+    }
+
+    fun refreshOverview(silent: Boolean = true) {
+        if (vm.guardRuntimeUnauthorized()) return
+        val key = "__overview__"
+        val gen = vm.currentRuntimeGeneration()
+        if (inflight[key] == gen) return
+        inflight[key] = gen
+        if (!silent) update { it.copy(loading = true, error = "") }
+        vm.launchRuntime {
+            try {
+                val overview = api.snapshot()
+                if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
+                val state = vm.state
+                val groupIds = LinkedHashSet<String>()
+                for (group in state.groups) {
+                    if (group.id.isNotEmpty()) groupIds.add(group.id)
+                }
+                for (conv in state.convs) {
+                    if (conv.channelId.isNotEmpty()) groupIds.add(conv.channelId)
+                }
+                for (topic in overview.topics.values) {
+                    if (topic.groupId.isNotEmpty()) groupIds.add(topic.groupId)
+                }
+                for (pending in overview.pending) {
+                    if (pending.groupId.isNotEmpty()) groupIds.add(pending.groupId)
+                }
+                val next = LinkedHashMap<String, RuntimeSnapshotDto>(groupIds.size)
+                for (gid in groupIds) {
+                    val topics = overview.topics.filterValues { it.groupId == gid }
+                    val pending = overview.pending.filter { it.groupId == gid }
+                    val hosts = state.members.values
+                        .filter { (it.group == gid || it.dmId == gid) && it.host.isNotEmpty() }
+                        .map { it.host }
+                        .toSet()
+                    val remote = overview.remote.filter { hosts.contains(it.host) }
+                    next[gid] = RuntimeSnapshotDto(
+                        runningCount = overview.runningCount,
+                        topics = topics,
+                        remote = remote,
+                        pending = pending,
+                        updatedAt = overview.updatedAt,
+                    )
+                }
+                update {
+                    it.copy(
+                        snapshots = next,
+                        loading = false,
+                        error = "",
+                    )
+                }
+            } catch (err: Exception) {
+                if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
+                if (err is HttpFailure && err.status == 401) {
+                    vm.onRuntimeUnauthorized()
+                    return@launchRuntime
+                }
+                if (err is HttpFailure && err.status == 400) {
+                    val groups = vm.state.convs.map { it.channelId }.filter { it.isNotEmpty() }.distinct()
+                    for (gid in groups) refresh(gid, silent = true)
+                    return@launchRuntime
+                }
+                val msg = errorMessage(err, Loc.t("加载运行状态失败", "Failed to load runtime status"))
+                if (!silent) {
+                    update { it.copy(loading = false, error = msg) }
+                    vm.showRuntimeToast(msg)
+                } else {
+                    update { it.copy(loading = false, error = if (it.snapshots.isEmpty()) msg else it.error) }
+                }
+            } finally {
+                if (inflight[key] == gen) inflight.remove(key)
+            }
+        }
     }
 
     fun ensure(groupId: String, topicId: String = "") {
@@ -95,9 +164,9 @@ class RuntimeController(private val vm: ChatViewModel) {
     fun refresh(groupId: String, topicId: String = "", silent: Boolean = false) {
         if (groupId.isEmpty() || vm.guardRuntimeUnauthorized()) return
         val key = "$groupId|$topicId"
-        if (inflight.contains(key)) return
-        inflight.add(key)
         val gen = vm.currentRuntimeGeneration()
+        if (inflight[key] == gen) return
+        inflight[key] = gen
         if (!silent) update { it.copy(loading = true, error = "") }
         vm.launchRuntime {
             try {
@@ -124,7 +193,7 @@ class RuntimeController(private val vm: ChatViewModel) {
                     update { it.copy(loading = false, error = if (it.snapshots.isEmpty()) msg else it.error) }
                 }
             } finally {
-                inflight.remove(key)
+                if (inflight[key] == gen) inflight.remove(key)
             }
         }
     }
@@ -155,6 +224,7 @@ class RuntimeController(private val vm: ChatViewModel) {
                 editOriginal = "",
                 editText = "",
                 editHasImages = false,
+                editConfirmedThrough = 0L,
                 editError = "",
                 elicitTarget = null,
                 elicitValues = emptyMap(),
@@ -219,7 +289,11 @@ class RuntimeController(private val vm: ChatViewModel) {
 
     fun openElicit(pending: RuntimePendingDto) {
         val values = LinkedHashMap<String, String>()
-        for (field in pending.fields) values[field.name] = ""
+        if (pending.fields.isEmpty()) {
+            values["answer"] = ""
+        } else {
+            for (field in pending.fields) values[field.name] = ""
+        }
         update {
             it.copy(
                 sheet = RuntimeSheet.Elicit,
@@ -255,6 +329,14 @@ class RuntimeController(private val vm: ChatViewModel) {
     private fun buildElicitContent(pending: RuntimePendingDto): Pair<Map<String, Any?>?, String> {
         val content = LinkedHashMap<String, Any?>()
         val current = rt
+        if (pending.fields.isEmpty()) {
+            val answer = current.elicitValues["answer"].orEmpty().trim()
+            if (answer.isEmpty()) {
+                return null to Loc.t("请输入回答内容", "Enter your answer")
+            }
+            content["answer"] = answer
+            return content to ""
+        }
         for (field in pending.fields) {
             if (field.options.isNotEmpty()) {
                 if (field.multi) {
@@ -271,7 +353,9 @@ class RuntimeController(private val vm: ChatViewModel) {
                     if (field.required && value.isBlank()) {
                         return null to Loc.t("请选择「${field.title}」", "Select \"${field.title}\"")
                     }
-                    if (value.isNotEmpty()) content[field.name] = value
+                    if (value.isNotEmpty()) {
+                        content[field.name] = if (field.type == "boolean") value == "true" else value
+                    }
                 }
             } else {
                 val value = current.elicitValues[field.name].orEmpty()
@@ -427,6 +511,7 @@ class RuntimeController(private val vm: ChatViewModel) {
                         if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
                         doneConfirm(gen)
                         vm.showRuntimeToast(Loc.t("已中断话题生成", "Topic generation stopped"))
+                        vm.refreshRuntimeMessages()
                         refresh(pending.groupId, silent = true)
                     }
                     RuntimeConfirmKind.CancelMember -> {
@@ -434,6 +519,7 @@ class RuntimeController(private val vm: ChatViewModel) {
                         if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
                         doneConfirm(gen)
                         vm.showRuntimeToast(Loc.t("已中断成员生成", "Member generation stopped"))
+                        vm.refreshRuntimeMessages()
                         refresh(pending.groupId, silent = true)
                     }
                     RuntimeConfirmKind.ResetMember -> {
@@ -534,6 +620,7 @@ class RuntimeController(private val vm: ChatViewModel) {
                 editOriginal = message.text,
                 editText = message.text,
                 editHasImages = message.images.isNotEmpty(),
+                editConfirmedThrough = vm.latestMessageId(groupId, topicId),
                 editError = "",
                 elicitTarget = null,
                 busy = false,
@@ -570,6 +657,7 @@ class RuntimeController(private val vm: ChatViewModel) {
                     current.editTargetId,
                     current.editOriginal,
                     text,
+                    confirmedThrough = current.editConfirmedThrough,
                 )
                 if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
                 update { it.copy(busy = false) }

@@ -369,6 +369,9 @@ func mobileMessageFields(m channels.Message) map[string]any {
 		"sender_name": m.SenderName, "sender_handle": m.SenderHandle, "sender_remote": m.SenderRemote,
 		"text": m.Text, "status": m.Status, "created_at": m.CreatedAt,
 	}
+	if m.Source != "" {
+		fields["source"] = m.Source
+	}
 	if tools, total := mobileTools(m.Tools); total > 0 {
 		fields["tools"] = tools
 		fields["tool_count"] = total

@@ -178,6 +178,8 @@ class ChatViewModel internal constructor(
     )
         private set
 
+    val runtimeActions: RuntimeController by lazy { RuntimeController(this) }
+
     init {
         restoreSession()
         viewModelScope.launch {
@@ -1309,6 +1311,9 @@ class ChatViewModel internal constructor(
             selfAvatar = inbox.selfAvatar,
             seen = seen,
         )
+        if (state.active && !ChatHelpers.showingMessages(state)) {
+            runtimeActions.refreshOverview(silent = true)
+        }
     }
 
     private fun latestPreview(key: String): PreviewDto? {
@@ -1532,7 +1537,12 @@ class ChatViewModel internal constructor(
         if (showingMessages) {
             generation++
             bridge = null
-            state = state.copy(active = false, variant = Variant.Unauthorized, overlay = Overlay.None)
+            state = state.copy(
+                active = false,
+                variant = Variant.Unauthorized,
+                overlay = Overlay.None,
+                runtime = state.runtime.copy(sheet = RuntimeSheet.None, confirm = null, busy = false),
+            )
         } else {
             resetSession(Screen.Connect)
             toast(Loc.t("会话已失效，请重新扫码", "Session expired. Please scan again."))
@@ -2525,6 +2535,7 @@ class ChatViewModel internal constructor(
             state.screen != Screen.FilePreview &&
             state.screen != Screen.MemberEditor &&
             state.memberMgmt.sheet == MemberSheetState.None &&
+            state.runtime.sheet == RuntimeSheet.None &&
             focusedInputs.isEmpty()
         ) {
             refresh()
@@ -2532,8 +2543,6 @@ class ChatViewModel internal constructor(
     }
 
     val memberActions: MemberController by lazy { MemberController(this) }
-
-    val runtimeActions: RuntimeController by lazy { RuntimeController(this) }
 
     internal fun currentRuntimeGeneration(): Int = generation
 
@@ -2556,6 +2565,16 @@ class ChatViewModel internal constructor(
 
     internal fun refreshRuntimeMessages() {
         if (ChatHelpers.showingMessages(state)) loadMessages(false, true)
+    }
+
+    internal fun latestMessageId(groupId: String, topicId: String): Long {
+        var maxId = 0L
+        for ((key, route) in state.routes) {
+            if (route.groupId != groupId || route.topicId != topicId) continue
+            val pageMax = state.pages[key]?.list?.maxOfOrNull { it.id } ?: 0L
+            if (pageMax > maxId) maxId = pageMax
+        }
+        return maxId
     }
 
     internal fun currentMemberGeneration(): Int = generation

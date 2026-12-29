@@ -409,3 +409,40 @@ func TestMobileToolsCountAndWindow(t *testing.T) {
 		t.Fatal("accepted missing message")
 	}
 }
+
+func TestMobilePageProjectionIncludesSource(t *testing.T) {
+	store, err := channels.Open(filepath.Join(t.TempDir(), "chat.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := &Service{store: store}
+	ch, err := store.CreateChannel(channels.Channel{ProjectKey: "demo", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := ch.Topics[0].ID
+	msg, err := store.AppendMessage(channels.Message{
+		ChannelID:  ch.ID,
+		TopicID:    topic,
+		SenderType: channels.SenderUser,
+		Source:     channels.SourceCodeBayUI,
+		Status:     channels.MessageDone,
+		Text:       "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]any{"topic_id": topic, "mobile": true, "anchor": msg.ID, "limit": 50})
+	page, err := svc.messagesPage(context.Background(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"source":"codebay_ui"`) {
+		t.Fatalf("mobile page missing source field: %s", raw)
+	}
+}

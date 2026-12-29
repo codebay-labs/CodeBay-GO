@@ -21,6 +21,7 @@ data class RuntimeMemberDto(
 )
 
 data class RuntimeTopicDto(
+    val groupId: String = "",
     val paused: Boolean = false,
     val members: Map<String, RuntimeMemberDto> = emptyMap(),
 )
@@ -102,6 +103,7 @@ data class RuntimeUiState(
     val editOriginal: String = "",
     val editText: String = "",
     val editHasImages: Boolean = false,
+    val editConfirmedThrough: Long = 0L,
     val editError: String = "",
     val confirm: RuntimeConfirm? = null,
     val elicitTarget: RuntimePendingDto? = null,
@@ -203,6 +205,7 @@ object RuntimeApiParsing {
             }
             if (topicId.isNotEmpty()) {
                 topics[topicId] = RuntimeTopicDto(
+                    groupId = row.optString("group_id")?.trim().orEmpty(),
                     paused = row.optBool("paused", false),
                     members = members,
                 )
@@ -291,15 +294,22 @@ object RuntimeHelpers {
     }
 
     fun memberRuntime(state: ChatUiState, member: MemberView): RuntimeMemberDto? {
-        val snapshot = snapshot(state, member.group) ?: return null
+        val groupIds = buildList {
+            if (member.group.isNotEmpty()) add(member.group)
+            val dmId = member.dmId.orEmpty()
+            if (dmId.isNotEmpty() && dmId != member.group) add(dmId)
+        }
         var best: RuntimeMemberDto? = null
         var bestPriority = 0
-        for (topic in snapshot.topics.values) {
-            val runtime = topic.members[member.id] ?: continue
-            val score = priority(runtime)
-            if (score > bestPriority) {
-                best = runtime
-                bestPriority = score
+        for (groupId in groupIds) {
+            val snapshot = snapshot(state, groupId) ?: continue
+            for (topic in snapshot.topics.values) {
+                val runtime = topic.members[member.id] ?: continue
+                val score = priority(runtime)
+                if (score > bestPriority) {
+                    best = runtime
+                    bestPriority = score
+                }
             }
         }
         return best

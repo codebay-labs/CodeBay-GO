@@ -142,6 +142,15 @@ class RuntimeControlTest {
 
         RuntimeBridgeActions.dispatch(
             "runtime",
+            emptyMap(),
+            req,
+            enc,
+        )
+        assertEquals("runtime", calls.last().first)
+        assertNull(calls.last().second)
+
+        RuntimeBridgeActions.dispatch(
+            "runtime",
             mapOf("group_id" to "g1", "topic_id" to "t1"),
             req,
             enc,
@@ -271,6 +280,14 @@ class RuntimeControlTest {
         val req: (String, Map<String, Any?>?) -> JValue = { _, _ -> Json.parse("""{"ok":true}""") }
         val enc: (String) -> String = { it }
         var failed = false
+        try {
+            RuntimeBridgeActions.dispatch("runtime", mapOf("topic_id" to "t1"), req, enc)
+        } catch (_: IllegalArgumentException) {
+            failed = true
+        }
+        assertTrue(failed)
+
+        failed = false
         try {
             RuntimeBridgeActions.dispatch("runtime", mapOf("group_id" to ""), req, enc)
         } catch (_: IllegalArgumentException) {
@@ -524,6 +541,137 @@ class RuntimeControlTest {
         vm.runtimeActions.refresh("g1", silent = false)
         settle()
         assertNull(sessions.saved)
+    }
+
+    @Test
+    fun overviewFreeTextBooleanAndConfirmedThrough() {
+        val sessions = StaticSessions(SavedSession(endpoint, token, fp))
+        val actionsSeen = mutableListOf<Pair<String, Map<String, Any?>>>()
+        val overviewJson = """
+            {
+              "running_count": 1,
+              "topics": {
+                "t1": {
+                  "group_id": "g1",
+                  "paused": false,
+                  "members": {"m1": {"state": "running"}}
+                },
+                "t2": {
+                  "group_id": "g2",
+                  "paused": false,
+                  "members": {"m2": {"state": "needs_input"}}
+                }
+              },
+              "remote": [
+                {"host": "dev-server", "connected": false, "reconnecting": true, "error": "down"},
+                {"host": "other-server", "connected": false, "error": "unrelated"}
+              ],
+              "pending": [
+                {
+                  "group_id": "g1",
+                  "topic_id": "t1",
+                  "member_id": "m1",
+                  "kind": "elicit",
+                  "request_id": 11,
+                  "title": "Free text question"
+                },
+                {
+                  "group_id": "g2",
+                  "topic_id": "t2",
+                  "member_id": "m2",
+                  "kind": "elicit",
+                  "request_id": 12,
+                  "title": "Confirm action",
+                  "fields": [
+                    {"name": "confirm", "title": "Confirm", "type": "boolean", "required": true, "options": ["true", "false"]}
+                  ]
+                }
+              ],
+              "updated_at": 1700000200000
+            }
+        """.trimIndent()
+        val transport = ChatTransport { _, action, args ->
+            actionsSeen.add(action to args)
+            when (action) {
+                "inbox" -> Json.parse(
+                    """{"groups":[
+                        {"id":"g1","kind":"group","name":"Remote Team","members":[{"id":"m1","handle":"dev","name":"Dev","remote":"dev-server","agent_kind":"claudeCode","enabled":true}]},
+                        {"id":"g2","kind":"group","name":"Local Team","members":[{"id":"m2","handle":"qa","name":"QA","agent_kind":"codex","enabled":true}]}
+                    ],"topics":{
+                        "g1":[{"id":"t1","title":"Main","is_main":true}],
+                        "g2":[{"id":"t2","title":"Main","is_main":true}]
+                    },"previews":{}}""",
+                )
+                "messages" -> Json.parse(
+                    """{"messages":[
+                        {"id":42,"kind":"user","sender":"You","text":"old","status":"done","editable":true},
+                        {"id":99,"kind":"member","sender":"Dev","text":"reply","status":"done"}
+                    ],"has_more":false}""",
+                )
+                "runtime" -> Json.parse(overviewJson)
+                "message_edit" -> Json.parse("""{"ok":true,"message_id":42}""")
+                else -> Json.parse("""{"ok":true}""")
+            }
+        }
+        val vm = ChatViewModel(
+            EmptyPrefs(),
+            sessions,
+            null,
+            null,
+            null,
+            null,
+            NoopUpdateHttp,
+            transport,
+            NoopPairing,
+            { it() },
+            dispatcher,
+            null,
+        )
+        settle()
+
+        // applyIndex triggers overview refresh automatically.
+        assertEquals(2, RuntimeHelpers.totalPending(vm.state))
+        assertEquals(1, RuntimeHelpers.pendingForGroup(vm.state, "g1").size)
+        assertEquals(1, RuntimeHelpers.pendingForGroup(vm.state, "g2").size)
+        assertEquals(listOf("dev-server"), RuntimeHelpers.disconnectedRemote(vm.state, "g1").map { it.host })
+        assertTrue(RuntimeHelpers.disconnectedRemote(vm.state, "g2").isEmpty())
+
+        // Free-text elicit with empty fields requires a non-blank answer.
+        val freeText = RuntimeHelpers.pendingForGroup(vm.state, "g1").single()
+        vm.runtimeActions.openElicit(freeText)
+        vm.runtimeActions.submitElicit()
+        settle()
+        assertTrue(vm.state.runtime.elicitError.isNotEmpty())
+        vm.runtimeActions.updateElicitValue("answer", "looks good")
+        vm.runtimeActions.submitElicit()
+        settle()
+        val freeCall = actionsSeen.last { it.first == "runtime_elicit" }.second
+        assertEquals("accept", freeCall["action"])
+        assertEquals(mapOf("answer" to "looks good"), freeCall["content"])
+
+        // Boolean elicit submits a real Boolean instead of a String.
+        val boolElicit = RuntimeHelpers.pendingForGroup(vm.state, "g2").single()
+        vm.runtimeActions.openElicit(boolElicit)
+        vm.runtimeActions.toggleElicitOption("confirm", "true", false)
+        vm.runtimeActions.submitElicit()
+        settle()
+        val boolCall = actionsSeen.last { it.first == "runtime_elicit" }.second
+        val boolContent = boolCall["content"] as Map<*, *>
+        assertTrue(boolContent["confirm"] is Boolean)
+        assertEquals(true, boolContent["confirm"])
+
+        // Edit forwards confirmed_through derived from the loaded topic page.
+        vm.openGroup("g1")
+        settle()
+        val editable = MessageDto(id = 42L, kind = "user", text = "old", status = "done", editable = true)
+        vm.runtimeActions.openEdit("g1", "t1", editable)
+        assertEquals(99L, vm.state.runtime.editConfirmedThrough)
+        vm.runtimeActions.updateEditText("new")
+        vm.runtimeActions.submitEdit()
+        settle()
+        val editCall = actionsSeen.last { it.first == "message_edit" }.second
+        assertEquals(99L, editCall["confirmed_through"])
+        assertEquals(0L, vm.state.runtime.editConfirmedThrough)
     }
 
     private class StaticSessions(var saved: SavedSession?) : SessionStore {

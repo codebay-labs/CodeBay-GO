@@ -1566,6 +1566,7 @@ private fun GroupTopics(
 @Composable
 private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm: ChatViewModel) {
     val resolved = topic.status == "resolved"
+    val pendingCount = RuntimeHelpers.pendingForTopic(state, topic.groupId, topic.rawId).size
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1605,6 +1606,12 @@ private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (topic.time.isNotEmpty()) {
                 AppText(topic.time, color = palette.text3, size = 11.sp)
+            }
+            if (pendingCount > 0) {
+                RuntimePendingBadge(
+                    pendingCount,
+                    Modifier.testTag("runtime-pending-topic-${topic.id}"),
+                )
             }
             when {
                 topic.unread > 0 -> UnreadBadge(

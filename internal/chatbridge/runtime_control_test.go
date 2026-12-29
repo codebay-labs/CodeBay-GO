@@ -156,7 +156,15 @@ func TestRuntimeSnapshotRoute(t *testing.T) {
 	}
 
 	assertError(t, request(server, http.MethodPost, "/v1/runtime", "{}", nil), http.StatusMethodNotAllowed)
-	assertError(t, request(server, http.MethodGet, "/v1/runtime", "", nil), http.StatusBadRequest)
+	rec = request(server, http.MethodGet, "/v1/runtime", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("overview status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if backend.views[len(backend.views)-1] != "/" {
+		t.Fatalf("overview view key = %q, want /", backend.views[len(backend.views)-1])
+	}
+	assertError(t, request(server, http.MethodGet, "/v1/runtime?group_id=", "", nil), http.StatusBadRequest)
+	assertError(t, request(server, http.MethodGet, "/v1/runtime?topic_id="+testTopicID, "", nil), http.StatusBadRequest)
 	assertError(t, request(server, http.MethodGet, "/v1/runtime?group_id="+testGroupID+"&topic_id=missing", "", nil), http.StatusNotFound)
 	assertError(t, request(server, http.MethodGet, "/v1/runtime?group_id=missing", "", nil), http.StatusNotFound)
 	assertError(t, request(server, http.MethodGet, "/v1/runtime?group_id="+testGroupID+"&extra=1", "", nil), http.StatusBadRequest)
@@ -287,8 +295,21 @@ func TestRuntimeIPCMappingAndFiltering(t *testing.T) {
 		case "channels.get":
 			return map[string]any{
 				"id": "g1", "kind": "group", "name": "Team",
-				"members": []map[string]any{{"id": "m1", "handle": "dev"}, {"id": "m2", "handle": "qa"}},
+				"members": []map[string]any{{"id": "m1", "handle": "dev", "remote": "dev-box"}, {"id": "m2", "handle": "qa"}},
 				"topics":  []map[string]any{{"id": "t1", "title": "One"}, {"id": "t2", "title": "Two"}},
+			}, nil
+		case "channels.list":
+			return []map[string]any{
+				{
+					"id": "g1", "kind": "group", "name": "Team",
+					"members": []map[string]any{{"id": "m1", "handle": "dev", "remote": "dev-box"}, {"id": "m2", "handle": "qa"}},
+					"topics":  []map[string]any{{"id": "t1", "title": "One"}, {"id": "t2", "title": "Two"}},
+				},
+				{
+					"id": "g2", "kind": "dm", "name": "Review",
+					"members": []map[string]any{{"id": "m3", "handle": "reviewer"}},
+					"topics":  []map[string]any{{"id": "t3", "title": "DM"}},
+				},
 			}, nil
 		case "channels.runtime.snapshot":
 			return map[string]any{
@@ -304,15 +325,22 @@ func TestRuntimeIPCMappingAndFiltering(t *testing.T) {
 						"intruder": map[string]any{"State": "running"},
 					}},
 					"t2": map[string]any{"paused": false, "members": map[string]any{"m2": map[string]any{"State": "idle"}}},
+					"t3": map[string]any{"paused": false, "members": map[string]any{"m3": map[string]any{"State": "running"}}},
+					"tX": map[string]any{"paused": false, "members": map[string]any{"mX": map[string]any{"State": "running"}}},
 				},
 			}, nil
 		case "channels.remote.status":
-			return map[string]any{"dev-box": map[string]any{"host": "dev-box", "connected": false, "reconnecting": true, "error": "down"}}, nil
+			return map[string]any{
+				"dev-box":   map[string]any{"host": "dev-box", "connected": false, "reconnecting": true, "error": "down"},
+				"other-box": map[string]any{"host": "other-box", "connected": false, "error": "unrelated"},
+			}, nil
 		case "channels.pendingInputs":
 			return map[string]any{"inputs": []map[string]any{
 				{"channel_id": "g1", "topic_id": "t1", "member_id": "m1", "kind": "permission", "request_id": 3, "title": "Run", "detail": strings.Repeat("d", 5000), "options": []map[string]any{{"id": "allow_once", "name": "允许一次", "kind": "allow_once"}}},
 				{"channel_id": "g1", "topic_id": "t2", "member_id": "m2", "kind": "elicit", "request_id": 4, "title": "Q", "fields": []map[string]any{{"name": "a", "title": "A", "type": "string"}}},
+				{"channel_id": "g2", "topic_id": "t3", "member_id": "m3", "kind": "permission", "request_id": 6, "title": "Approve DM"},
 				{"channel_id": "g1", "topic_id": "t1", "member_id": "intruder", "kind": "permission", "request_id": 5, "title": "Nope"},
+				{"channel_id": "gX", "topic_id": "tX", "member_id": "mX", "kind": "permission", "request_id": 7, "title": "Unauthorized"},
 			}}, nil
 		}
 		return map[string]any{"ok": true, "message_id": 42}, nil
@@ -321,12 +349,15 @@ func TestRuntimeIPCMappingAndFiltering(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), "/secret/path") || strings.Contains(rec.Body.String(), "intruder") || strings.Contains(rec.Body.String(), `"t2"`) {
+	if strings.Contains(rec.Body.String(), "/secret/path") || strings.Contains(rec.Body.String(), "intruder") || strings.Contains(rec.Body.String(), `"t2"`) || strings.Contains(rec.Body.String(), "other-box") {
 		t.Fatalf("runtime leaked data: %s", rec.Body.String())
 	}
 	var view RuntimeView
 	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
 		t.Fatalf("body: %v", err)
+	}
+	if view.Topics["t1"].GroupID != "g1" {
+		t.Fatalf("topic group_id = %q, want g1", view.Topics["t1"].GroupID)
 	}
 	m1 := view.Topics["t1"].Members["m1"]
 	if m1.State != "running" || m1.ActiveMsgID != 11 || m1.StartedAt != 1700000000000 || len(m1.LastError) > maxRuntimeErrorBytes+4 {
@@ -335,11 +366,32 @@ func TestRuntimeIPCMappingAndFiltering(t *testing.T) {
 	if len(m1.Queue) != 1 || len(m1.Queue[0].Text) > maxRuntimeQueueBytes+4 {
 		t.Fatalf("queue = %+v", m1.Queue)
 	}
-	if len(view.Remote) != 1 || view.Remote[0].Connected || !view.Remote[0].Reconnecting {
+	if len(view.Remote) != 1 || view.Remote[0].Host != "dev-box" || view.Remote[0].Connected || !view.Remote[0].Reconnecting {
 		t.Fatalf("remote = %+v", view.Remote)
 	}
 	if len(view.Pending) != 1 || view.Pending[0].RequestID != 3 || len(view.Pending[0].Detail) > maxRuntimeDetailBytes+4 {
 		t.Fatalf("pending = %+v", view.Pending)
+	}
+	// Overview mode spans authorized channels and drops unrelated hosts/topics.
+	ovRec := request(server, http.MethodGet, "/v1/runtime", "", nil)
+	if ovRec.Code != http.StatusOK {
+		t.Fatalf("overview status=%d body=%s", ovRec.Code, ovRec.Body.String())
+	}
+	if strings.Contains(ovRec.Body.String(), "other-box") || strings.Contains(ovRec.Body.String(), "intruder") || strings.Contains(ovRec.Body.String(), `"tX"`) || strings.Contains(ovRec.Body.String(), `"gX"`) {
+		t.Fatalf("overview leaked data: %s", ovRec.Body.String())
+	}
+	var overview RuntimeView
+	if err := json.Unmarshal(ovRec.Body.Bytes(), &overview); err != nil {
+		t.Fatalf("overview body: %v", err)
+	}
+	if overview.Topics["t1"].GroupID != "g1" || overview.Topics["t3"].GroupID != "g2" {
+		t.Fatalf("overview topics = %+v", overview.Topics)
+	}
+	if len(overview.Remote) != 1 || overview.Remote[0].Host != "dev-box" {
+		t.Fatalf("overview remote = %+v", overview.Remote)
+	}
+	if len(overview.Pending) != 3 || overview.Pending[0].GroupID != "g1" || overview.Pending[2].GroupID != "g2" {
+		t.Fatalf("overview pending = %+v", overview.Pending)
 	}
 	calls = fake.Calls()
 	if len(calls) < 4 {

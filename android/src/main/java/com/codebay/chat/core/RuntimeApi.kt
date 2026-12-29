@@ -101,16 +101,22 @@ object RuntimeBridgeActions {
         encodeQuery: (String) -> String,
     ): JValue = when (action) {
         "runtime" -> {
-            val groupId = requireId(args, "group_id")
+            val hasGroup = args.containsKey("group_id") && args["group_id"] != null
             val topicId = (args["topic_id"] as? String).orEmpty()
-            val path = buildString {
-                append("runtime?group_id=").append(encodeQuery(groupId))
-                if (topicId.isNotEmpty()) {
-                    requireId(args, "topic_id")
-                    append("&topic_id=").append(encodeQuery(topicId))
+            if (!hasGroup) {
+                require(topicId.isEmpty() && (!args.containsKey("topic_id") || args["topic_id"] == null))
+                request("runtime", null)
+            } else {
+                val groupId = requireId(args, "group_id")
+                val path = buildString {
+                    append("runtime?group_id=").append(encodeQuery(groupId))
+                    if (topicId.isNotEmpty()) {
+                        requireId(args, "topic_id")
+                        append("&topic_id=").append(encodeQuery(topicId))
+                    }
                 }
+                request(path, null)
             }
-            request(path, null)
         }
         "runtime_approve" -> {
             val groupId = requireId(args, "group_id")
@@ -239,8 +245,9 @@ object RuntimeBridgeActions {
 }
 
 class RuntimeApi(private val callRaw: suspend (String, Map<String, Any?>) -> JValue) {
-    suspend fun snapshot(groupId: String, topicId: String = ""): RuntimeSnapshotDto {
-        val args = linkedMapOf<String, Any?>("group_id" to groupId)
+    suspend fun snapshot(groupId: String = "", topicId: String = ""): RuntimeSnapshotDto {
+        val args = linkedMapOf<String, Any?>()
+        if (groupId.isNotEmpty()) args["group_id"] = groupId
         if (topicId.isNotEmpty()) args["topic_id"] = topicId
         return RuntimeApiParsing.parseSnapshot(callRaw("runtime", args))
     }
@@ -351,6 +358,7 @@ class RuntimeApi(private val callRaw: suspend (String, Map<String, Any?>) -> JVa
         original: String,
         text: String,
         images: List<MessageImageDto> = emptyList(),
+        confirmedThrough: Long = 0L,
     ): Long {
         val args = linkedMapOf<String, Any?>(
             "group_id" to groupId,
@@ -361,6 +369,9 @@ class RuntimeApi(private val callRaw: suspend (String, Map<String, Any?>) -> JVa
         )
         if (images.isNotEmpty()) {
             args["images"] = images.map { linkedMapOf("mime_type" to it.mimeType, "data" to it.data) }
+        }
+        if (confirmedThrough > 0L) {
+            args["confirmed_through"] = confirmedThrough
         }
         return RuntimeApiParsing.parseMessageId(callRaw("message_edit", args))
     }

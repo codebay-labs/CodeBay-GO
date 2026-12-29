@@ -53,6 +53,7 @@ type RuntimeMember struct {
 
 // RuntimeTopic is the live state of one topic the phone may view.
 type RuntimeTopic struct {
+	GroupID string                   `json:"group_id,omitempty"`
 	Paused  bool                     `json:"paused"`
 	Members map[string]RuntimeMember `json:"members"`
 }
@@ -259,26 +260,64 @@ func (s *Server) runtimeBackend(w http.ResponseWriter) (runtimeBackend, bool) {
 	return backend, true
 }
 
-// runtimeView loads the live snapshot, filters it to the authorized channel and
-// topic, and attaches remote host and pending-input summaries.
+// runtimeView loads the live snapshot, filters it to the authorized channel(s)
+// and topic, and attaches remote host and pending-input summaries. An empty
+// groupID returns an overview across all authorized channels.
 func (b *IPCBackend) runtimeView(ctx context.Context, groupID, topicID string) (RuntimeView, error) {
-	var ch wireChannel
-	if err := b.call(ctx, protocol.MethodChannelsGet, map[string]string{"id": groupID}, &ch); err != nil {
-		return RuntimeView{}, err
-	}
-	if ch.ID != groupID {
-		return RuntimeView{}, ErrNotFound
-	}
-	topicSet := make(map[string]bool, len(ch.Topics))
-	for _, top := range ch.Topics {
-		topicSet[top.ID] = true
-	}
-	memberSet := make(map[string]bool, len(ch.Members))
-	for _, m := range ch.Members {
-		if m.ID != "" {
-			memberSet[m.ID] = true
+	topicToGroup := map[string]string{}
+	membersByGroup := map[string]map[string]bool{}
+	remoteSet := map[string]bool{}
+
+	if groupID != "" {
+		var ch wireChannel
+		if err := b.call(ctx, protocol.MethodChannelsGet, map[string]string{"id": groupID}, &ch); err != nil {
+			return RuntimeView{}, err
+		}
+		if ch.ID != groupID {
+			return RuntimeView{}, ErrNotFound
+		}
+		for _, top := range ch.Topics {
+			if top.ID != "" {
+				topicToGroup[top.ID] = groupID
+			}
+		}
+		memberSet := make(map[string]bool, len(ch.Members))
+		for _, m := range ch.Members {
+			if m.ID != "" {
+				memberSet[m.ID] = true
+			}
+			if h := strings.TrimSpace(m.Remote); h != "" {
+				remoteSet[h] = true
+			}
+		}
+		membersByGroup[groupID] = memberSet
+	} else {
+		var list []wireChannel
+		if err := b.call(ctx, protocol.MethodChannelsList, map[string]any{"mobile": true}, &list); err != nil {
+			return RuntimeView{}, err
+		}
+		for _, ch := range list {
+			if ch.ID == "" {
+				continue
+			}
+			for _, top := range ch.Topics {
+				if top.ID != "" {
+					topicToGroup[top.ID] = ch.ID
+				}
+			}
+			memberSet := make(map[string]bool, len(ch.Members))
+			for _, m := range ch.Members {
+				if m.ID != "" {
+					memberSet[m.ID] = true
+				}
+				if h := strings.TrimSpace(m.Remote); h != "" {
+					remoteSet[h] = true
+				}
+			}
+			membersByGroup[ch.ID] = memberSet
 		}
 	}
+
 	var snap wireRuntimeSnapshot
 	if err := b.call(ctx, protocol.MethodChannelsRuntimeSnapshot, nil, &snap); err != nil {
 		return RuntimeView{}, err
@@ -291,13 +330,15 @@ func (b *IPCBackend) runtimeView(ctx context.Context, groupID, topicID string) (
 		UpdatedAt:    time.Now().UnixMilli(),
 	}
 	for tid, ts := range snap.Topics {
-		if !topicSet[tid] || (topicID != "" && tid != topicID) {
+		gid, ok := topicToGroup[tid]
+		if !ok || (topicID != "" && tid != topicID) {
 			continue
 		}
 		if len(view.Topics) >= maxRuntimeTopics {
 			break
 		}
-		rt := RuntimeTopic{Paused: ts.Paused, Members: map[string]RuntimeMember{}}
+		memberSet := membersByGroup[gid]
+		rt := RuntimeTopic{GroupID: gid, Paused: ts.Paused, Members: map[string]RuntimeMember{}}
 		for mid, mr := range ts.Members {
 			if len(memberSet) > 0 && !memberSet[mid] {
 				continue
@@ -309,47 +350,52 @@ func (b *IPCBackend) runtimeView(ctx context.Context, groupID, topicID string) (
 		}
 		view.Topics[tid] = rt
 	}
-	if topicID != "" && topicSet[topicID] {
+	if groupID != "" && topicID != "" && topicToGroup[topicID] == groupID {
 		if _, ok := view.Topics[topicID]; !ok {
-			view.Topics[topicID] = RuntimeTopic{Paused: false, Members: map[string]RuntimeMember{}}
+			view.Topics[topicID] = RuntimeTopic{GroupID: groupID, Paused: false, Members: map[string]RuntimeMember{}}
 		}
 	}
 
 	var remotes map[string]wireRemoteHost
-	if err := b.call(ctx, protocol.MethodChannelsRemoteStatus, nil, &remotes); err == nil {
-		hosts := make([]string, 0, len(remotes))
-		for key := range remotes {
-			hosts = append(hosts, key)
-		}
-		sort.Strings(hosts)
-		for _, key := range hosts {
-			h := remotes[key]
-			host := strings.TrimSpace(h.Host)
-			if host == "" {
-				host = strings.TrimSpace(key)
+	if len(remoteSet) > 0 {
+		if err := b.call(ctx, protocol.MethodChannelsRemoteStatus, nil, &remotes); err == nil {
+			hosts := make([]string, 0, len(remotes))
+			for key := range remotes {
+				hosts = append(hosts, key)
 			}
-			if host == "" {
-				continue
+			sort.Strings(hosts)
+			for _, key := range hosts {
+				h := remotes[key]
+				host := strings.TrimSpace(h.Host)
+				if host == "" {
+					host = strings.TrimSpace(key)
+				}
+				if host == "" || !remoteSet[host] {
+					continue
+				}
+				view.Remote = append(view.Remote, RuntimeRemoteHost{
+					Host:         clipChatText(host, 256, false),
+					Connected:    h.Connected,
+					Reconnecting: h.Reconnecting,
+					Error:        clipChatText(strings.TrimSpace(h.Error), maxRuntimeErrorBytes, false),
+				})
 			}
-			view.Remote = append(view.Remote, RuntimeRemoteHost{
-				Host:         clipChatText(host, 256, false),
-				Connected:    h.Connected,
-				Reconnecting: h.Reconnecting,
-				Error:        clipChatText(strings.TrimSpace(h.Error), maxRuntimeErrorBytes, false),
-			})
 		}
 	}
 
 	var pending wirePendingResponse
 	if err := b.call(ctx, protocol.MethodChannelsPendingInputs, nil, &pending); err == nil {
 		for _, in := range pending.Inputs {
-			if in.ChannelID != groupID || !topicSet[in.TopicID] {
+			if topicToGroup[in.TopicID] != in.ChannelID {
+				continue
+			}
+			if groupID != "" && in.ChannelID != groupID {
 				continue
 			}
 			if topicID != "" && in.TopicID != topicID {
 				continue
 			}
-			if len(memberSet) > 0 && !memberSet[in.MemberID] {
+			if memberSet := membersByGroup[in.ChannelID]; len(memberSet) > 0 && !memberSet[in.MemberID] {
 				continue
 			}
 			p, ok := sanitizeRuntimePending(in)
@@ -364,6 +410,9 @@ func (b *IPCBackend) runtimeView(ctx context.Context, groupID, topicID string) (
 	}
 	sort.SliceStable(view.Pending, func(i, j int) bool {
 		a, b := view.Pending[i], view.Pending[j]
+		if a.GroupID != b.GroupID {
+			return a.GroupID < b.GroupID
+		}
 		if a.TopicID != b.TopicID {
 			return a.TopicID < b.TopicID
 		}
@@ -753,24 +802,30 @@ func (s *Server) handleRuntimeSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
 	}
-	groupID := q["group_id"]
-	topicID := q["topic_id"]
-	if !validID(groupID) || (topicID != "" && !validID(topicID)) {
+	groupID, hasGroup := q["group_id"]
+	topicID, hasTopic := q["topic_id"]
+	if !hasGroup && hasTopic {
 		writeError(w, http.StatusBadRequest, "invalid group_id or topic_id")
 		return
 	}
-	ch, err := s.callGetChannel(r, groupID)
-	if err != nil {
-		writeBackendError(w, err)
-		return
-	}
-	if ch.ID != groupID {
-		writeError(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	if topicID != "" && !channelHasTopic(ch, topicID) {
-		writeError(w, http.StatusNotFound, "not found")
-		return
+	if hasGroup {
+		if !validID(groupID) || (hasTopic && !validID(topicID)) {
+			writeError(w, http.StatusBadRequest, "invalid group_id or topic_id")
+			return
+		}
+		ch, err := s.callGetChannel(r, groupID)
+		if err != nil {
+			writeBackendError(w, err)
+			return
+		}
+		if ch.ID != groupID {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if topicID != "" && !channelHasTopic(ch, topicID) {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
 	}
 	backend, ok := s.runtimeBackend(w)
 	if !ok {
@@ -1050,7 +1105,7 @@ func (s *Server) handleRuntimeEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req RuntimeEditRequest
-	if !s.decodeJSON(w, r, &req) {
+	if !s.decodeSendJSON(w, r, &req) {
 		return
 	}
 	if !validID(req.GroupID) || !validID(req.TopicID) || req.MessageID <= 0 || req.ConfirmedThrough < 0 {

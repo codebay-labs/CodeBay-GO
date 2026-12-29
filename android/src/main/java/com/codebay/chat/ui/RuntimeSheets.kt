@@ -108,21 +108,15 @@ private fun RuntimePillButton(
 fun RuntimePendingBadge(count: Int, modifier: Modifier = Modifier) {
     if (count <= 0) return
     val palette = LocalPalette.current
-    Box(
-        modifier = modifier
-            .size(18.dp)
-            .clip(CircleShape)
-            .background(palette.red),
-        contentAlignment = Alignment.Center,
-    ) {
-        AppText(
-            if (count > 99) "99+" else count.toString(),
-            color = Color.White,
-            size = 10.sp,
-            weight = FontWeight.Bold,
-            maxLines = 1,
-        )
-    }
+    UnreadBadge(
+        count = count,
+        size = 18.dp,
+        fontSize = 10.sp,
+        background = palette.warning,
+        contentColor = Color.White,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -185,12 +179,13 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
     val pendingCount = RuntimeHelpers.pendingForTopic(state, groupId, topicId).size
     val offline = RuntimeHelpers.disconnectedRemote(state, groupId)
     LaunchedEffect(groupId, topicId) { actions.ensure(groupId) }
+    val primaryOffline = needs == 0 && pendingCount == 0 && !paused && errors == 0 && running == 0 && queued == 0 && offline.isNotEmpty()
     val dotColor: Color
     val label: String
     when {
-        offline.isNotEmpty() -> {
-            dotColor = palette.red
-            label = Loc.t("远端断连", "Remote offline") + " · " + offline.joinToString(", ") { it.host }
+        needs > 0 || pendingCount > 0 -> {
+            dotColor = palette.warning
+            label = Loc.t("待响应", "Needs input") + " ${maxOf(needs, pendingCount)}"
         }
         paused -> {
             dotColor = palette.warning
@@ -200,10 +195,6 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
             dotColor = palette.red
             label = Loc.t("异常", "Error") + " $errors"
         }
-        needs > 0 || pendingCount > 0 -> {
-            dotColor = palette.warning
-            label = Loc.t("待响应", "Needs input") + " ${maxOf(needs, pendingCount)}"
-        }
         running > 0 -> {
             dotColor = palette.green
             label = Loc.t("运行中", "Running") + " $running"
@@ -211,6 +202,10 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
         queued > 0 -> {
             dotColor = palette.primary
             label = Loc.t("排队中", "Queued") + " $queued"
+        }
+        primaryOffline -> {
+            dotColor = palette.red
+            label = Loc.t("远端断连", "Remote offline") + " · " + offline.joinToString(", ") { it.host }
         }
         else -> {
             dotColor = palette.text3
@@ -245,6 +240,16 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
                         color = palette.text3,
                         size = 11.5.sp,
                         maxLines = 1,
+                    )
+                }
+                if (offline.isNotEmpty() && !primaryOffline) {
+                    AppText(
+                        Loc.t("远端断连", "Offline") + " " + offline.joinToString(",") { it.host },
+                        color = palette.red,
+                        size = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("runtime-bar-offline"),
                     )
                 }
             }
@@ -286,7 +291,7 @@ fun RuntimePendingCards(state: ChatUiState, vm: ChatViewModel, groupId: String, 
     ) {
         pending.take(4).forEach { item ->
             val memberName = state.members.values
-                .firstOrNull { it.group == groupId && it.id == item.memberId }?.name
+                .firstOrNull { (it.group == groupId || it.dmId == groupId) && it.id == item.memberId }?.name
                 ?: item.memberId
             Column(
                 modifier = Modifier
@@ -359,15 +364,21 @@ fun RuntimePendingCards(state: ChatUiState, vm: ChatViewModel, groupId: String, 
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        item.options.take(3).forEach { option ->
+                        val options = item.options.take(4)
+                        val primaryIndex = options.indexOfFirst {
+                            it.kind.equals("allow_once", true) || it.id.equals("allow_once", true)
+                        }.takeIf { it >= 0 } ?: options.indexOfFirst {
+                            it.kind.contains("allow", true) || it.name.contains("允许")
+                        }
+                        options.forEachIndexed { index, option ->
                             val danger = option.kind.contains("reject", true) ||
                                 option.kind.contains("deny", true) || option.name.contains("拒绝")
-                            val primary = option.kind.contains("allow", true) || option.name.contains("允许")
+                            val primary = index == primaryIndex && !danger
                             RuntimePillButton(
                                 text = option.name.ifEmpty { option.id },
                                 testTag = "runtime-approve-${item.requestId}-${option.id}",
                                 danger = danger,
-                                primary = primary && !danger,
+                                primary = primary,
                                 enabled = !busy,
                             ) { actions.approve(item, option.id) }
                         }
@@ -428,7 +439,7 @@ private fun RuntimeActionsSheet(state: ChatUiState, vm: ChatViewModel) {
     val paused = RuntimeHelpers.topicPaused(state, groupId, topicId)
     val runtimeMembers = RuntimeHelpers.topicMembers(state, groupId, topicId)
     val members = group?.memberKeys?.mapNotNull { ChatHelpers.memberOf(state, it) }?.filter { it.enabled }.orEmpty()
-        .ifEmpty { state.members.values.filter { it.group == groupId } }
+        .ifEmpty { state.members.values.filter { it.group == groupId || it.dmId == groupId } }
     val subtitle = buildString {
         append(group?.name.orEmpty())
         if (!topic?.title.isNullOrEmpty()) append(" · ${topic?.title}")
@@ -551,7 +562,7 @@ private fun RuntimeQueueSheet(state: ChatUiState, vm: ChatViewModel) {
     val groupId = rt.sheetGroupId
     val topicId = rt.sheetTopicId
     val memberId = rt.sheetMemberId
-    val member = state.members.values.firstOrNull { it.group == groupId && it.id == memberId }
+    val member = state.members.values.firstOrNull { (it.group == groupId || it.dmId == groupId) && it.id == memberId }
     val runtime = RuntimeHelpers.memberRuntimeInTopic(state, groupId, topicId, memberId)
     val queue = runtime?.queue.orEmpty()
     MgmtSheetContainer(
@@ -644,7 +655,7 @@ private fun RuntimeElicitSheet(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val pending = rt.elicitTarget ?: return
     val memberName = state.members.values
-        .firstOrNull { it.group == pending.groupId && it.id == pending.memberId }?.name
+        .firstOrNull { (it.group == pending.groupId || it.dmId == pending.groupId) && it.id == pending.memberId }?.name
         ?: pending.memberId
     MgmtSheetContainer(
         title = Loc.t("Agent 提问", "Agent question"),
@@ -662,10 +673,31 @@ private fun RuntimeElicitSheet(state: ChatUiState, vm: ChatViewModel) {
                 weight = FontWeight.SemiBold,
             )
             if (pending.fields.isEmpty()) {
-                AppText(
-                    Loc.t("该提问没有可填写的字段", "This request has no fields to fill"),
-                    color = palette.text3,
-                    size = 12.5.sp,
+                val answer = rt.elicitValues["answer"].orEmpty()
+                BasicTextField(
+                    value = answer,
+                    onValueChange = { actions.updateElicitValue("answer", it) },
+                    singleLine = false,
+                    textStyle = TextStyle(color = palette.text, fontSize = 13.5.sp),
+                    cursorBrush = SolidColor(palette.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(palette.surface2)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("runtime-elicit-input-answer"),
+                    decorationBox = { inner ->
+                        Box {
+                            if (answer.isEmpty()) {
+                                AppText(
+                                    Loc.t("输入你的回复…", "Type your answer…"),
+                                    color = palette.text3,
+                                    size = 13.5.sp,
+                                )
+                            }
+                            inner()
+                        }
+                    },
                 )
             }
             pending.fields.forEach { field ->
@@ -753,8 +785,17 @@ private fun ElicitFieldInput(
                         ) {
                             if (selected) UiIcon("check", 11.dp, palette.onPrimary)
                         }
+                        val optionLabel = if (field.type == "boolean") {
+                            when (option) {
+                                "true" -> Loc.t("是", "Yes")
+                                "false" -> Loc.t("否", "No")
+                                else -> option
+                            }
+                        } else {
+                            option
+                        }
                         AppText(
-                            option,
+                            optionLabel,
                             color = if (selected) palette.text else palette.text2,
                             size = 13.sp,
                             weight = if (selected) FontWeight.SemiBold else FontWeight.Normal,

@@ -56,6 +56,151 @@ class CoreTest {
         assertEquals("99+", ChatHelpers.unreadBadgeText(12345))
     }
 
+    private class RgbaImage(val width: Int, val height: Int, val rgba: ByteArray) {
+        fun alphaAt(x: Int, y: Int): Int = rgba[(y * width + x) * 4 + 3].toInt() and 0xFF
+        fun redAt(x: Int, y: Int): Int = rgba[(y * width + x) * 4].toInt() and 0xFF
+        fun greenAt(x: Int, y: Int): Int = rgba[(y * width + x) * 4 + 1].toInt() and 0xFF
+        fun blueAt(x: Int, y: Int): Int = rgba[(y * width + x) * 4 + 2].toInt() and 0xFF
+    }
+
+    private fun decodeRgbaPng(file: java.io.File): RgbaImage {
+        val bytes = file.readBytes()
+        val sig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        assertTrue("invalid PNG signature", bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(sig))
+        val input = java.io.DataInputStream(java.io.ByteArrayInputStream(bytes, 8, bytes.size - 8))
+        var width = 0
+        var height = 0
+        val idat = java.io.ByteArrayOutputStream()
+        while (input.available() >= 8) {
+            val len = input.readInt()
+            val typeBytes = ByteArray(4)
+            input.readFully(typeBytes)
+            val type = String(typeBytes, Charsets.US_ASCII)
+            val data = ByteArray(len)
+            input.readFully(data)
+            input.readInt() // CRC
+            when (type) {
+                "IHDR" -> {
+                    val hdr = java.io.DataInputStream(java.io.ByteArrayInputStream(data))
+                    width = hdr.readInt()
+                    height = hdr.readInt()
+                    assertEquals("expected 8-bit PNG", 8, hdr.readUnsignedByte())
+                    assertEquals("expected RGBA PNG", 6, hdr.readUnsignedByte())
+                    assertEquals("expected deflate compression", 0, hdr.readUnsignedByte())
+                    assertEquals("expected standard filter", 0, hdr.readUnsignedByte())
+                    assertEquals("expected non-interlaced PNG", 0, hdr.readUnsignedByte())
+                }
+                "IDAT" -> idat.write(data)
+                "IEND" -> break
+            }
+        }
+        val bpp = 4
+        val stride = width * bpp
+        val raw = java.util.zip.InflaterInputStream(java.io.ByteArrayInputStream(idat.toByteArray())).use {
+            it.readBytes()
+        }
+        assertEquals(height * (stride + 1), raw.size)
+        val out = ByteArray(height * stride)
+        fun paeth(a: Int, b: Int, c: Int): Int {
+            val p = a + b - c
+            val pa = kotlin.math.abs(p - a)
+            val pb = kotlin.math.abs(p - b)
+            val pc = kotlin.math.abs(p - c)
+            return when {
+                pa <= pb && pa <= pc -> a
+                pb <= pc -> b
+                else -> c
+            }
+        }
+        for (y in 0 until height) {
+            val filter = raw[y * (stride + 1)].toInt() and 0xFF
+            val srcOff = y * (stride + 1) + 1
+            val dstOff = y * stride
+            val prevOff = (y - 1) * stride
+            for (i in 0 until stride) {
+                val x = raw[srcOff + i].toInt() and 0xFF
+                val a = if (i >= bpp) out[dstOff + i - bpp].toInt() and 0xFF else 0
+                val b = if (y > 0) out[prevOff + i].toInt() and 0xFF else 0
+                val c = if (y > 0 && i >= bpp) out[prevOff + i - bpp].toInt() and 0xFF else 0
+                val recon = when (filter) {
+                    0 -> x
+                    1 -> x + a
+                    2 -> x + b
+                    3 -> x + ((a + b) ushr 1)
+                    4 -> x + paeth(a, b, c)
+                    else -> error("unsupported PNG filter: $filter")
+                }
+                out[dstOff + i] = recon.toByte()
+            }
+        }
+        return RgbaImage(width, height, out)
+    }
+
+    @Test
+    fun launcherForegroundIconCenteredInSafeZone() {
+        val candidates = listOf(
+            java.io.File("src/main/res/drawable-nodpi/launcher_foreground.png"),
+            java.io.File("android/src/main/res/drawable-nodpi/launcher_foreground.png"),
+        )
+        val file = candidates.firstOrNull { it.isFile }
+            ?: error("launcher_foreground.png not found in ${candidates.map { it.path }}")
+        val image = decodeRgbaPng(file)
+        assertEquals(1024, image.width)
+        assertEquals(1024, image.height)
+
+        val corners = listOf(
+            image.alphaAt(0, 0),
+            image.alphaAt(image.width - 1, 0),
+            image.alphaAt(0, image.height - 1),
+            image.alphaAt(image.width - 1, image.height - 1),
+        )
+        for (alpha in corners) {
+            assertEquals("corner pixel must be transparent", 0, alpha)
+        }
+
+        var minX = image.width
+        var maxX = -1
+        var minY = image.height
+        var maxY = -1
+        var maxRadius = 0.0
+        val centerX = image.width / 2.0
+        val centerY = image.height / 2.0
+        for (y in 0 until image.height) {
+            for (x in 0 until image.width) {
+                val alpha = image.alphaAt(x, y)
+                if (alpha <= 30) continue
+                val r = image.redAt(x, y)
+                val g = image.greenAt(x, y)
+                val b = image.blueAt(x, y)
+                val sat = maxOf(r, g, b) - minOf(r, g, b)
+                if (sat <= 20) continue
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+                val dist = kotlin.math.hypot(x - centerX, y - centerY)
+                if (dist > maxRadius) maxRadius = dist
+            }
+        }
+        assertTrue("colored artwork pixels must exist", maxX >= minX && maxY >= minY)
+
+        val cx = (minX + maxX) / 2.0
+        val cy = (minY + maxY) / 2.0
+        assertTrue(
+            "horizontal center off: cx=$cx (expected near $centerX)",
+            kotlin.math.abs(cx - centerX) <= image.width * 0.01,
+        )
+        assertTrue(
+            "vertical center off: cy=$cy (expected near $centerY)",
+            kotlin.math.abs(cy - centerY) <= image.height * 0.03,
+        )
+        val safeRadius = image.width * (33.0 / 108.0)
+        assertTrue(
+            "artwork exceeds 66dp safe circle: maxRadius=$maxRadius > $safeRadius",
+            maxRadius <= safeRadius,
+        )
+    }
+
     @Test
     fun parsesStrictInvite() {
         val parsed = Bridge.parseInvite(invite)

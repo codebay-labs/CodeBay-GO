@@ -95,6 +95,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -196,18 +197,15 @@ fun UnreadBadge(
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = size, minHeight = size)
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                val w = maxOf(placeable.width, placeable.height)
-                if (w == placeable.width) {
-                    layout(w, placeable.height) { placeable.place(0, 0) }
-                } else {
-                    val expanded = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
-                    layout(w, expanded.height) { expanded.place(0, 0) }
-                }
-            }
             .clip(CircleShape)
             .background(background)
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val w = constraints.constrainWidth(maxOf(placeable.width, placeable.height))
+                layout(w, placeable.height) {
+                    placeable.place((w - placeable.width) / 2, 0)
+                }
+            }
             .padding(horizontal = horizontalPadding),
         contentAlignment = Alignment.Center,
     ) {

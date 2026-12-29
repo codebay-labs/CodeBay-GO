@@ -21,8 +21,11 @@ import (
 const (
 	// PairProtocolType is the fixed QR payload type.
 	PairProtocolType = "codebay.chat.pair"
-	// PairProtocolVersion is the fixed QR payload version.
+	// PairProtocolVersion is the QR payload version for direct Tailscale
+	// endpoints; relay endpoints use PairProtocolVersionRelay with a pin.
 	PairProtocolVersion = 1
+	// PairProtocolVersionRelay adds the desktop TLS SPKI fingerprint pin.
+	PairProtocolVersionRelay = 2
 	// PairCodeBytes is the raw entropy size of a one-time pairing code.
 	PairCodeBytes = 32
 	// PairCodeLength is the unpadded base64url length of a pairing code.
@@ -93,19 +96,22 @@ type PairedDevice struct {
 }
 
 type sessionEntry struct {
-	device PairedDevice
-	order  uint64
+	device     PairedDevice
+	order      uint64
+	pendingKey [sha256.Size]byte
+	hasPending bool
 }
 
 // Pairing owns a volatile one-time code and a bounded set of session digests.
 type Pairing struct {
-	sessionFile    string
-	endpoint       string
-	publicEndpoint string // Optional relay URL used in QR payloads instead of endpoint.
-	now            func() time.Time
-	rand           io.Reader
-	ttl            time.Duration
-	maxSessions    int
+	sessionFile       string
+	endpoint          string
+	publicEndpoint    string // Optional relay URL used in QR payloads instead of endpoint.
+	publicFingerprint string // Desktop TLS SPKI pin paired with publicEndpoint.
+	now               func() time.Time
+	rand              io.Reader
+	ttl               time.Duration
+	maxSessions       int
 
 	mu        sync.Mutex
 	state     PairState
@@ -195,7 +201,24 @@ func validatePublicEndpoint(endpoint string) (string, error) {
 	return "https://" + u.Host + "/r/" + parts[1], nil
 }
 
-func buildPairPayload(endpoint, code string) (string, error) {
+func validatePairFingerprint(fp string) error {
+	if len(fp) != 64 {
+		return errors.New("invalid pairing fingerprint")
+	}
+	for i := 0; i < len(fp); i++ {
+		c := fp[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return errors.New("invalid pairing fingerprint")
+		}
+	}
+	return nil
+}
+
+func isRelayEndpoint(normalized string) bool {
+	return strings.HasPrefix(normalized, "https://")
+}
+
+func buildPairPayload(endpoint, fingerprint, code string) (string, error) {
 	normalized, err := validatePublicEndpoint(endpoint)
 	if err != nil {
 		return "", err
@@ -203,17 +226,40 @@ func buildPairPayload(endpoint, code string) (string, error) {
 	if err := ValidatePairCode(code); err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(struct {
-		Type     string `json:"type"`
-		Version  int    `json:"v"`
-		Endpoint string `json:"endpoint"`
-		Code     string `json:"code"`
-	}{
-		Type:     PairProtocolType,
-		Version:  PairProtocolVersion,
-		Endpoint: normalized,
-		Code:     code,
-	})
+	var payload []byte
+	if isRelayEndpoint(normalized) {
+		if err := validatePairFingerprint(fingerprint); err != nil {
+			return "", err
+		}
+		payload, err = json.Marshal(struct {
+			Type        string `json:"type"`
+			Version     int    `json:"v"`
+			Endpoint    string `json:"endpoint"`
+			Code        string `json:"code"`
+			Fingerprint string `json:"fingerprint"`
+		}{
+			Type:        PairProtocolType,
+			Version:     PairProtocolVersionRelay,
+			Endpoint:    normalized,
+			Code:        code,
+			Fingerprint: fingerprint,
+		})
+	} else {
+		if fingerprint != "" {
+			return "", errors.New("fingerprint is only valid for relay endpoints")
+		}
+		payload, err = json.Marshal(struct {
+			Type     string `json:"type"`
+			Version  int    `json:"v"`
+			Endpoint string `json:"endpoint"`
+			Code     string `json:"code"`
+		}{
+			Type:     PairProtocolType,
+			Version:  PairProtocolVersion,
+			Endpoint: normalized,
+			Code:     code,
+		})
+	}
 	if err != nil {
 		return "", errors.New("encode pairing payload")
 	}
@@ -257,7 +303,7 @@ func (p *Pairing) Refresh() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	payload, err := buildPairPayload(p.effectiveEndpointLocked(), code)
+	payload, err := buildPairPayload(p.effectiveEndpointLocked(), p.effectiveFingerprintLocked(), code)
 	if err != nil {
 		return "", err
 	}
@@ -268,23 +314,33 @@ func (p *Pairing) Refresh() (string, error) {
 }
 
 // SetPublicEndpoint switches the endpoint embedded in QR payloads to a relay
-// URL (or back to the local Tailscale endpoint when empty). Existing sessions
+// URL (or back to the local Tailscale endpoint when empty). Relay endpoints
+// require the desktop certificate's SPKI fingerprint pin. Existing sessions
 // and the active code are preserved; the next Snapshot encodes the new URL.
-func (p *Pairing) SetPublicEndpoint(endpoint string) error {
+func (p *Pairing) SetPublicEndpoint(endpoint, fingerprint string) error {
 	if endpoint != "" {
 		normalized, err := validatePublicEndpoint(endpoint)
 		if err != nil {
 			return err
 		}
 		if _, err := ValidateListenAddr(normalized); err == nil {
+			if fingerprint != "" {
+				return errors.New("fingerprint is only valid for relay endpoints")
+			}
 			endpoint = ""
 		} else {
+			if err := validatePairFingerprint(fingerprint); err != nil {
+				return err
+			}
 			endpoint = normalized
 		}
+	} else if fingerprint != "" {
+		return errors.New("fingerprint requires relay endpoint")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.publicEndpoint = endpoint
+	p.publicFingerprint = fingerprint
 	return nil
 }
 
@@ -293,6 +349,13 @@ func (p *Pairing) effectiveEndpointLocked() string {
 		return p.publicEndpoint
 	}
 	return p.endpoint
+}
+
+func (p *Pairing) effectiveFingerprintLocked() string {
+	if p.publicEndpoint != "" {
+		return p.publicFingerprint
+	}
+	return ""
 }
 
 // Revoke invalidates the current unused code. Existing sessions are kept.
@@ -337,7 +400,7 @@ func (p *Pairing) Snapshot() PairingSnapshot {
 		return a.PairedAt.After(b.PairedAt)
 	})
 	if p.state == PairStateActive {
-		payload, err := buildPairPayload(p.effectiveEndpointLocked(), p.code)
+		payload, err := buildPairPayload(p.effectiveEndpointLocked(), p.effectiveFingerprintLocked(), p.code)
 		if err == nil {
 			snap.Payload = payload
 			snap.Code = p.code
@@ -367,19 +430,34 @@ func (p *Pairing) CheckPairCode(code string) bool {
 // IssueSession issues a session token for a device already authenticated by
 // another mechanism (for example the LAN password endpoint).
 func (p *Pairing) IssueSession(peer string) (string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.issueSessionLocked(peer)
+	return p.IssueSessionWithPrevious(peer, "")
 }
 
-func (p *Pairing) issueSessionLocked(peer string) (string, error) {
+// IssueSessionWithPrevious issues a token for peer. When previousToken names an
+// existing session, that session is rotated in place: its device ID and
+// PairedAt are preserved, the new token becomes pending, and no extra quota
+// slot is consumed. The old token stays valid until the pending token is first
+// authenticated, so a failed local save or lost response can be retried. Issuing
+// another token with a pending proof confirms that proof first. Persistence failure
+// leaves the active and pending tokens unchanged.
+func (p *Pairing) IssueSessionWithPrevious(peer, previousToken string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.issueSessionLocked(peer, previousToken)
+}
+
+func (p *Pairing) issueSessionLocked(peer, previousToken string) (string, error) {
 	now := p.now()
 	token, err := generateSessionToken(p.rand)
 	if err != nil {
 		return "", err
 	}
 	previous, order := maps.Clone(p.sessions), p.nextOrder
-	p.storeSessionLocked(token, PairedDevice{ID: rand.Text(), Peer: peer, PairedAt: now, LastSeen: now})
+	if p.rotateSessionLocked(previousToken, peer, token, now) {
+		// Rotated in place above; existing device identity is preserved.
+	} else {
+		p.storeSessionLocked(token, PairedDevice{ID: rand.Text(), Peer: peer, PairedAt: now, LastSeen: now})
+	}
 	if err := p.saveLocked(); err != nil {
 		p.sessions, p.nextOrder = previous, order
 		return "", err
@@ -387,13 +465,64 @@ func (p *Pairing) issueSessionLocked(peer string) (string, error) {
 	return token, nil
 }
 
+func (p *Pairing) rotateSessionLocked(previousToken, peer, token string, now time.Time) bool {
+	if ValidateSessionToken(previousToken) != nil {
+		return false
+	}
+	oldKey := sha256.Sum256([]byte(previousToken))
+	newKey := sha256.Sum256([]byte(token))
+	var activeKey [sha256.Size]byte
+	entry, found := p.sessions[oldKey]
+	if found {
+		activeKey = oldKey
+	} else {
+		for key, candidate := range p.sessions {
+			if candidate.hasPending && candidate.pendingKey == oldKey && candidate.pendingKey != newKey {
+				activeKey, entry, found = key, candidate, true
+				break
+			}
+		}
+	}
+	if !found || oldKey == newKey || newKey == activeKey {
+		return false
+	}
+	if _, exists := p.sessions[newKey]; exists {
+		return false
+	}
+	for key, candidate := range p.sessions {
+		if key != activeKey && candidate.hasPending && candidate.pendingKey == newKey {
+			return false
+		}
+	}
+	// A pending proof is the credential the phone saved. Keep it usable
+	// even if the response carrying the next token never arrives.
+	if activeKey != oldKey {
+		delete(p.sessions, activeKey)
+		activeKey = oldKey
+		entry.device.LastSeen = now
+	}
+	entry.device.Peer = peer
+	p.nextOrder++
+	entry.order = p.nextOrder
+	entry.pendingKey = newKey
+	entry.hasPending = true
+	p.sessions[activeKey] = entry
+	return true
+}
+
 // ConsumePairCode atomically validates and consumes code, then issues a
 // session token. Concurrent calls with the same code yield at most one true.
 func (p *Pairing) ConsumePairCode(code string) (string, bool, error) {
-	return p.consumeFrom(code, "")
+	return p.consumeFrom(code, "", "")
 }
 
-func (p *Pairing) consumeFrom(code, peer string) (string, bool, error) {
+// ConsumePairCodeWithPrevious consumes code like ConsumePairCode and rotates
+// previousToken's session in place when it is still valid.
+func (p *Pairing) ConsumePairCodeWithPrevious(code, peer, previousToken string) (string, bool, error) {
+	return p.consumeFrom(code, peer, previousToken)
+}
+
+func (p *Pairing) consumeFrom(code, peer, previousToken string) (string, bool, error) {
 	if ValidatePairCode(code) != nil {
 		return "", false, nil
 	}
@@ -407,7 +536,7 @@ func (p *Pairing) consumeFrom(code, peer string) (string, bool, error) {
 	if subtle.ConstantTimeCompare([]byte(code), []byte(p.code)) != 1 {
 		return "", false, nil
 	}
-	token, err := p.issueSessionLocked(peer)
+	token, err := p.issueSessionLocked(peer, previousToken)
 	if err != nil {
 		return "", false, err
 	}
@@ -439,20 +568,47 @@ func (p *Pairing) storeSessionLocked(token string, device PairedDevice) {
 }
 
 // ValidSession reports whether token is one of the issued in-memory session
-// tokens. Pair codes and the legacy static token are never session tokens.
+// tokens. A pending rotation token is promoted atomically on first use: the
+// previous active token is removed and the change is persisted. Pair codes and
+// the legacy static token are never session tokens.
 func (p *Pairing) ValidSession(token string) bool {
+	ok, _ := p.AuthenticateSession(token)
+	return ok
+}
+
+// AuthenticateSession validates token and atomically commits a pending
+// rotation on its first authenticated use. A persistence failure rolls back the
+// promotion and returns an error so callers do not treat it as an invalid token.
+func (p *Pairing) AuthenticateSession(token string) (bool, error) {
 	if ValidateSessionToken(token) != nil {
-		return false
+		return false, nil
 	}
 	key := sha256.Sum256([]byte(token))
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	entry, ok := p.sessions[key]
-	if ok {
-		entry.device.LastSeen = p.now()
+	now := p.now()
+	if entry, ok := p.sessions[key]; ok {
+		entry.device.LastSeen = now
 		p.sessions[key] = entry
+		return true, nil
 	}
-	return ok
+	for activeKey, entry := range p.sessions {
+		if !entry.hasPending || entry.pendingKey != key {
+			continue
+		}
+		previous := maps.Clone(p.sessions)
+		delete(p.sessions, activeKey)
+		entry.hasPending = false
+		entry.pendingKey = [sha256.Size]byte{}
+		entry.device.LastSeen = now
+		p.sessions[key] = entry
+		if err := p.saveLocked(); err != nil {
+			p.sessions = previous
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 // Unpair removes exactly one session. A stale UI ID cannot revoke a new pairing.
@@ -480,13 +636,25 @@ func (p *Pairing) unpairToken(token string) (bool, error) {
 }
 
 func (p *Pairing) removeLocked(key [sha256.Size]byte) (bool, error) {
-	entry, ok := p.sessions[key]
+	activeKey, ok := key, false
+	if _, exists := p.sessions[activeKey]; !exists {
+		for candidateKey, entry := range p.sessions {
+			if entry.hasPending && entry.pendingKey == key {
+				activeKey, ok = candidateKey, true
+				break
+			}
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+	entry, ok := p.sessions[activeKey]
 	if !ok {
 		return false, nil
 	}
-	delete(p.sessions, key)
+	delete(p.sessions, activeKey)
 	if err := p.saveLocked(); err != nil {
-		p.sessions[key] = entry
+		p.sessions[activeKey] = entry
 		return false, err
 	}
 	if len(p.sessions) == 0 && p.state == PairStatePaired {

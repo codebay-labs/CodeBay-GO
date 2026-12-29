@@ -66,6 +66,12 @@ func TestPairingLANAndRelayConfigPersistPrivately(t *testing.T) {
 	if snap.RelayURL != "https://relay.example.com" || len(snap.RelayID) != 24 || snap.RelayConnected {
 		t.Fatalf("unexpected relay snapshot: url=%q id=%q connected=%v", snap.RelayURL, snap.RelayID, snap.RelayConnected)
 	}
+	if len(snap.RelayFingerprint) != 64 {
+		t.Fatalf("relay fingerprint = %q, want 64 hex characters", snap.RelayFingerprint)
+	}
+	if _, err := os.Stat(filepath.Join(dir, tlsConfigName)); err != nil {
+		t.Fatalf("pairing TLS config missing: %v", err)
+	}
 	relayData, err := os.ReadFile(filepath.Join(dir, relayConfigName))
 	if err != nil {
 		t.Fatalf("read relay config: %v", err)

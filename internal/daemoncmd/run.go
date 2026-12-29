@@ -25,6 +25,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
+	"github.com/codebay-labs/codebay-go/internal/contextengine"
 	"github.com/codebay-labs/codebay-go/internal/cron"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -109,6 +110,10 @@ func serve(socket string, localPairing bool) {
 
 	settingsStore := settings.Open(paths.SettingsFile())
 	daemonHandler := newHandler(reg, host, index, projectStore, tabStore, settingsStore)
+	exe, _ := os.Executable()
+	contextEng := contextengine.New(contextengine.Options{Dir: filepath.Join(paths.DataDir(), "contextengine"), Exe: exe})
+	daemonHandler.contextEngine = contextEng
+	daemonHandler.agents.SetContextEngine(acpservice.NewBuiltinContextEngine(contextEng))
 	if localPairing {
 		backend := chatbridge.NewIPCBackend(socket, chatbridge.DefaultUpstreamTimeout)
 		backend.SelfAvatar = func() string {
@@ -205,6 +210,9 @@ func serve(socket string, localPairing bool) {
 	// Ending the agents before the socket lets clients still read the last
 	// status and exit events.
 	daemonHandler.agents.CloseAll()
+	if daemonHandler.contextEngine != nil {
+		_ = daemonHandler.contextEngine.Close()
+	}
 	if daemonHandler.channels != nil {
 		daemonHandler.channels.Close()
 	}
@@ -279,17 +287,18 @@ func disabledMachineHosts(store *settings.Store) []string {
 // handler speaks the daemon's protocol: JSON for control, raw bytes for the
 // data plane.
 type handler struct {
-	reg          *daemon.Registry
-	host         *daemon.Host
-	rpc          *rpc.Registry
-	hub          *rpc.Hub
-	agents       *acpservice.Service
-	channels     *channelsapi.Service
-	remoteBridge *remotessh.Bridge
-	cron         *cron.Scheduler
-	power        *power.Guard
-	pairing      *pairingController
-	stop         func()
+	reg           *daemon.Registry
+	host          *daemon.Host
+	rpc           *rpc.Registry
+	hub           *rpc.Hub
+	agents        *acpservice.Service
+	channels      *channelsapi.Service
+	remoteBridge  *remotessh.Bridge
+	cron          *cron.Scheduler
+	power         *power.Guard
+	pairing       *pairingController
+	contextEngine *contextengine.Engine
+	stop          func()
 
 	mu    sync.Mutex
 	conns map[string]*connState
@@ -432,7 +441,17 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.Register(protocol.MethodBiliStatus, h.agents.BiliStatus)
 	h.rpc.Register(protocol.MethodBiliInstall, h.agents.BiliInstall)
 	h.rpc.Register(channelmcp.Method, h.agents.MCP.Exchange)
-	h.rpc.Register(protocol.MethodAgentStart, h.agents.Start)
+	h.rpc.Register(protocol.MethodAgentStart, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p acpservice.StartParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
+		}
+		// Old clients send billion_context without context_engine. Leave the
+		// field empty so the legacy billion-context path stays selected instead
+		// of silently applying this host's current setting.
+		adjusted, _ := json.Marshal(p)
+		return h.agents.Start(ctx, adjusted)
+	})
 	h.rpc.Register(protocol.MethodAgentPrompt, h.agents.Prompt)
 	h.rpc.Register(protocol.MethodAgentApprove, func(ctx context.Context, params json.RawMessage) (any, error) {
 		if h.channels != nil {

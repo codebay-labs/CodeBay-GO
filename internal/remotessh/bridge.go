@@ -5,6 +5,7 @@ package remotessh
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -667,6 +668,36 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	b.bindSessionMCP(link, host, req.SessionKey)
 	b.mu.Unlock()
 
+	resetSession := req.ResetSession || cwdChanged || biliChanged
+	effectiveResume := req.ResumeSessionID
+	if resetSession {
+		effectiveResume = ""
+	}
+	contextEngine := ""
+	if req.Member.BillionContext {
+		if effectiveResume != "" {
+			if req.ResumeContextEngine != "" && !acpservice.ValidContextEngine(req.ResumeContextEngine) {
+				return fmt.Errorf("invalid context engine %q recorded for session %s; reset the session and retry", req.ResumeContextEngine, effectiveResume)
+			}
+			contextEngine = acpservice.ResolveChannelContextEngine(true, effectiveResume, req.ResumeContextEngine, "")
+		} else {
+			var settingsDoc struct {
+				Settings map[string]any `json:"settings"`
+			}
+			if err := link.callRPC(protocol.MethodSettingsGet, nil, &settingsDoc); err != nil {
+				var pe *protocol.Error
+				if errors.As(err, &pe) && pe.Code == protocol.CodeMethodNotFound {
+					return fmt.Errorf("remote daemon on %s is too old to report its context engine setting; upgrade it first: %w", host, err)
+				}
+				return fmt.Errorf("read executor settings on %s for context engine: %w", host, err)
+			}
+			if settingsDoc.Settings == nil {
+				return fmt.Errorf("executor settings on %s are empty; cannot determine the context engine", host)
+			}
+			contextEngine = acpservice.ResolveChannelContextEngine(true, "", "", acpservice.ContextEngineFromValues(settingsDoc.Settings))
+		}
+	}
+
 	atts := make([]acpservice.Attachment, 0, len(req.Images))
 	for _, img := range req.Images {
 		atts = append(atts, acpservice.Attachment{MimeType: img.MimeType, Data: img.Data})
@@ -681,7 +712,7 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		turnPolicies = channels.ReadOnlyTurnPolicies(host)
 	}
 
-	if !req.ResetSession && !cwdChanged && !biliChanged {
+	if !resetSession {
 		promptParams := acpservice.PromptParams{
 			ID:                req.SessionKey,
 			ChannelAttempt:    req.Attempt,
@@ -733,6 +764,22 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	sess.elicitations = nil
 	b.mu.Unlock()
 
+	if contextEngine == acpservice.ContextEngineBuiltin {
+		var desc protocol.DescribeResult
+		supported := link.callRPC("describe", nil, &desc) == nil
+		if supported {
+			supported = false
+			for _, capability := range desc.Capabilities {
+				if capability == "context.engine" {
+					supported = true
+					break
+				}
+			}
+		}
+		if !supported {
+			return fmt.Errorf("remote daemon on %s is too old for the built-in context engine; upgrade it first", host)
+		}
+	}
 	startParams := acpservice.StartParams{
 		RemoteChannel:  true,
 		ChannelAttempt: req.Attempt,
@@ -745,7 +792,7 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		Title:          fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
 		Prompt:         req.Prompt,
 		Attachments:    atts,
-		Resume:         req.ResumeSessionID,
+		Resume:         effectiveResume,
 		Restore:        false,
 		AutoApprove:    req.Member.AutoApprove,
 		Model:          req.Member.Model,
@@ -754,6 +801,7 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		TurnPolicies:   turnPolicies,
 		CompactPercent: compactPercent,
 		BillionContext: req.Member.BillionContext,
+		ContextEngine:  contextEngine,
 		PolicyHost:     host,
 		Version:        "1",
 	}

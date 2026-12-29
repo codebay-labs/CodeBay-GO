@@ -12,7 +12,14 @@ import javax.net.ssl.HttpsURLConnection
 
 class HttpFailure(val status: Int) : Exception()
 
-data class PairingInvite(val endpoint: String, val code: String)
+data class PairingInvite(val endpoint: String, val code: String, val fingerprint: String? = null)
+
+/** Previously held desktop authorization, sent only to the same verified desktop. */
+data class PairingProof(
+    val token: String,
+    val endpoint: String,
+    val tlsFingerprint: String? = null,
+)
 
 /** Credentials stay in process memory; persistence is encrypted by the caller. */
 class Bridge private constructor(
@@ -23,7 +30,8 @@ class Bridge private constructor(
     private val readTimeoutMs: Int = 20000,
 ) {
     companion object {
-        private val pairFields = setOf("type", "v", "endpoint", "code")
+        private val pairFieldsV1 = setOf("type", "v", "endpoint", "code")
+        private val pairFieldsV2 = setOf("type", "v", "endpoint", "code", "fingerprint")
         private val tokenPattern = Regex("[a-f0-9]{64}")
         private val fingerprintPattern = Regex("[a-f0-9]{64}")
         private val deviceIdPattern = Regex("[A-Za-z0-9_-]{8,64}")
@@ -78,12 +86,14 @@ class Bridge private constructor(
             return parseIPv4(host)?.let(::isLanIPv4) == true
         }
 
-        /** LAN endpoints must always use TLS with a persisted certificate fingerprint. */
+        /** LAN and relay endpoints must always use TLS with a persisted certificate fingerprint. */
         fun requiresFingerprint(endpoint: String): Boolean {
-            if (endpoint.startsWith("https://")) return false
+            if (endpoint.startsWith("https://")) return true
             val host = splitHostPort(endpoint)?.first ?: return false
             return isLanHost(host)
         }
+
+        fun isRelayEndpoint(endpoint: String): Boolean = endpoint.startsWith("https://")
 
         private fun validateRelayUrl(endpoint: String) {
             val match = relayPattern.matchEntire(endpoint) ?: throw IllegalArgumentException("endpoint")
@@ -120,6 +130,7 @@ class Bridge private constructor(
             relayInput: String,
             deviceId: String,
             code: String,
+            fingerprint: String,
         ): PairingInvite {
             val raw = relayInput.trim()
             val endpoint = if (raw.contains("/r/")) {
@@ -128,8 +139,9 @@ class Bridge private constructor(
             } else {
                 composeRelayEndpoint(raw, deviceId.trim())
             }
+            require(fingerprint.matches(fingerprintPattern))
             validatePairingCode(code)
-            return PairingInvite(endpoint, code)
+            return PairingInvite(endpoint, code, fingerprint)
         }
 
         private fun validatePairingCode(code: String) {
@@ -183,21 +195,72 @@ class Bridge private constructor(
             } catch (_: Exception) {
                 throw IllegalArgumentException("invite")
             } as? JValue.Obj ?: throw IllegalArgumentException("invite")
-            require(root.fields.size == 4 && root.fields.map { it.first }.toSet() == pairFields)
+            val fields = root.fields.map { it.first }.toSet()
             require(root.string("type") == "codebay.chat.pair")
-            require((root.get("v") as? JValue.Num)?.raw == "1")
+            val version = (root.get("v") as? JValue.Num)?.raw
             val endpoint = root.string("endpoint")
-            validatePairEndpoint(endpoint)
             val code = root.string("code")
             validatePairingCode(code)
-            return PairingInvite(endpoint, code)
+            return when (version) {
+                "1" -> {
+                    require(root.fields.size == 4 && fields == pairFieldsV1)
+                    validateEndpoint(endpoint) // legacy plain QR is Tailscale-only
+                    PairingInvite(endpoint, code, null)
+                }
+                "2" -> {
+                    require(root.fields.size == 5 && fields == pairFieldsV2)
+                    validateRelayUrl(endpoint)
+                    val fingerprint = root.string("fingerprint")
+                    require(fingerprint.matches(fingerprintPattern))
+                    PairingInvite(endpoint, code, fingerprint)
+                }
+                else -> throw IllegalArgumentException("invite")
+            }
         }
 
-        fun pair(qr: String): Bridge {
+        fun pair(qr: String, proof: PairingProof? = null): Bridge {
             val invite = parseInvite(qr)
-            val response = Bridge(invite.endpoint, invite.code).request("pair", emptyMap())
+            val client = Bridge(invite.endpoint, invite.code, invite.fingerprint)
+            val response = requestPair(
+                client,
+                "pair",
+                emptyMap(),
+                matchingProofToken(proof, invite.endpoint, invite.fingerprint),
+            )
             val token = parsePairResponse(response)
-            return Bridge(invite.endpoint, token)
+            return Bridge(invite.endpoint, token, invite.fingerprint)
+        }
+
+        internal fun matchingProofToken(
+            proof: PairingProof?,
+            endpoint: String,
+            fingerprint: String?,
+        ): String? {
+            if (proof == null || !proof.token.matches(tokenPattern)) return null
+            if (fingerprint != null) {
+                return proof.token.takeIf { proof.tlsFingerprint == fingerprint }
+            }
+            return proof.token.takeIf {
+                proof.tlsFingerprint == null && proof.endpoint == endpoint
+            }
+        }
+
+        private fun requestPair(
+            client: Bridge,
+            path: String,
+            payload: Map<String, Any?>,
+            proofToken: String?,
+        ): JValue {
+            if (proofToken == null) return client.request(path, payload)
+            val withProof = LinkedHashMap<String, Any?>(payload)
+            withProof["previous_token"] = proofToken
+            return try {
+                client.request(path, withProof)
+            } catch (e: HttpFailure) {
+                // Older desktop daemons reject the proof field; retry as a normal
+                // new pairing so old clients keep working.
+                if (e.status == 400) client.request(path, payload) else throw e
+            }
         }
 
         fun restore(endpoint: String, token: String, tlsFingerprint: String? = null): Bridge {
@@ -211,19 +274,41 @@ class Bridge private constructor(
             return Bridge(endpoint, token, tlsFingerprint)
         }
 
-        fun pairManual(relayInput: String, deviceId: String, code: String): Bridge {
-            val invite = manualInvite(relayInput, deviceId, code)
-            val response = Bridge(invite.endpoint, invite.code).request("pair", emptyMap())
-            return Bridge(invite.endpoint, parsePairResponse(response))
+        fun pairManual(
+            relayInput: String,
+            deviceId: String,
+            code: String,
+            fingerprint: String,
+            proof: PairingProof? = null,
+        ): Bridge {
+            val invite = manualInvite(relayInput, deviceId, code, fingerprint)
+            val client = Bridge(invite.endpoint, invite.code, invite.fingerprint)
+            val response = requestPair(
+                client,
+                "pair",
+                emptyMap(),
+                matchingProofToken(proof, invite.endpoint, invite.fingerprint),
+            )
+            return Bridge(invite.endpoint, parsePairResponse(response), invite.fingerprint)
         }
 
-        fun pairLan(endpoint: String, password: String, fingerprint: String? = null): Bridge {
+        fun pairLan(
+            endpoint: String,
+            password: String,
+            fingerprint: String? = null,
+            proof: PairingProof? = null,
+        ): Bridge {
             validateLanEndpoint(endpoint)
             require(password.length in 8..128)
             val fp = fingerprint ?: throw IllegalArgumentException("fingerprint")
             require(fp.matches(fingerprintPattern))
             val client = pinned(endpoint, "", fp, connectTimeoutMs = 4000, readTimeoutMs = 10000)
-            val response = client.request("lan/pair", mapOf("password" to password))
+            val response = requestPair(
+                client,
+                "lan/pair",
+                mapOf("password" to password),
+                matchingProofToken(proof, endpoint, fp),
+            )
             val token = parsePairResponse(response)
             return Bridge(endpoint, token, fp)
         }
@@ -386,6 +471,11 @@ class Bridge private constructor(
     }
 
     private fun request(path: String, payload: Map<String, Any?>? = null): JValue {
+        if (isRelayEndpoint(address)) {
+            val fp = tlsFingerprint
+            require(fp != null && fp.matches(fingerprintPattern))
+            return RelayE2ee.requestJson(address, fp, token, path, payload, connectTimeoutMs, readTimeoutMs)
+        }
         val lanEndpoint = requiresFingerprint(address)
         if (lanEndpoint) {
             require(tlsFingerprint != null && tlsFingerprint.matches(Regex("[a-f0-9]{64}")))
@@ -394,7 +484,6 @@ class Bridge private constructor(
         }
         val base = when {
             tlsFingerprint != null -> "https://$address/v1/$path"
-            address.startsWith("https://") -> address.trimEnd('/') + "/v1/$path"
             else -> "http://$address/v1/$path"
         }
         val rawConnection = URL(base).openConnection(Proxy.NO_PROXY)

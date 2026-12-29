@@ -54,6 +54,10 @@ const (
 type StartParams struct {
 	CompactPercent int  `json:"compact_percent,omitempty"`
 	BillionContext bool `json:"billion_context,omitempty"`
+	// ContextEngine selects the context engine when BillionContext is on:
+	// "builtin" uses the in-daemon engine, "billion-context" keeps the legacy
+	// external proxy, and empty preserves the legacy behavior for old callers.
+	ContextEngine string `json:"context_engine,omitempty"`
 	// Kept on the wire for older executors. New executors infer ownership from the entry point.
 	RemoteChannel  bool   `json:"remote_channel,omitempty"`
 	ChannelAttempt string `json:"channel_attempt,omitempty"`
@@ -191,6 +195,7 @@ type StatusEvent struct {
 	Title          string               `json:"title,omitempty"`
 	SessionID      string               `json:"session_id,omitempty"`
 	Agent          string               `json:"agent,omitempty"`
+	ContextEngine  string               `json:"context_engine,omitempty"`
 	Reason         protocol.EventReason `json:"reason,omitempty"`
 }
 
@@ -397,7 +402,13 @@ type Session struct {
 	compacting     bool
 	retired        bool // A dead compacting client cannot accept another prompt.
 	billionContext bool
+	contextEngine  string
 	biliCleanup    func()
+	// contextRoute is non-nil while this session is routed through the
+	// built-in context engine. builtinContext distinguishes it from the
+	// legacy proxy for usage backfill.
+	contextRoute   ContextRoute
+	builtinContext bool
 }
 
 // Service owns every ACP session in the daemon.
@@ -405,6 +416,7 @@ type Service struct {
 	MCP          channelmcp.Broker
 	emit         func(kind string, payload any)
 	bili         *bilicontext.Manager
+	ctxEngine    ContextEngine
 	mirrorLoader func() bilicontext.MirrorConfig
 
 	mu       sync.Mutex
@@ -491,6 +503,21 @@ func (s *Service) Start(_ context.Context, raw json.RawMessage) (any, error) {
 
 // StartOwnedChannel is only called by the in-process channel driver. An RPC
 // caller owns its own router, even if it predates the remote_channel flag.
+// SetContextEngine installs the built-in context engine. When nil, sessions
+// requesting the built-in engine fail cleanly instead of silently using the
+// legacy proxy.
+func (s *Service) SetContextEngine(engine ContextEngine) {
+	s.mu.Lock()
+	s.ctxEngine = engine
+	s.mu.Unlock()
+}
+
+func (s *Service) getContextEngine() ContextEngine {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctxEngine
+}
+
 func (s *Service) StartOwnedChannel(p StartParams) error {
 	_, err := s.start(p, true)
 	return err
@@ -506,11 +533,19 @@ func (s *Service) start(p StartParams, ownsChannel bool) (any, error) {
 		return nil, protocol.Errorf(protocol.CodeBusy, "session %q is already running", p.ID)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	engine := ""
+	if p.BillionContext {
+		engine = ContextEngineBillion
+		if p.ContextEngine == ContextEngineBuiltin {
+			engine = ContextEngineBuiltin
+		}
+	}
 	sess := &Session{channelAttempt: p.ChannelAttempt, ownsChannel: ownsChannel,
 		id: p.ID, project: p.ProjectID, agent: p.Agent, cwd: p.Cwd, title: p.Title,
 		status: StatusStarting, timeline: acp.NewTimeline(), cancel: cancel,
 		started: time.Now(), autoApprove: p.AutoApprove, billionContext: p.BillionContext,
-		policies: p.Policies, policyHost: p.PolicyHost, policyHits: map[string]string{},
+		contextEngine: engine,
+		policies:      p.Policies, policyHost: p.PolicyHost, policyHits: map[string]string{},
 	}
 	s.sessions[p.ID] = sess
 	s.mu.Unlock()
@@ -538,7 +573,70 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	// can finish cleanly and expose the freshly installed npx/node in PATH.
 	argv := p.Argv
 	var sessionMeta map[string]any
-	if p.BillionContext && s.bili != nil {
+	useBuiltin := p.BillionContext && p.ContextEngine == ContextEngineBuiltin
+	if useBuiltin {
+		engine := s.getContextEngine()
+		if engine == nil {
+			s.fail(sess, "context-engine: built-in engine is unavailable")
+			return
+		}
+		wantTools := p.ChannelTurn > 0 && sess.channelMember()
+		route, rerr := engine.OpenRoute(ctx, ContextRouteOptions{
+			SessionID:  p.ID,
+			ProviderID: p.Resume,
+			Agent:      p.Agent,
+			Protocol:   "anthropic",
+			WorkDir:    p.Cwd,
+			Model:      p.Model,
+			Tools:      wantTools,
+		})
+		if rerr != nil {
+			s.fail(sess, "context-engine: "+rerr.Error())
+			return
+		}
+		target := bilicontext.BuiltinTarget{BindURL: route.BindURL}
+		if mitm, ok := route.(ContextMITMInfo); ok {
+			if origin, rootCA, combinedCA, ok := mitm.MITMTarget(); ok && origin != "" {
+				target.MITM = true
+				target.ProxyOrigin = origin
+				target.RootCA = rootCA
+				target.CombinedCA = combinedCA
+			}
+		}
+		prep, perr := bilicontext.PrepareBuiltinAgent(paths.DataDir(), p.ID, p.Agent, p.Cwd, argv, p.Env, target)
+		if perr != nil {
+			engine.CloseRoute(p.ID)
+			s.fail(sess, "context-engine: "+perr.Error())
+			return
+		}
+		if prep.Direct {
+			engine.CloseRoute(p.ID)
+			s.onStderr(sess, "[context-engine] "+p.Agent+" cannot be routed through the built-in engine; continuing direct")
+		} else {
+			sess.mu.Lock()
+			if sess.closed {
+				sess.mu.Unlock()
+				if prep.Cleanup != nil {
+					prep.Cleanup()
+				}
+				engine.CloseRoute(p.ID)
+				return
+			}
+			sess.contextRoute = route
+			sess.builtinContext = true
+			cleanup := prep.Cleanup
+			sess.biliCleanup = func() {
+				if cleanup != nil {
+					cleanup()
+				}
+				engine.CloseRoute(p.ID)
+			}
+			sess.mu.Unlock()
+			argv = prep.Argv
+			p.Env = prep.Env
+			sessionMeta = prep.SessionMeta
+		}
+	} else if p.BillionContext && s.bili != nil {
 		prepCtx, prepCancel := context.WithTimeout(ctx, 10*time.Minute)
 		prep, err := s.bili.PrepareAgent(prepCtx, p.ID, p.Agent, p.Cwd, argv, p.Env, func(msg string) {
 			s.onStderr(sess, "[billion-context] "+msg)
@@ -729,6 +827,15 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			s.onStderr(sess, "Channel MCP unavailable: "+err.Error())
 		}
 	}
+	contextMCPServer := ""
+	if sess.contextRoute != nil {
+		if srv := sess.contextRoute.MCPServer(); srv != nil {
+			if name, _ := srv["name"].(string); name != "" {
+				contextMCPServer = name
+				servers = append(servers, srv)
+			}
+		}
+	}
 	var info acp.SessionInfo
 	loaded := false
 	loadWarning := ""
@@ -740,9 +847,17 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		sess.replaying = true
 		sess.mu.Unlock()
 		info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, servers, init.AgentCapabilities, sessionMeta)
-		if err != nil && len(servers) > 0 && strings.Contains(strings.ToLower(err.Error()), "mcp") {
-			servers = nil
-			info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities, sessionMeta)
+		if err != nil && strings.Contains(strings.ToLower(err.Error()), "mcp") {
+			if contextMCPServer != "" && hasMCPServer(servers, contextMCPServer) {
+				s.onStderr(sess, "Context MCP rejected: "+err.Error())
+				s.disableContextTools(sess)
+				servers = removeMCPServer(servers, contextMCPServer)
+				info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, servers, init.AgentCapabilities, sessionMeta)
+			}
+			if err != nil && hasMCPServer(servers, "codebay-channel") {
+				servers = nil
+				info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities, sessionMeta)
+			}
 		}
 		switch {
 		case err == nil:
@@ -827,10 +942,18 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			return
 		}
 		info, err = client.NewSessionWithMeta(initCtx, p.Cwd, servers, sessionMeta)
-		if err != nil && len(servers) > 0 && strings.Contains(strings.ToLower(err.Error()), "mcp") {
-			s.onStderr(sess, "Agent rejected channel MCP: "+err.Error())
-			servers = nil
-			info, err = client.NewSessionWithMeta(initCtx, p.Cwd, nil, sessionMeta)
+		if err != nil && strings.Contains(strings.ToLower(err.Error()), "mcp") {
+			if contextMCPServer != "" && hasMCPServer(servers, contextMCPServer) {
+				s.onStderr(sess, "Context MCP rejected: "+err.Error())
+				s.disableContextTools(sess)
+				servers = removeMCPServer(servers, contextMCPServer)
+				info, err = client.NewSessionWithMeta(initCtx, p.Cwd, servers, sessionMeta)
+			}
+			if err != nil && hasMCPServer(servers, "codebay-channel") {
+				s.onStderr(sess, "Agent rejected channel MCP: "+err.Error())
+				servers = nil
+				info, err = client.NewSessionWithMeta(initCtx, p.Cwd, nil, sessionMeta)
+			}
 		}
 		if err != nil {
 			message := "the agent did not open a session: " + err.Error()
@@ -850,7 +973,21 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	sess.modes = info.Modes
 	sess.currentMode = info.CurrentMode
 	sess.status = StatusReady
+	hasRoute := sess.contextRoute != nil
 	sess.mu.Unlock()
+	if hasRoute {
+		if engine := s.getContextEngine(); engine != nil {
+			if uerr := engine.UpdateRoute(p.ID, ContextRouteUpdate{ProviderID: info.SessionID, Model: p.Model}); uerr != nil {
+				s.onStderr(sess, "Context engine route update failed: "+uerr.Error())
+			}
+		}
+		if contextMCPServer == "" || !hasMCPServer(servers, contextMCPServer) {
+			if p.ChannelTurn > 0 && sess.channelMember() {
+				s.onStderr(sess, "[context-engine] recovery MCP is not attached; new context references are disabled")
+			}
+			s.disableContextTools(sess)
+		}
+	}
 	if err := s.applyStartModel(sess, p.Model, p.ThoughtLevel, resumed); err != nil && loadWarning == "" {
 		loadWarning = "model not restored: " + err.Error()
 	}
@@ -1352,6 +1489,42 @@ func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.Elic
 	return ans
 }
 
+func hasMCPServer(servers []map[string]any, name string) bool {
+	for _, srv := range servers {
+		if n, _ := srv["name"].(string); n == name {
+			return true
+		}
+	}
+	return false
+}
+
+func removeMCPServer(servers []map[string]any, name string) []map[string]any {
+	out := make([]map[string]any, 0, len(servers))
+	for _, srv := range servers {
+		if n, _ := srv["name"].(string); n == name {
+			continue
+		}
+		out = append(out, srv)
+	}
+	return out
+}
+
+func (s *Service) disableContextTools(sess *Session) {
+	sess.mu.Lock()
+	hasRoute := sess.contextRoute != nil
+	id := sess.id
+	sess.mu.Unlock()
+	if !hasRoute {
+		return
+	}
+	if engine := s.getContextEngine(); engine != nil {
+		disabled := false
+		if err := engine.UpdateRoute(id, ContextRouteUpdate{Tools: &disabled}); err != nil {
+			s.onStderr(sess, "Context engine route update failed: "+err.Error())
+		}
+	}
+}
+
 func (s *Service) onExit(sess *Session, code int, err error) {
 	sess.mu.Lock()
 	// A completed reply must survive a process exit during /compact.
@@ -1571,11 +1744,23 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		sess.mu.Lock()
 		sess.stopIdleTimerLocked()
 		var reading bilicontext.Reading
-		if sess.billionContext && sess.channelMember() && s.bili != nil && err == nil && !sess.closed {
-			turn := bilicontext.Turn{Session: sessionID, Start: start, End: time.Now().UnixMilli()}
-			sess.mu.Unlock()
-			reading = s.bili.ReadTurns(context.Background(), []bilicontext.Turn{turn})[turn]
-			sess.mu.Lock()
+		if sess.channelMember() && err == nil && !sess.closed {
+			builtin := sess.builtinContext
+			hasRoute := sess.contextRoute != nil
+			if builtin {
+				if engine := s.getContextEngine(); engine != nil && hasRoute {
+					turn := ContextUsageQuery{SessionID: sess.id, ProviderID: sessionID, Start: start, End: time.Now().UnixMilli()}
+					sess.mu.Unlock()
+					cr := engine.Usage(context.Background(), turn)
+					reading = bilicontext.Reading{Input: cr.Input, Output: cr.Output}
+					sess.mu.Lock()
+				}
+			} else if sess.billionContext && s.bili != nil {
+				turn := bilicontext.Turn{Session: sessionID, Start: start, End: time.Now().UnixMilli()}
+				sess.mu.Unlock()
+				reading = s.bili.ReadTurns(context.Background(), []bilicontext.Turn{turn})[turn]
+				sess.mu.Lock()
+			}
 		}
 		tokens, cost := sess.turnDelta()
 		sess.finishChannelContextLocked(p, err == nil && result.StopReason == "end_turn")
@@ -2843,7 +3028,8 @@ func (s *Service) emitAttemptStatusWithReason(sess *Session, expected, message s
 	status := StatusEvent{ChannelAttempt: sess.channelAttempt,
 		ID: sess.id, Status: sess.status, Error: sess.err,
 		Title: sess.title, SessionID: sess.provider, Agent: sess.agent,
-		Reason: reason,
+		ContextEngine: sess.contextEngine,
+		Reason:        reason,
 	}
 	if sess.status == StatusReady {
 		status.Context = sess.turnContext

@@ -18,6 +18,7 @@ func TestPairingPopoverCopiesRelayAddressAndShowsCode(tst *testing.T) {
 	snap := activePairSnapshot(payload, 120000, 0)
 	snap.RelayURL = "https://relay.example.com/"
 	snap.RelayID = "relay123"
+	snap.RelayFingerprint = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	snap.Code = code
 	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
 		return snap, nil
@@ -34,6 +35,8 @@ func TestPairingPopoverCopiesRelayAddressAndShowsCode(tst *testing.T) {
 		fullRelay,
 		code,
 		t("中继地址", "Relay address"),
+		t("证书指纹（SHA-256）", "Certificate fingerprint (SHA-256)"),
+		snap.RelayFingerprint,
 		t("一次性配对码", "One-time pairing code"),
 		t("手动复制连接信息", "Copy connection details"),
 	} {

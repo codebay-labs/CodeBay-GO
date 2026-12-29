@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
 func TestRemoteHelpers(t *testing.T) {
@@ -81,6 +83,10 @@ type fakeRemoteDaemon struct {
 	connSeq          atomic.Int64
 	lastStart        acpservice.StartParams
 	lastPrompt       acpservice.PromptParams
+	settings         map[string]any
+	settingsFail     bool
+	settingsNoMethod bool
+	capabilities     []string
 }
 
 func newFakeRemoteDaemon() *fakeRemoteDaemon {
@@ -88,6 +94,7 @@ func newFakeRemoteDaemon() *fakeRemoteDaemon {
 		worktrees:        []string{"/srv/app"},
 		worktreeBranches: map[string]string{},
 		sessions:         map[string]bool{},
+		settings:         map[string]any{},
 	}
 }
 
@@ -153,6 +160,29 @@ func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
 			continue
 		case protocol.MethodPing:
 			res = map[string]bool{"pong": true}
+		case "describe":
+			f.mu.Lock()
+			caps := append([]string(nil), f.capabilities...)
+			f.mu.Unlock()
+			res = protocol.DescribeResult{Capabilities: caps}
+		case protocol.MethodSettingsGet:
+			f.mu.Lock()
+			fail := f.settingsFail
+			noMethod := f.settingsNoMethod
+			vals := map[string]any{}
+			for k, v := range f.settings {
+				vals[k] = v
+			}
+			f.mu.Unlock()
+			if noMethod {
+				_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, protocol.Errorf(protocol.CodeMethodNotFound, "method not found"))})
+				continue
+			}
+			if fail {
+				_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, protocol.Errorf(protocol.CodeInternal, "settings load failed"))})
+				continue
+			}
+			res = map[string]any{"settings": vals}
 		case protocol.MethodAgentsResolve:
 			res = map[string]any{"argv": []string{"fake-agent", "acp"}}
 		case protocol.MethodAgentStart:
@@ -840,5 +870,132 @@ func TestBridgeEnsureWorktreeRejectsBranchMismatch(t *testing.T) {
 		if method == "workspaces.create" {
 			t.Fatal("branch mismatch called workspaces.create")
 		}
+	}
+}
+
+func newEngineTestBridge(t *testing.T, fake *fakeRemoteDaemon, local *settings.Store) *Bridge {
+	t.Helper()
+	b := NewBridge(Options{
+		Settings: local,
+		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
+			return fake.dial, nil, nil
+		},
+		PulseInterval: -1,
+	})
+	t.Cleanup(b.Close)
+	return b
+}
+
+func engineTurnRequest(member channels.Member, key string, attempt int64) channels.TurnRequest {
+	ch := channels.Channel{ID: "ch-1", Name: "ops"}
+	return channels.TurnRequest{
+		Channel:          ch,
+		Topic:            channels.Topic{ID: "topic-1", Title: "main"},
+		Member:           member,
+		SessionKey:       key,
+		Attempt:          fmt.Sprintf("attempt-%d", attempt),
+		MessageID:        attempt,
+		Prompt:           "hello",
+		EffectiveWorkDir: member.WorkDir,
+	}
+}
+
+func TestBridgeUsesExecutorContextEngineSetting(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	fake.settings = map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBillion}
+	local := settings.Open(filepath.Join(t.TempDir(), "local.json"))
+	if _, err := local.Patch(map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBuiltin}); err != nil {
+		t.Fatal(err)
+	}
+	b := newEngineTestBridge(t, fake, local)
+	mem := channels.Member{ID: "m1", Remote: "devbox", AgentKind: "codex", WorkDir: "/srv/app", Enabled: true, BillionContext: true}
+	if err := b.SendTurn(context.Background(), engineTurnRequest(mem, "k1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	got := fake.lastStart.ContextEngine
+	fake.mu.Unlock()
+	if got != acpservice.ContextEngineBillion {
+		t.Fatalf("expected executor legacy engine, got %q", got)
+	}
+}
+
+func TestBridgeUsesExecutorBuiltinWithCapabilityCheck(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	fake.settings = map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBuiltin}
+	fake.capabilities = []string{"context.engine"}
+	local := settings.Open(filepath.Join(t.TempDir(), "local.json"))
+	if _, err := local.Patch(map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBillion}); err != nil {
+		t.Fatal(err)
+	}
+	b := newEngineTestBridge(t, fake, local)
+	mem := channels.Member{ID: "m1", Remote: "devbox", AgentKind: "codex", WorkDir: "/srv/app", Enabled: true, BillionContext: true}
+	if err := b.SendTurn(context.Background(), engineTurnRequest(mem, "k2", 1)); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	got := fake.lastStart.ContextEngine
+	fake.mu.Unlock()
+	if got != acpservice.ContextEngineBuiltin {
+		t.Fatalf("expected executor builtin engine, got %q", got)
+	}
+}
+
+func TestBridgeContextEngineSettingsReadFailureAndOldDaemon(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	fake.settingsFail = true
+	b := newEngineTestBridge(t, fake, nil)
+	mem := channels.Member{ID: "m1", Remote: "devbox", AgentKind: "codex", WorkDir: "/srv/app", Enabled: true, BillionContext: true}
+	err := b.SendTurn(context.Background(), engineTurnRequest(mem, "k3", 1))
+	if err == nil || !strings.Contains(err.Error(), "read executor settings") {
+		t.Fatalf("expected executor settings read error, got %v", err)
+	}
+	fake.mu.Lock()
+	starts := fake.startCount
+	fake.settingsFail = false
+	fake.settings = map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBuiltin}
+	fake.mu.Unlock()
+	if starts != 0 {
+		t.Fatalf("must not start agent after settings failure, starts=%d", starts)
+	}
+	err = b.SendTurn(context.Background(), engineTurnRequest(mem, "k4", 2))
+	if err == nil || !strings.Contains(err.Error(), "too old") {
+		t.Fatalf("expected old daemon capability error, got %v", err)
+	}
+	fake.mu.Lock()
+	fake.settingsNoMethod = true
+	fake.mu.Unlock()
+	err = b.SendTurn(context.Background(), engineTurnRequest(mem, "k5", 3))
+	if err == nil || !strings.Contains(err.Error(), "too old") {
+		t.Fatalf("expected old daemon upgrade error for missing settings RPC, got %v", err)
+	}
+}
+
+func TestBridgeResumesWithRecordedContextEngine(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	fake.settings = map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBuiltin}
+	fake.capabilities = []string{"context.engine"}
+	b := newEngineTestBridge(t, fake, nil)
+	mem := channels.Member{ID: "m1", Remote: "devbox", AgentKind: "codex", WorkDir: "/srv/app", Enabled: true, BillionContext: true}
+	req := engineTurnRequest(mem, "k5", 1)
+	req.ResumeSessionID = "provider-session-1"
+	req.ResumeContextEngine = acpservice.ContextEngineBillion
+	if err := b.SendTurn(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	got := fake.lastStart.ContextEngine
+	settingsCalls := 0
+	for _, m := range fake.methods {
+		if m == protocol.MethodSettingsGet {
+			settingsCalls++
+		}
+	}
+	fake.mu.Unlock()
+	if got != acpservice.ContextEngineBillion {
+		t.Fatalf("resume must keep recorded billion engine, got %q", got)
+	}
+	if settingsCalls != 0 {
+		t.Fatalf("resume with recorded engine must not consult fresh settings, calls=%d", settingsCalls)
 	}
 }

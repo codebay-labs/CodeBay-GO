@@ -24,24 +24,25 @@ const defaultPairingPort = 8787
 // pairingSnapshot is the RPC view of the local pairing service. Payload and
 // its expiry are only present while a code is active and are never persisted.
 type pairingSnapshot struct {
-	Devices        []chatbridge.PairedDevice `json:"devices,omitempty"`
-	State          string                    `json:"state"`
-	Running        bool                      `json:"running"`
-	Endpoint       string                    `json:"endpoint"`
-	Payload        string                    `json:"payload,omitempty"`
-	Code           string                    `json:"code,omitempty"`
-	ExpiresAt      string                    `json:"expires_at,omitempty"`
-	RemainingMS    int64                     `json:"remaining_ms,omitempty"`
-	PairedDevices  int                       `json:"paired_devices"`
-	LanEnabled     bool                      `json:"lan_enabled"`
-	LanRunning     bool                      `json:"lan_running"`
-	LanPort        int                       `json:"lan_port,omitempty"`
-	LanPasswordSet bool                      `json:"lan_password_set"`
-	LanError       string                    `json:"lan_error,omitempty"`
-	RelayURL       string                    `json:"relay_url,omitempty"`
-	RelayID        string                    `json:"relay_id,omitempty"`
-	RelayConnected bool                      `json:"relay_connected"`
-	RelayError     string                    `json:"relay_error,omitempty"`
+	Devices          []chatbridge.PairedDevice `json:"devices,omitempty"`
+	State            string                    `json:"state"`
+	Running          bool                      `json:"running"`
+	Endpoint         string                    `json:"endpoint"`
+	Payload          string                    `json:"payload,omitempty"`
+	Code             string                    `json:"code,omitempty"`
+	ExpiresAt        string                    `json:"expires_at,omitempty"`
+	RemainingMS      int64                     `json:"remaining_ms,omitempty"`
+	PairedDevices    int                       `json:"paired_devices"`
+	LanEnabled       bool                      `json:"lan_enabled"`
+	LanRunning       bool                      `json:"lan_running"`
+	LanPort          int                       `json:"lan_port,omitempty"`
+	LanPasswordSet   bool                      `json:"lan_password_set"`
+	LanError         string                    `json:"lan_error,omitempty"`
+	RelayURL         string                    `json:"relay_url,omitempty"`
+	RelayID          string                    `json:"relay_id,omitempty"`
+	RelayFingerprint string                    `json:"relay_fingerprint,omitempty"`
+	RelayConnected   bool                      `json:"relay_connected"`
+	RelayError       string                    `json:"relay_error,omitempty"`
 }
 
 // pairingDeps are the side effects a pairing controller needs. Tests inject a
@@ -88,6 +89,7 @@ type pairingController struct {
 	tailscaleTimeout time.Duration
 
 	mu       sync.Mutex
+	tlsMu    sync.Mutex
 	closed   bool
 	running  bool
 	port     int
@@ -96,25 +98,26 @@ type pairingController struct {
 	run      *pairingRun
 
 	// LAN/mDNS and relay extensions (see pairing_ext.go).
-	extLoaded      bool
-	lanEnabled     bool
-	lanPort        int
-	lanAuth        *chatbridge.LANAuth
-	lanConfigured  bool
-	lanSave        lanConfigFile
-	relaySave      relayConfigFile
-	relay          relayConfigFile
-	relayGen       int
-	relayCancel    context.CancelFunc
-	relayConnected bool
-	relayErr       string
-	lanRun         *lanRun
-	lanRunAuth     *chatbridge.LANAuth
-	lanActive      bool
-	lanFingerprint string
-	lanErr         string
-	mdnsCancel     context.CancelFunc
-	direct         *chatbridge.DirectDirectory
+	extLoaded        bool
+	lanEnabled       bool
+	lanPort          int
+	lanAuth          *chatbridge.LANAuth
+	lanConfigured    bool
+	lanSave          lanConfigFile
+	relaySave        relayConfigFile
+	relay            relayConfigFile
+	relayGen         int
+	relayCancel      context.CancelFunc
+	relayConnected   bool
+	relayFingerprint string
+	relayErr         string
+	lanRun           *lanRun
+	lanRunAuth       *chatbridge.LANAuth
+	lanActive        bool
+	lanFingerprint   string
+	lanErr           string
+	mdnsCancel       context.CancelFunc
+	direct           *chatbridge.DirectDirectory
 }
 
 func newPairingController(deps pairingDeps) *pairingController {

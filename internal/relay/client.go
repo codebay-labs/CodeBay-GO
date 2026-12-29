@@ -1,15 +1,16 @@
 package relay
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,16 +21,23 @@ import (
 
 // TunnelConfig configures the desktop outbound relay tunnel.
 type TunnelConfig struct {
-	URL      string // Relay base URL, e.g. https://relay.example.com
-	Key      string
-	Target   string // Stable computer ID exposed in /r/<target>/.
-	Name     string
-	Handler  http.Handler
+	URL     string // Relay base URL, e.g. https://relay.example.com
+	Key     string
+	Target  string // Stable computer ID exposed in /r/<target>/.
+	Name    string
+	Handler http.Handler
+	// TLSConfig terminates the inner TLS 1.3 session for each phone stream.
+	// Certificates is required; MinVersion/MaxVersion are forced to TLS 1.3.
+	TLSConfig *tls.Config
+	// Dialer optionally overrides the outer relay WebSocket dialer (for custom
+	// trust roots); the default verifies the relay TLS certificate normally.
+	Dialer   *websocket.Dialer
 	OnChange func(connected bool, err error)
 }
 
-// Tunnel maintains an outbound WebSocket to a relay server and serves relayed
-// HTTP requests from the local chatbridge handler without opening inbound ports.
+// Tunnel maintains an outbound WebSocket to a relay server and serves phone
+// connections from the local chatbridge handler without opening inbound ports.
+// Each phone request is an opaque byte stream terminated by TLS 1.3 locally.
 type Tunnel struct {
 	cfg       TunnelConfig
 	connected atomic.Bool
@@ -47,6 +55,13 @@ func NewTunnel(cfg TunnelConfig) (*Tunnel, error) {
 	if cfg.Key == "" || !validID(cfg.Target) || cfg.Handler == nil {
 		return nil, fmt.Errorf("relay: url, key, target and handler are required")
 	}
+	if cfg.TLSConfig == nil || len(cfg.TLSConfig.Certificates) == 0 {
+		return nil, fmt.Errorf("relay: tls certificate is required")
+	}
+	tlsCfg := cfg.TLSConfig.Clone()
+	tlsCfg.MinVersion = tls.VersionTLS13
+	tlsCfg.MaxVersion = tls.VersionTLS13
+	cfg.TLSConfig = tlsCfg
 	cfg.URL = u
 	return &Tunnel{cfg: cfg}, nil
 }
@@ -81,14 +96,15 @@ func isLoopbackHost(host string) bool {
 	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
-func (t *Tunnel) wsURL() string {
-	base := t.cfg.URL
+func wsBaseURL(base string) string {
 	if strings.HasPrefix(base, "https://") {
-		base = "wss://" + strings.TrimPrefix(base, "https://")
-	} else {
-		base = "ws://" + strings.TrimPrefix(base, "http://")
+		return "wss://" + strings.TrimPrefix(base, "https://")
 	}
-	return base + "/ws"
+	return "ws://" + strings.TrimPrefix(base, "http://")
+}
+
+func (t *Tunnel) wsURL() string {
+	return wsBaseURL(t.cfg.URL) + "/ws"
 }
 
 // Run keeps the tunnel connected until ctx is canceled. It reports connection
@@ -123,41 +139,113 @@ func (t *Tunnel) notify(connected bool, err error) {
 }
 
 func (t *Tunnel) runOnce(ctx context.Context) error {
-	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	dialer := t.cfg.Dialer
+	if dialer == nil {
+		dialer = &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	}
 	conn, _, err := dialer.DialContext(ctx, t.wsURL(), http.Header{})
 	if err != nil {
 		return fmt.Errorf("relay connection failed")
 	}
-	defer func() {
-		t.connected.Store(false)
-		_ = conn.Close()
-	}()
+	conn.SetReadLimit(MaxStreamFrameBytes + 8 + 1024)
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stopWatch:
+		}
 	}()
-	conn.SetReadLimit(MaxBodyBytes * 2)
-	writeFrame := func(f Frame) error {
+
+	var writeMu sync.Mutex
+	writeMessage := func(kind int, raw []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return conn.WriteMessage(kind, raw)
+	}
+	sendFrame := func(f Frame) error {
 		raw, err := marshalFrame(f)
 		if err != nil {
 			return err
 		}
-		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		return conn.WriteMessage(websocket.TextMessage, raw)
+		return writeMessage(websocket.TextMessage, raw)
 	}
-	if err := writeFrame(Frame{Type: "register", Key: t.cfg.Key, Target: t.cfg.Target, Name: t.cfg.Name, Protocol: 1}); err != nil {
+	sendBinary := func(frame []byte) error {
+		return writeMessage(websocket.BinaryMessage, frame)
+	}
+	if err := sendFrame(Frame{Type: "register", Key: t.cfg.Key, Target: t.cfg.Target, Name: t.cfg.Name, Protocol: TunnelProtocolVersion}); err != nil {
+		_ = conn.Close()
 		return fmt.Errorf("relay register failed")
 	}
-	var writeMu sync.Mutex
-	send := func(f Frame) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return writeFrame(f)
+
+	listener := newStreamListener()
+	srv := &http.Server{
+		Handler:           t.cfg.Handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+		ErrorLog:          log.New(io.Discard, "", 0),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if p, ok := c.(interface{ TrustedPeer() string }); ok {
+				return WithTrustedPeer(ctx, p.TrustedPeer())
+			}
+			return ctx
+		},
 	}
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = srv.Serve(listener)
+	}()
+
+	var streamsMu sync.Mutex
+	streams := make(map[uint64]*tunnelStream)
+	defer func() {
+		t.connected.Store(false)
+		listener.Close()
+		streamsMu.Lock()
+		remaining := make([]*tunnelStream, 0, len(streams))
+		for _, sc := range streams {
+			remaining = append(remaining, sc)
+		}
+		streams = make(map[uint64]*tunnelStream)
+		streamsMu.Unlock()
+		for _, sc := range remaining {
+			sc.abort()
+		}
+		_ = srv.Close()
+		_ = conn.Close()
+		<-serveDone
+	}()
+	removeStream := func(id uint64) {
+		streamsMu.Lock()
+		delete(streams, id)
+		streamsMu.Unlock()
+	}
+
+	registered := false
 	for {
-		_, raw, err := conn.ReadMessage()
+		typ, raw, err := conn.ReadMessage()
 		if err != nil {
 			return fmt.Errorf("relay disconnected")
+		}
+		if typ == websocket.BinaryMessage {
+			id, payload, ok := decodeStreamFrame(raw)
+			if !ok || len(payload) > MaxStreamFrameBytes {
+				continue
+			}
+			streamsMu.Lock()
+			sc := streams[id]
+			streamsMu.Unlock()
+			if sc != nil {
+				sc.deliver(payload)
+			}
+			continue
+		}
+		if typ != websocket.TextMessage {
+			continue
 		}
 		var f Frame
 		if err := json.Unmarshal(raw, &f); err != nil {
@@ -165,52 +253,265 @@ func (t *Tunnel) runOnce(ctx context.Context) error {
 		}
 		switch f.Type {
 		case "registered":
-			t.connected.Store(true)
-			t.notify(true, nil)
+			if f.Protocol != TunnelProtocolVersion {
+				return fmt.Errorf("relay protocol mismatch; upgrade relay")
+			}
+			if !registered {
+				registered = true
+				t.connected.Store(true)
+				t.notify(true, nil)
+			}
 		case "error":
+			if f.Error == "upgrade_required" {
+				return fmt.Errorf("relay requires upgrade")
+			}
+			if f.Error == "unauthorized" {
+				return fmt.Errorf("relay rejected registration: unauthorized")
+			}
 			return fmt.Errorf("relay rejected registration")
-		case "request":
-			go t.serveRequest(f, send)
+		case "open":
+			if !registered || f.Stream == 0 {
+				continue
+			}
+			streamsMu.Lock()
+			if _, exists := streams[f.Stream]; exists {
+				streamsMu.Unlock()
+				continue
+			}
+			sc := &tunnelStream{
+				id:         f.Stream,
+				remote:     f.Remote,
+				in:         make(chan []byte, 32),
+				closed:     make(chan struct{}),
+				sendBinary: sendBinary,
+				sendClose: func(id uint64) {
+					_ = sendFrame(Frame{Type: "close", Stream: id})
+				},
+				remove: removeStream,
+			}
+			streams[f.Stream] = sc
+			streamsMu.Unlock()
+			wrapped := &peerTLSConn{Conn: tls.Server(sc, t.cfg.TLSConfig), peer: f.Remote}
+			if !listener.push(wrapped) {
+				removeStream(f.Stream)
+				sc.abort()
+			}
+		case "close":
+			streamsMu.Lock()
+			sc := streams[f.Stream]
+			delete(streams, f.Stream)
+			streamsMu.Unlock()
+			if sc != nil {
+				sc.closeRemote()
+			}
 		}
 	}
 }
 
-func (t *Tunnel) serveRequest(f Frame, send func(Frame) error) {
-	resp := Frame{Type: "response", ReqID: f.ReqID}
-	body, err := base64.StdEncoding.DecodeString(f.Body)
-	if err != nil || len(body) > MaxBodyBytes {
-		resp.Status = http.StatusBadRequest
-		resp.Error = "invalid body"
-		_ = send(resp)
-		return
+// tunnelStream adapts one relayed phone stream to a net.Conn carrying the inner
+// TLS 1.3 session.
+type tunnelStream struct {
+	id         uint64
+	remote     string
+	in         chan []byte
+	closed     chan struct{}
+	left       []byte
+	once       sync.Once
+	sendBinary func([]byte) error
+	sendClose  func(uint64)
+	remove     func(uint64)
+
+	deadlineMu    sync.Mutex
+	readDeadline  time.Time
+	writeDeadline time.Time
+}
+
+func (s *tunnelStream) deliver(payload []byte) {
+	select {
+	case s.in <- payload:
+	case <-s.closed:
+	default:
+		s.closeLocal()
 	}
-	if !strings.HasPrefix(f.Path, "/v1/") || strings.Contains(f.Path, "://") || strings.HasPrefix(f.Path, "//") {
-		resp.Status = http.StatusBadRequest
-		resp.Error = "invalid path"
-		_ = send(resp)
-		return
+}
+
+func (s *tunnelStream) closeLocal() {
+	s.once.Do(func() {
+		s.remove(s.id)
+		s.sendClose(s.id)
+		close(s.closed)
+	})
+}
+
+func (s *tunnelStream) closeRemote() {
+	s.once.Do(func() {
+		close(s.closed)
+	})
+}
+
+func (s *tunnelStream) abort() {
+	s.once.Do(func() {
+		close(s.closed)
+	})
+}
+
+func (s *tunnelStream) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
-	req := httptest.NewRequest(f.Method, f.Path, bytes.NewReader(body))
-	req.Host = "relay.local"
-	req = req.WithContext(WithTrustedPeer(req.Context(), f.Remote))
-	for name, value := range f.Headers {
-		req.Header.Set(name, value)
-	}
-	req.RemoteAddr = f.Remote + ":0"
-	rec := httptest.NewRecorder()
-	t.cfg.Handler.ServeHTTP(rec, req)
-	result := rec.Result()
-	defer result.Body.Close()
-	payload, _ := io.ReadAll(io.LimitReader(result.Body, MaxBodyBytes))
-	resp.Status = result.StatusCode
-	resp.Headers = make(map[string]string)
-	for _, name := range []string{"Content-Type", "Cache-Control", "WWW-Authenticate"} {
-		if v := result.Header.Get(name); v != "" {
-			resp.Headers[name] = v
+	for {
+		if len(s.left) > 0 {
+			n := copy(p, s.left)
+			s.left = s.left[n:]
+			return n, nil
+		}
+		var timer *time.Timer
+		var timeout <-chan time.Time
+		s.deadlineMu.Lock()
+		deadline := s.readDeadline
+		s.deadlineMu.Unlock()
+		if !deadline.IsZero() {
+			d := time.Until(deadline)
+			if d <= 0 {
+				return 0, os.ErrDeadlineExceeded
+			}
+			timer = time.NewTimer(d)
+			timeout = timer.C
+		}
+		select {
+		case chunk := <-s.in:
+			if timer != nil {
+				timer.Stop()
+			}
+			s.left = chunk
+		case <-s.closed:
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, io.EOF
+		case <-timeout:
+			return 0, os.ErrDeadlineExceeded
 		}
 	}
-	resp.Body = base64.StdEncoding.EncodeToString(payload)
-	_ = send(resp)
+}
+
+func (s *tunnelStream) Write(p []byte) (int, error) {
+	select {
+	case <-s.closed:
+		return 0, io.ErrClosedPipe
+	default:
+	}
+	written := 0
+	for len(p) > 0 {
+		s.deadlineMu.Lock()
+		deadline := s.writeDeadline
+		s.deadlineMu.Unlock()
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return written, os.ErrDeadlineExceeded
+		}
+		n := len(p)
+		if n > MaxStreamFrameBytes {
+			n = MaxStreamFrameBytes
+		}
+		if err := s.sendBinary(encodeStreamFrame(s.id, p[:n])); err != nil {
+			return written, err
+		}
+		written += n
+		p = p[n:]
+	}
+	return written, nil
+}
+
+func (s *tunnelStream) Close() error {
+	s.closeLocal()
+	return nil
+}
+
+func (s *tunnelStream) LocalAddr() net.Addr {
+	return streamAddr{network: "tcp", address: "relay.local:443"}
+}
+
+func (s *tunnelStream) RemoteAddr() net.Addr {
+	host := s.remote
+	if host == "" {
+		host = "unknown"
+	}
+	return streamAddr{network: "tcp", address: net.JoinHostPort(host, "0")}
+}
+
+func (s *tunnelStream) SetDeadline(t time.Time) error {
+	_ = s.SetReadDeadline(t)
+	return s.SetWriteDeadline(t)
+}
+
+func (s *tunnelStream) SetReadDeadline(t time.Time) error {
+	s.deadlineMu.Lock()
+	s.readDeadline = t
+	s.deadlineMu.Unlock()
+	return nil
+}
+
+func (s *tunnelStream) SetWriteDeadline(t time.Time) error {
+	s.deadlineMu.Lock()
+	s.writeDeadline = t
+	s.deadlineMu.Unlock()
+	return nil
+}
+
+type streamAddr struct {
+	network string
+	address string
+}
+
+func (a streamAddr) Network() string { return a.network }
+func (a streamAddr) String() string  { return a.address }
+
+type peerTLSConn struct {
+	*tls.Conn
+	peer string
+}
+
+func (c *peerTLSConn) TrustedPeer() string { return c.peer }
+
+type streamListener struct {
+	ch     chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newStreamListener() *streamListener {
+	return &streamListener{ch: make(chan net.Conn, 32), closed: make(chan struct{})}
+}
+
+func (l *streamListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.ch:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *streamListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *streamListener) Addr() net.Addr {
+	return streamAddr{network: "tcp", address: "relay.local:443"}
+}
+
+func (l *streamListener) push(conn net.Conn) bool {
+	select {
+	case l.ch <- conn:
+		return true
+	case <-l.closed:
+		return false
+	default:
+		return false
+	}
 }
 
 func jsonUnmarshal(raw []byte, v any) error { return json.Unmarshal(raw, v) }
+
+var _ net.Conn = (*tunnelStream)(nil)

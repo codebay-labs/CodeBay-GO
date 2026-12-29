@@ -28,8 +28,18 @@ class Regression1346Test {
         assertEquals("192.168.1.20:8788", Bridge.restore(lan.endpoint, token, fingerprint).address)
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("desktop.local:8788", token) }
 
-        val relaySaved = SavedSession(relay, token, null)
+        val relaySaved = SavedSession(relay, token, fingerprint)
         assertEquals(relaySaved, SessionCodec.decode(SessionCodec.encode(relaySaved)))
+        assertEquals(relay, Bridge.restore(relay, token, fingerprint).address)
+
+        // A legacy relay record without a fingerprint decodes but must not restore.
+        val legacyRelay = """{"endpoint":"$relay","token":"$token"}"""
+        val decodedRelay = SessionCodec.decode(legacyRelay)!!
+        assertNull(decodedRelay.tlsFingerprint)
+        assertTrue(Bridge.requiresFingerprint(decodedRelay.endpoint))
+        assertThrows(IllegalArgumentException::class.java) {
+            Bridge.restore(decodedRelay.endpoint, decodedRelay.token, decodedRelay.tlsFingerprint)
+        }
 
         // A legacy LAN record without a fingerprint decodes but must not restore.
         val legacy = """{"endpoint":"192.168.1.20:8788","token":"$token"}"""
@@ -81,6 +91,29 @@ class Regression1346Test {
         )
         assertTrue(applied)
         assertEquals(listOf(SavedSession("192.168.1.20:9443", token, fingerprint)), saved)
+    }
+
+    @Test
+    fun pairingProofOnlyGoesToSameVerifiedDesktop() {
+        val token = "c".repeat(64)
+        val relayProof = PairingProof(token, relay, fingerprint)
+        assertEquals(token, Bridge.matchingProofToken(relayProof, relay, fingerprint))
+        assertNull(Bridge.matchingProofToken(relayProof, relay, "d".repeat(64)))
+        // The certificate pin proves it is the same desktop even if the relay path changed.
+        assertEquals(
+            token,
+            Bridge.matchingProofToken(relayProof, "https://relay.example.com/r/other-12345678", fingerprint),
+        )
+        val tailscale = PairingProof(token, "100.64.0.10:8787", null)
+        assertEquals(token, Bridge.matchingProofToken(tailscale, "100.64.0.10:8787", null))
+        assertNull(Bridge.matchingProofToken(tailscale, "100.64.0.11:8787", null))
+        assertNull(Bridge.matchingProofToken(tailscale, "100.64.0.10:8787", fingerprint))
+        // A LAN address change is the same desktop when the pinned certificate matches.
+        val lan = PairingProof(token, "192.168.1.20:9443", fingerprint)
+        assertEquals(token, Bridge.matchingProofToken(lan, "192.168.1.99:9443", fingerprint))
+        assertNull(Bridge.matchingProofToken(lan, "192.168.1.99:9443", "d".repeat(64)))
+        assertNull(Bridge.matchingProofToken(PairingProof("bad", relay, fingerprint), relay, fingerprint))
+        assertNull(Bridge.matchingProofToken(null, relay, fingerprint))
     }
 
     @Test

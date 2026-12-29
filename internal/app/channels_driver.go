@@ -1147,18 +1147,31 @@ func (a *App) recordChannelSessionID(sessionID string) {
 	if id == "" || a.channels == nil {
 		return
 	}
+	if !a.rememberChannelSessionID(id) {
+		return
+	}
+	if store := a.channels.store; store != nil {
+		_ = store.RecordKnownSessionID(id)
+	}
+}
+
+// rememberChannelSessionID updates only the in-memory exclusion cache.
+func (a *App) rememberChannelSessionID(sessionID string) bool {
+	id := strings.TrimSpace(sessionID)
+	if id == "" || a.channels == nil {
+		return false
+	}
 	st := a.channels
 	st.sessMu.Lock()
+	defer st.sessMu.Unlock()
 	if st.knownSessions == nil {
 		st.knownSessions = map[string]bool{}
 	}
-	already := st.knownSessions[id]
-	st.knownSessions[id] = true
-	store := st.store
-	st.sessMu.Unlock()
-	if !already && store != nil {
-		_ = store.RecordKnownSessionID(id)
+	if st.knownSessions[id] {
+		return false
 	}
+	st.knownSessions[id] = true
+	return true
 }
 
 // isChannelSessionID reports whether a provider or daemon session ID belongs to
@@ -1954,6 +1967,24 @@ func (a *App) channelSession(channelID, topicID, memberID, remote string) *chann
 	return s
 }
 
+// clientSupportsContextEngine asks the executing daemon whether it understands
+// the built-in context engine capability before routing a session to it.
+func clientSupportsContextEngine(client *agentClient) bool {
+	if client == nil {
+		return false
+	}
+	var desc protocol.DescribeResult
+	if err := client.callRPC("describe", map[string]any{}, &desc); err != nil {
+		return false
+	}
+	for _, cap := range desc.Capabilities {
+		if cap == "context.engine" {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) channelClientForRemote(remote string) (*agentClient, *remoteBackend, error) {
 	remote = strings.TrimSpace(remote)
 	if remote == "" {
@@ -2123,6 +2154,27 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 	st.sessMu.Unlock()
 
 	resetSession := req.ResetSession || cwdChanged || biliChanged
+	effectiveResume := req.ResumeSessionID
+	if resetSession {
+		effectiveResume = ""
+	}
+	var contextEngine string
+	if req.Member.BillionContext {
+		if effectiveResume != "" {
+			if req.ResumeContextEngine != "" && !acpservice.ValidContextEngine(req.ResumeContextEngine) {
+				fail(fmt.Errorf("%s", t("已有会话记录的上下文引擎无效，无法安全续接；请重置会话后重试。", "The recorded context engine for this session is invalid; reset the session and retry.")))
+				return nil
+			}
+			contextEngine = acpservice.ResolveChannelContextEngine(true, effectiveResume, req.ResumeContextEngine, "")
+		} else {
+			values := a.settingsValuesForHost(req.Member.Remote)
+			if values == nil {
+				fail(fmt.Errorf("%s", t("尚未读取到执行端设置，无法确定上下文引擎；请先刷新机器设置后重试。", "The executor settings are not loaded, so the context engine cannot be determined; refresh the machine settings and retry.")))
+				return nil
+			}
+			contextEngine = acpservice.ResolveChannelContextEngine(true, "", "", acpservice.ContextEngineFromValues(values))
+		}
+	}
 	compactPercent := req.Member.CompactPercent
 	if req.Member.BillionContext {
 		compactPercent = 0
@@ -2142,6 +2194,10 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 		client, backend, err := a.channelClientForRemote(req.Member.Remote)
 		if err != nil {
 			fail(err)
+			return
+		}
+		if contextEngine == acpservice.ContextEngineBuiltin && !clientSupportsContextEngine(client) {
+			fail(fmt.Errorf("%s", t("执行端 CodeBay 后台服务版本过旧，不支持内置上下文引擎，请先升级。", "The CodeBay background service on the executing host is too old for the built-in context engine. Upgrade it first.")))
 			return
 		}
 
@@ -2256,10 +2312,13 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			"billion_context": req.Member.BillionContext,
 			"remote_channel":  req.Member.Remote != "",
 			"attachments":     atts,
-			"resume":          req.ResumeSessionID,
+			"resume":          effectiveResume,
 			"restore":         false,
 			"auto_approve":    req.Member.AutoApprove,
 			"version":         "1",
+		}
+		if contextEngine != "" {
+			params["context_engine"] = contextEngine
 		}
 		if initialPerm != nil {
 			params["initial_permission"] = initialPerm
@@ -2705,11 +2764,19 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 			return true
 		}
 		if e.SessionID != "" {
+			if err := st.hub.OnSessionIDWithEngine(chID, topicID, memID, e.SessionID, e.ContextEngine); err != nil {
+				msg := t("保存会话上下文引擎失败，已停止续接：", "Failed to persist the session context engine; resume stopped: ") + err.Error()
+				st.sessMu.Lock()
+				attempt := sess.attempt
+				sess.lastError = msg
+				st.sessMu.Unlock()
+				st.hub.FailAttempt(chID, topicID, memID, attempt, msg)
+				return true
+			}
 			st.sessMu.Lock()
 			sess.sessionID = e.SessionID
 			st.sessMu.Unlock()
-			a.recordChannelSessionID(e.SessionID)
-			st.hub.OnSessionID(chID, topicID, memID, e.SessionID)
+			a.rememberChannelSessionID(e.SessionID)
 		}
 		switch e.Status {
 		case acpservice.StatusStarting:
@@ -3028,6 +3095,12 @@ func (a *App) channelSetMemberBillionContext(chID string, m channels.Member, ena
 	if fresh, err := st.store.GetMember(m.ID); err == nil {
 		cur = fresh
 	}
+	if enabled {
+		if err := a.ensureContextEngineDefault(cur.Remote); err != nil {
+			a.err = err.Error()
+			return
+		}
+	}
 	if enabled && !a.biliHostReady(cur.Remote) {
 		a.err = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 		return
@@ -3059,6 +3132,12 @@ func (a *App) channelSetMemberEnabled(chID string, m channels.Member, enabled bo
 	st := a.channels
 	if st == nil || st.store == nil || m.Enabled == enabled {
 		return
+	}
+	if enabled && m.BillionContext {
+		if err := a.ensureContextEngineDefault(m.Remote); err != nil {
+			a.err = err.Error()
+			return
+		}
 	}
 	if err := st.store.SetMemberEnabled(chID, m.ID, enabled); err != nil {
 		a.err = err.Error()

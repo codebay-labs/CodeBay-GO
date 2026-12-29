@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -594,5 +596,187 @@ func TestPairDeviceRevocation(t *testing.T) {
 	assertError(t, pairRequestWith(server, "GET", "/v1/groups", "", "Bearer "+second, nil), 401)
 	if snap := p.Snapshot(); snap.PairedDevices != 0 || len(snap.Devices) != 0 || snap.State == PairStatePaired {
 		t.Fatal("device still paired")
+	}
+}
+
+func TestPairRouteRotatesPreviousTokenAndAcceptsLegacyBody(t *testing.T) {
+	backend := newFakeBackend()
+	server, pairing, _, code := newPairTestServer(t, backend, "")
+	// An unknown but syntactically valid proof behaves like a new pairing.
+	first := decodePairToken(t, pairRequestWith(server, http.MethodPost, "/v1/pair",
+		`{"previous_token":"`+strings.Repeat("a", 64)+`"}`, "Bearer "+code, nil))
+	if pairing.Snapshot().PairedDevices != 1 {
+		t.Fatal("first pair did not issue a device")
+	}
+	deviceID := pairing.Snapshot().Devices[0].ID
+	payload, err := pairing.Refresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, nextCode := decodePairPayload(t, payload)
+	rotated := decodePairToken(t, pairRequestWith(server, http.MethodPost, "/v1/pair",
+		`{"previous_token":"`+first+`"}`, "Bearer "+nextCode, nil))
+	if !pairing.ValidSession(first) || !pairing.ValidSession(rotated) || pairing.ValidSession(first) {
+		t.Fatal("pair route did not keep old until pending promotion")
+	}
+	if devices := pairing.Snapshot().Devices; len(devices) != 1 || devices[0].ID != deviceID {
+		t.Fatalf("devices after rotation = %+v", devices)
+	}
+
+	payload, err = pairing.Refresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, malformedCode := decodePairPayload(t, payload)
+	rec := pairRequestWith(server, http.MethodPost, "/v1/pair", `{"previous_token":"bad"}`, "Bearer "+malformedCode, nil)
+	assertError(t, rec, http.StatusBadRequest)
+	if !pairing.CheckPairCode(malformedCode) {
+		t.Fatal("malformed proof consumed the pair code")
+	}
+	legacy := decodePairToken(t, pairRequestWith(server, http.MethodPost, "/v1/pair", `{}`, "Bearer "+malformedCode, nil))
+	if !pairing.ValidSession(legacy) || pairing.Snapshot().PairedDevices != 2 {
+		t.Fatal("legacy body without proof no longer creates a new device")
+	}
+}
+
+func newPersistentPairTestServer(t *testing.T, backend Backend, cfg PairingConfig) (*Server, *Pairing, string) {
+	t.Helper()
+	pairing, err := NewPairing(cfg)
+	if err != nil {
+		t.Fatalf("NewPairing: %v", err)
+	}
+	payload, err := pairing.Refresh()
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	_, code := decodePairPayload(t, payload)
+	server, err := NewServer(Config{
+		Backend:         backend,
+		Tailscale:       newFakeTailscale(),
+		Pairing:         pairing,
+		UpstreamTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	return server, pairing, code
+}
+
+func TestPairRoutePendingRotationLostResponseRestartAndPromotion(t *testing.T) {
+	backend := newFakeBackend()
+	clock := newPairFakeClock()
+	path := filepath.Join(t.TempDir(), "devices.json")
+	cfg := PairingConfig{SessionFile: path, Endpoint: "100.64.0.1:8787", Now: clock.Now, TTL: PairCodeTTL, MaxSessions: 2}
+	server, pairing, code := newPersistentPairTestServer(t, backend, cfg)
+	first := decodePairToken(t, pairRequestWith(server, http.MethodPost, "/v1/pair", `{}`, "Bearer "+code, nil))
+	deviceID := pairing.Snapshot().Devices[0].ID
+
+	payload, err := pairing.Refresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, nextCode := decodePairPayload(t, payload)
+	// The server issues pending1 but the client loses the response and keeps first.
+	pending1 := decodePairToken(t, pairRequestWith(server, http.MethodPost, "/v1/pair",
+		`{"previous_token":"`+first+`"}`, "Bearer "+nextCode, nil))
+	if rec := pairRequestWith(server, http.MethodGet, "/v1/groups", "", "Bearer "+first, nil); rec.Code != http.StatusOK {
+		t.Fatalf("lost response invalidated old token: status=%d", rec.Code)
+	}
+
+	// Retry with the old proof replaces pending1 without adding a device slot.
+	payload, err = pairing.Refresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, retryCode := decodePairPayload(t, payload)
+	pending2 := decodePairToken(t, pairRequestWith(server, http.MethodPost, "/v1/pair",
+		`{"previous_token":"`+first+`"}`, "Bearer "+retryCode, nil))
+	if pending1 == pending2 {
+		t.Fatal("retry reused the superseded pending token")
+	}
+	if devices := pairing.Snapshot().Devices; len(devices) != 1 || devices[0].ID != deviceID {
+		t.Fatalf("devices after retry = %+v", devices)
+	}
+	if rec := pairRequestWith(server, http.MethodGet, "/v1/groups", "", "Bearer "+pending1, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("superseded pending token status=%d, want 401", rec.Code)
+	}
+
+	// A desktop restart keeps the active and pending token. First authenticated
+	// request with the saved pending token commits the rotation atomically.
+	restored, err := RestorePairing(cfg)
+	if err != nil || restored == nil {
+		t.Fatalf("RestorePairing: %v", err)
+	}
+	restarted, err := NewServer(Config{
+		Backend:         newFakeBackend(),
+		Tailscale:       newFakeTailscale(),
+		Pairing:         restored,
+		UpstreamTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := pairRequestWith(restarted, http.MethodGet, "/v1/groups", "", "Bearer "+first, nil); rec.Code != http.StatusOK {
+		t.Fatalf("old token rejected after restart before promotion: status=%d", rec.Code)
+	}
+	if rec := pairRequestWith(restarted, http.MethodGet, "/v1/groups", "", "Bearer "+pending2, nil); rec.Code != http.StatusOK {
+		t.Fatalf("pending token rejected after restart: status=%d", rec.Code)
+	}
+	if rec := pairRequestWith(restarted, http.MethodGet, "/v1/groups", "", "Bearer "+first, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old token accepted after promotion: status=%d", rec.Code)
+	}
+	if devices := restored.Snapshot().Devices; len(devices) != 1 || devices[0].ID != deviceID {
+		t.Fatalf("devices after promotion = %+v", devices)
+	}
+	again, err := RestorePairing(cfg)
+	if err != nil || again == nil {
+		t.Fatalf("RestorePairing after promotion: %v", err)
+	}
+	if rec := pairRequestWith(restarted, http.MethodGet, "/v1/groups", "", "Bearer "+first, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old token accepted after restart: status=%d", rec.Code)
+	}
+	restarted.pairing = again
+	if rec := pairRequestWith(restarted, http.MethodGet, "/v1/groups", "", "Bearer "+pending2, nil); rec.Code != http.StatusOK {
+		t.Fatalf("committed token rejected after restart: status=%d", rec.Code)
+	}
+}
+
+func TestPairRoutePendingPromotionStoreFailureReturns500(t *testing.T) {
+	clock := newPairFakeClock()
+	path := filepath.Join(t.TempDir(), "devices.json")
+	cfg := PairingConfig{SessionFile: path, Endpoint: "100.64.0.1:8787", Now: clock.Now, TTL: PairCodeTTL, MaxSessions: 2}
+	server, pairing, code := newPersistentPairTestServer(t, newFakeBackend(), cfg)
+	first := decodePairToken(t, pairRequestWith(server, http.MethodPost, "/v1/pair", `{}`, "Bearer "+code, nil))
+	pending, err := pairing.IssueSessionWithPrevious("100.64.0.10", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if rec := pairRequestWith(server, http.MethodGet, "/v1/groups", "", "Bearer "+pending, nil); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("promotion store failure status=%d, want 500", rec.Code)
+	}
+	if rec := pairRequestWith(server, http.MethodGet, "/v1/groups", "", "Bearer "+first, nil); rec.Code != http.StatusOK {
+		t.Fatalf("old token rejected after promotion failure: status=%d", rec.Code)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := pairRequestWith(server, http.MethodGet, "/v1/groups", "", "Bearer "+pending, nil); rec.Code != http.StatusOK {
+		t.Fatalf("pending token rejected after recovery: status=%d", rec.Code)
+	}
+	if rec := pairRequestWith(server, http.MethodGet, "/v1/groups", "", "Bearer "+first, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old token accepted after recovered promotion: status=%d", rec.Code)
 	}
 }

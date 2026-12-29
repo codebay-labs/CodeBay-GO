@@ -46,38 +46,40 @@ const (
 // daemon's chat.pair.* RPC methods. Payload is transient: it is decoded into a
 // QR bitmap and never logged or persisted. Code is only kept while active.
 type daemonPairingSnapshot struct {
-	Devices        []chatbridge.PairedDevice `json:"devices,omitempty"`
-	State          string                    `json:"state"`
-	Running        bool                      `json:"running"`
-	Endpoint       string                    `json:"endpoint"`
-	Payload        string                    `json:"payload"`
-	Code           string                    `json:"code"`
-	ExpiresAt      string                    `json:"expires_at"`
-	RemainingMS    int64                     `json:"remaining_ms"`
-	PairedDevices  int                       `json:"paired_devices"`
-	LanEnabled     bool                      `json:"lan_enabled"`
-	LanRunning     bool                      `json:"lan_running"`
-	LanPort        int                       `json:"lan_port"`
-	LanPasswordSet bool                      `json:"lan_password_set"`
-	LanError       string                    `json:"lan_error"`
-	RelayURL       string                    `json:"relay_url"`
-	RelayID        string                    `json:"relay_id"`
-	RelayConnected bool                      `json:"relay_connected"`
-	RelayError     string                    `json:"relay_error"`
+	Devices          []chatbridge.PairedDevice `json:"devices,omitempty"`
+	State            string                    `json:"state"`
+	Running          bool                      `json:"running"`
+	Endpoint         string                    `json:"endpoint"`
+	Payload          string                    `json:"payload"`
+	Code             string                    `json:"code"`
+	ExpiresAt        string                    `json:"expires_at"`
+	RemainingMS      int64                     `json:"remaining_ms"`
+	PairedDevices    int                       `json:"paired_devices"`
+	LanEnabled       bool                      `json:"lan_enabled"`
+	LanRunning       bool                      `json:"lan_running"`
+	LanPort          int                       `json:"lan_port"`
+	LanPasswordSet   bool                      `json:"lan_password_set"`
+	LanError         string                    `json:"lan_error"`
+	RelayURL         string                    `json:"relay_url"`
+	RelayID          string                    `json:"relay_id"`
+	RelayFingerprint string                    `json:"relay_fingerprint"`
+	RelayConnected   bool                      `json:"relay_connected"`
+	RelayError       string                    `json:"relay_error"`
 }
 
 type pairingUIState struct {
-	confirmID  string
-	removingID string
-	removeErr  string
-	unpairFn   func(context.Context, string) (daemonPairingSnapshot, error)
-	open       bool
-	loading    bool
-	refreshing bool
-	port       int
-	portDraft  string
-	portErr    string
-	errMsg     string
+	confirmID     string
+	removingID    string
+	removeErr     string
+	expandedPeers map[string]bool
+	unpairFn      func(context.Context, string) (daemonPairingSnapshot, error)
+	open          bool
+	loading       bool
+	refreshing    bool
+	port          int
+	portDraft     string
+	portErr       string
+	errMsg        string
 
 	lanPasswordDraft string
 	lanErr           string
@@ -351,6 +353,7 @@ func (a *App) openPairingPopover() {
 	port := a.configuredPairingPort()
 	st.open = true
 	st.confirmID, st.removingID, st.removeErr = "", "", ""
+	st.expandedPeers = nil
 	st.everEngaged = true
 	st.port = port
 	st.portDraft = strconv.Itoa(port)
@@ -667,16 +670,21 @@ func (a *App) pairingPopoverKey() string {
 		return "closed"
 	}
 	var devices strings.Builder
+	seenPeers := map[string]bool{}
 	for _, d := range st.snap.Devices {
-		devices.WriteString(d.ID + "|" + d.LastSeen.Local().Format("01-02 15:04"))
+		devices.WriteString(d.ID + "|" + d.Peer + "|" + d.PairedAt.Local().Format("01-02 15:04:05") + "|" + d.LastSeen.Local().Format("01-02 15:04:05") + "|")
+		if !seenPeers[d.Peer] {
+			seenPeers[d.Peer] = true
+			fmt.Fprintf(&devices, "expanded=%t;", st.expandedPeers[d.Peer])
+		}
 	}
-	return devices.String() + "|" + st.confirmID + "|" + st.removingID + "|" + st.removeErr + "|" + fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t|%t|%t|%d|%t|%s|%s|%s|%t|%s|%s|%s|%t",
+	return devices.String() + "|" + st.confirmID + "|" + st.removingID + "|" + st.removeErr + "|" + fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t|%t|%t|%d|%t|%s|%s|%s|%t|%s|%s|%s|%t|%s",
 		st.open, st.loading, st.refreshing, st.qrGen,
 		st.snap.Running, st.snap.State, st.snap.Endpoint, st.snap.PairedDevices,
 		st.errMsg, st.portErr, a.palette.Dark,
 		st.snap.LanEnabled, st.snap.LanRunning, st.snap.LanPort, st.snap.LanPasswordSet, st.snap.LanError,
 		st.snap.RelayURL, st.snap.RelayID, st.snap.RelayConnected, st.snap.RelayError,
-		st.lanErr, st.relayErr, st.extBusy) + "|" + st.snap.Code
+		st.lanErr, st.relayErr, st.extBusy, st.snap.RelayFingerprint) + "|" + st.snap.Code
 }
 
 func (a *App) pairingPopoverView(st *pairingUIState) {
@@ -856,6 +864,7 @@ func (a *App) pairingManualCopyCard(st *pairingUIState) {
 	c := ui.Current()
 	relayURL := strings.TrimRight(strings.TrimSpace(st.snap.RelayURL), "/")
 	relayID := strings.TrimSpace(st.snap.RelayID)
+	relayFingerprint := strings.TrimSpace(st.snap.RelayFingerprint)
 	fullRelay := ""
 	if relayURL != "" && relayID != "" {
 		fullRelay = relayURL + "/r/" + relayID
@@ -882,6 +891,18 @@ func (a *App) pairingManualCopyCard(st *pairingUIState) {
 				})
 			}
 		})
+		if fullRelay != "" && relayFingerprint != "" {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
+					ui.Text(t("证书指纹（SHA-256）", "Certificate fingerprint (SHA-256)")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+					ui.Text(relayFingerprint).Style(style.Font(homeMonoFont), style.FontSize(11), style.TextColor(p.Ink), style.MaxLines(2)).Tooltip(relayFingerprint)
+				})
+				fp := relayFingerprint
+				a.settingsSmallButton(t("复制", "Copy"), "ghost").Tooltip(t("复制证书指纹", "Copy certificate fingerprint")).OnClick(func() {
+					c.WriteClipboard(fp)
+				})
+			})
+		}
 		if activeCode != "" {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
@@ -896,7 +917,56 @@ func (a *App) pairingManualCopyCard(st *pairingUIState) {
 		} else if st.snap.Running {
 			ui.Text(t("当前没有可复制的一次性配对码，请刷新二维码。", "No one-time pairing code to copy; refresh the QR code.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
 		}
-		ui.Text(t("也可在手机中手动输入中继地址与一次性配对码完成配对。", "You can also enter the relay address and one-time code manually on your phone.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+		ui.Text(t("也可在手机中手动输入中继地址、证书指纹与一次性配对码完成配对；请核对桌面端显示的证书指纹与手机端一致。", "You can also enter the relay address, certificate fingerprint and one-time code manually on your phone; verify the fingerprint matches this computer.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+	})
+}
+
+type pairingPeerGroup struct {
+	peer    string
+	devices []chatbridge.PairedDevice
+}
+
+func groupPairingDevices(devices []chatbridge.PairedDevice) []pairingPeerGroup {
+	index := map[string]int{}
+	groups := make([]pairingPeerGroup, 0)
+	for _, device := range devices {
+		i, ok := index[device.Peer]
+		if !ok {
+			i = len(groups)
+			index[device.Peer] = i
+			groups = append(groups, pairingPeerGroup{peer: device.Peer})
+		}
+		groups[i].devices = append(groups[i].devices, device)
+	}
+	return groups
+}
+
+func shortPairingDeviceID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
+}
+
+func (a *App) pairingDeviceRow(st *pairingUIState, device chatbridge.PairedDevice) {
+	p := a.palette
+	ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
+			ui.Text(device.Peer).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
+			ui.Text(t("设备 ", "Device ")+shortPairingDeviceID(device.ID)).Style(style.FontSize(11), style.TextColor(p.Muted), style.Font(homeMonoFont)).Tooltip(device.ID)
+			ui.Text(t("配对 ", "Paired ")+device.PairedAt.Local().Format("01-02 15:04:05")).Style(style.FontSize(11), style.TextColor(p.Muted))
+			ui.Text(t("最近访问 ", "Last seen ")+device.LastSeen.Local().Format("01-02 15:04:05")).Style(style.FontSize(11), style.TextColor(p.Muted))
+		})
+		id := device.ID
+		switch {
+		case st.removingID == id:
+			ui.Spinner().Style(style.FontSize(14))
+		case st.confirmID == id:
+			a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() { st.confirmID = "" })
+			a.settingsSmallButton(t("确认解除", "Confirm"), "danger").OnClick(func() { a.unpairDevice(st, id) })
+		default:
+			a.settingsSmallButton(t("取消配对", "Unpair"), "plain").OnClick(func() { st.confirmID = id; st.removeErr = "" })
+		}
 	})
 }
 
@@ -907,24 +977,33 @@ func (a *App) pairingDevicesCard(st *pairingUIState) {
 	p := a.palette
 	ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(8), panelCardStyle(p)).Children(func() {
 		ui.Text(t("已配对设备", "Paired devices")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink))
-		for _, device := range st.snap.Devices {
+		for _, group := range groupPairingDevices(st.snap.Devices) {
+			if len(group.devices) == 1 {
+				a.pairingDeviceRow(st, group.devices[0])
+				continue
+			}
+			peer := group.peer
+			expanded := st.expandedPeers[peer]
 			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
-					ui.Text(device.Peer).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
-					ui.Text(t("配对 ", "Paired ")+device.PairedAt.Local().Format("01-02 15:04:05")).Style(style.FontSize(11), style.TextColor(p.Muted))
-					ui.Text(t("最近访问 ", "Last seen ")+device.LastSeen.Local().Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(p.Muted))
-				})
-				id := device.ID
-				switch {
-				case st.removingID == id:
-					ui.Spinner().Style(style.FontSize(14))
-				case st.confirmID == id:
-					a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() { st.confirmID = "" })
-					a.settingsSmallButton(t("确认解除", "Confirm"), "danger").OnClick(func() { a.unpairDevice(st, id) })
-				default:
-					a.settingsSmallButton(t("取消配对", "Unpair"), "plain").OnClick(func() { st.confirmID = id; st.removeErr = "" })
+				ui.Text(fmt.Sprintf(t("%s · %d 台设备", "%s · %d devices"), peer, len(group.devices))).Style(
+					style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1),
+				)
+				label := t("展开", "Show")
+				if expanded {
+					label = t("收起", "Hide")
 				}
+				a.settingsSmallButton(label, "ghost").OnClick(func() {
+					if st.expandedPeers == nil {
+						st.expandedPeers = map[string]bool{}
+					}
+					st.expandedPeers[peer] = !st.expandedPeers[peer]
+				})
 			})
+			if expanded {
+				for _, device := range group.devices {
+					a.pairingDeviceRow(st, device)
+				}
+			}
 		}
 		if st.removeErr != "" {
 			ui.Text(st.removeErr).Style(style.TextColor(p.Red), style.FontSize(11))
@@ -1126,7 +1205,7 @@ func (a *App) pairingNetworkCard(st *pairingUIState) {
 		relayStatus := t("未配置", "Not configured")
 		if st.snap.RelayURL != "" {
 			if st.snap.RelayConnected {
-				relayStatus = t("已连接 · 二维码将使用中继地址", "Connected · QR uses the relay address")
+				relayStatus = t("已连接 · 端到端加密 · 二维码将使用中继地址", "Connected · End-to-end encrypted · QR uses the relay address")
 			} else if st.snap.RelayError != "" {
 				relayStatus = t("重连中…", "Reconnecting…")
 			} else {
@@ -1175,7 +1254,7 @@ func (a *App) pairingNetworkCard(st *pairingUIState) {
 		if st.relayErr != "" {
 			ui.Text(st.relayErr).Style(style.FontSize(11), style.TextColor(p.Red))
 		}
-		ui.Text(t("中继仅转发请求，不保存会话内容；需先运行 codebay-relay 服务。", "The relay forwards requests without storing conversation content; run codebay-relay first.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+		ui.Text(t("中继只转发端到端加密的密文，无法读取聊天内容、附件、配对码或鉴权令牌；手机通过证书指纹校验本机身份。需先升级并运行新版 codebay-relay 服务。", "The relay forwards only end-to-end encrypted bytes and cannot read chats, attachments, pairing codes or tokens; the phone pins this computer's certificate fingerprint. Upgrade and run the new codebay-relay first.")).Style(style.FontSize(10.5), style.TextColor(p.Muted))
 	})
 }
 

@@ -2,28 +2,52 @@ package relay
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"time"
 )
 
-// Frame is one JSON message exchanged between desktop tunnel and relay.
+// TunnelProtocolVersion is the relay stream multiplexing protocol. Version 1
+// forwarded plaintext HTTP frames and is intentionally rejected.
+const TunnelProtocolVersion = 2
+
+const (
+	// MaxStreamFrameBytes bounds one opaque binary frame in either direction.
+	MaxStreamFrameBytes = 64 << 10
+	// StreamLifetime bounds one phone tunnel stream, including TLS handshake.
+	StreamLifetime = 120 * time.Second
+)
+
+// Frame is one JSON control message exchanged between desktop tunnel and relay.
+// Binary data never travels in JSON: it uses binary frames prefixed with an
+// 8-byte big-endian stream ID on the desktop socket and raw binary frames on
+// the phone socket. TLS is terminated inside that opaque byte stream.
 type Frame struct {
-	Type     string            `json:"type"`
-	ID       any               `json:"id,omitempty"`
-	ReqID    uint64            `json:"req_id,omitempty"`
-	Key      string            `json:"key,omitempty"`
-	Target   string            `json:"target,omitempty"`
-	Name     string            `json:"name,omitempty"`
-	Method   string            `json:"method,omitempty"`
-	Path     string            `json:"path,omitempty"`
-	Headers  map[string]string `json:"headers,omitempty"`
-	Body     string            `json:"body,omitempty"`
-	Status   int               `json:"status,omitempty"`
-	Error    string            `json:"error,omitempty"`
-	Remote   string            `json:"remote,omitempty"`
-	Protocol int               `json:"proto,omitempty"`
+	Type     string `json:"type"`
+	Key      string `json:"key,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Remote   string `json:"remote,omitempty"`
+	Protocol int    `json:"proto,omitempty"`
+	Stream   uint64 `json:"stream,omitempty"`
 }
 
 func marshalFrame(f Frame) ([]byte, error) { return json.Marshal(f) }
+
+func encodeStreamFrame(id uint64, payload []byte) []byte {
+	frame := make([]byte, 8+len(payload))
+	binary.BigEndian.PutUint64(frame[:8], id)
+	copy(frame[8:], payload)
+	return frame
+}
+
+func decodeStreamFrame(raw []byte) (uint64, []byte, bool) {
+	if len(raw) < 9 {
+		return 0, nil, false
+	}
+	return binary.BigEndian.Uint64(raw[:8]), raw[8:], true
+}
 
 type trustedPeerKey struct{}
 

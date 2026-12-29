@@ -306,7 +306,7 @@ func (a *App) refreshSettings() {
 // Keep the active text editor mounted while it is composing or typing.
 func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	host := ""
-	if settingsPages[a.settingsPage].key == "agents" && (patch["agents"] != nil || patch["defaultSessionAgent"] != nil || patch["packageMirror"] != nil) {
+	if settingsPages[a.settingsPage].key == "agents" && (patch["agents"] != nil || patch["defaultSessionAgent"] != nil || patch["packageMirror"] != nil || patch["contextEngine"] != nil) {
 		host = a.agentEditor.host
 	}
 	if host != "" {

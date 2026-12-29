@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/netip"
 	"strings"
@@ -354,5 +355,265 @@ func TestLocalTailscaleIPv4Discovery(t *testing.T) {
 		if _, err := LocalTailscaleIPv4(bad); err != ErrNotTailscaleNode {
 			t.Fatalf("LocalTailscaleIPv4 bad status err = %v, want ErrNotTailscaleNode", err)
 		}
+	}
+}
+
+func TestPairingRelayPayloadPinsFingerprint(t *testing.T) {
+	fp := strings.Repeat("b", 64)
+	clock := newPairFakeClock()
+	p := newTestPairing(t, clock, 0)
+	if _, err := p.Refresh(); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	relayEndpoint := "https://relay.example.com/r/desk-12345678"
+	for _, tc := range []struct {
+		endpoint    string
+		fingerprint string
+	}{
+		{relayEndpoint, ""},
+		{relayEndpoint, "bad"},
+		{relayEndpoint, strings.ToUpper(fp)},
+		{"", fp},
+		{"100.64.0.1:8787", fp},
+		{"https://relay.example.com/r/desk-12345678?x=1", fp},
+	} {
+		if err := p.SetPublicEndpoint(tc.endpoint, tc.fingerprint); err == nil {
+			t.Fatalf("SetPublicEndpoint(%q, %q) succeeded, want error", tc.endpoint, tc.fingerprint)
+		}
+	}
+	if err := p.SetPublicEndpoint(relayEndpoint, fp); err != nil {
+		t.Fatalf("SetPublicEndpoint relay: %v", err)
+	}
+	payload := p.Snapshot().Payload
+	if payload == "" {
+		t.Fatal("active pairing has no payload after switching to relay")
+	}
+	var parsed struct {
+		Type        string `json:"type"`
+		Version     int    `json:"v"`
+		Endpoint    string `json:"endpoint"`
+		Code        string `json:"code"`
+		Fingerprint string `json:"fingerprint"`
+	}
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&parsed); err != nil {
+		t.Fatalf("relay payload decode: %v", err)
+	}
+	if parsed.Type != PairProtocolType || parsed.Version != PairProtocolVersionRelay ||
+		parsed.Endpoint != relayEndpoint || parsed.Fingerprint != fp || len(parsed.Code) != PairCodeLength {
+		t.Fatalf("unexpected relay payload: %+v", parsed)
+	}
+	refreshed, err := p.Refresh()
+	if err != nil {
+		t.Fatalf("Refresh relay: %v", err)
+	}
+	if !strings.Contains(refreshed, `"v":2`) || !strings.Contains(refreshed, `"fingerprint":"`+fp+`"`) {
+		t.Fatalf("refreshed relay payload = %s", refreshed)
+	}
+	if err := p.SetPublicEndpoint("", ""); err != nil {
+		t.Fatalf("clear relay endpoint: %v", err)
+	}
+	direct := p.Snapshot().Payload
+	if strings.Contains(direct, "fingerprint") || !strings.Contains(direct, `"v":1`) {
+		t.Fatalf("direct payload after clearing relay = %s", direct)
+	}
+}
+
+func TestPairingRotationKeepsDeviceIdentityAndQuota(t *testing.T) {
+	clock := newPairFakeClock()
+	p := newTestPairing(t, clock, 2)
+	first, err := p.IssueSession("100.64.0.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Minute)
+	second, err := p.IssueSession("100.64.0.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := p.Snapshot().Devices
+	if len(before) != 2 {
+		t.Fatalf("devices = %d, want 2", len(before))
+	}
+	var firstID string
+	var firstPaired time.Time
+	for _, device := range before {
+		if device.PairedAt.Equal(clock.Now().Add(-time.Minute)) {
+			firstID, firstPaired = device.ID, device.PairedAt
+		}
+	}
+	if firstID == "" {
+		t.Fatal("first device not found")
+	}
+	clock.Advance(time.Minute)
+	rotated, err := p.IssueSessionWithPrevious("100.64.0.20", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.ValidSession(first) {
+		t.Fatal("old token invalidated before pending token was committed")
+	}
+	if !p.ValidSession(rotated) || !p.ValidSession(second) {
+		t.Fatal("rotation lost active tokens")
+	}
+	if p.ValidSession(first) {
+		t.Fatal("old token still valid after pending rotation committed")
+	}
+	after := p.Snapshot().Devices
+	if len(after) != 2 {
+		t.Fatalf("devices after rotation = %d, want 2", len(after))
+	}
+	found := false
+	for _, device := range after {
+		if device.ID == firstID {
+			found = true
+			if device.Peer != "100.64.0.20" || !device.PairedAt.Equal(firstPaired) || !device.LastSeen.Equal(clock.Now()) {
+				t.Fatalf("rotated device = %+v", device)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("rotation did not preserve device ID")
+	}
+}
+
+func TestPairingRotationAtQuotaDoesNotEvict(t *testing.T) {
+	clock := newPairFakeClock()
+	p := newTestPairing(t, clock, 1)
+	first, err := p.IssueSession("100.64.0.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := p.Snapshot().Devices[0].ID
+	rotated, err := p.IssueSessionWithPrevious("100.64.0.11", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.ValidSession(first) || !p.ValidSession(rotated) || p.ValidSession(first) {
+		t.Fatal("quota rotation did not keep old until pending promotion")
+	}
+	devices := p.Snapshot().Devices
+	if len(devices) != 1 || devices[0].ID != id {
+		t.Fatalf("rotated devices = %+v", devices)
+	}
+}
+
+func TestPairingPendingRotationReplacesPreviousPending(t *testing.T) {
+	clock := newPairFakeClock()
+	p := newTestPairing(t, clock, 1)
+	first, err := p.IssueSession("100.64.0.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := p.Snapshot().Devices[0].ID
+	pending1, err := p.IssueSessionWithPrevious("100.64.0.11", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending2, err := p.IssueSessionWithPrevious("100.64.0.12", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ValidSession(pending1) {
+		t.Fatal("superseded pending token was accepted")
+	}
+	if !p.ValidSession(first) {
+		t.Fatal("superseded pending token revoked the active token")
+	}
+	if !p.ValidSession(pending2) {
+		t.Fatal("latest pending token was rejected")
+	}
+	if p.ValidSession(first) || p.ValidSession(pending1) {
+		t.Fatal("promotion did not revoke active or superseded token")
+	}
+	devices := p.Snapshot().Devices
+	if len(devices) != 1 || devices[0].ID != id || devices[0].Peer != "100.64.0.12" {
+		t.Fatalf("devices after pending replacement = %+v", devices)
+	}
+}
+
+func TestPairingPendingRotationConcurrentPromotion(t *testing.T) {
+	clock := newPairFakeClock()
+	p := newTestPairing(t, clock, 1)
+	first, err := p.IssueSession("100.64.0.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := p.IssueSessionWithPrevious("100.64.0.11", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 8
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			if !p.ValidSession(pending) {
+				errs <- fmt.Errorf("pending token rejected during concurrent promotion")
+				return
+			}
+			errs <- nil
+		}()
+	}
+	for i := 0; i < workers; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.ValidSession(first) || !p.ValidSession(pending) {
+		t.Fatal("concurrent promotion left wrong token active")
+	}
+	if devices := p.Snapshot().Devices; len(devices) != 1 {
+		t.Fatalf("concurrent promotion changed device count: %+v", devices)
+	}
+}
+
+func TestPairingUnpairRevokesPendingToken(t *testing.T) {
+	clock := newPairFakeClock()
+	p := newTestPairing(t, clock, 2)
+	first, err := p.IssueSession("100.64.0.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := p.IssueSessionWithPrevious("100.64.0.11", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := p.Snapshot().Devices[0].ID
+	if ok, err := p.UnpairDevice(id); err != nil || !ok {
+		t.Fatalf("UnpairDevice ok=%v err=%v", ok, err)
+	}
+	if p.ValidSession(first) || p.ValidSession(pending) || p.Snapshot().PairedDevices != 0 {
+		t.Fatal("device revocation left active or pending token valid")
+	}
+
+	first, err = p.IssueSession("100.64.0.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err = p.IssueSessionWithPrevious("100.64.0.11", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.unpairToken(first); err != nil || !ok {
+		t.Fatalf("unpairToken(old) ok=%v err=%v", ok, err)
+	}
+	if p.ValidSession(first) || p.ValidSession(pending) || p.Snapshot().PairedDevices != 0 {
+		t.Fatal("old-token revocation left pending token valid")
+	}
+
+	first, err = p.IssueSession("100.64.0.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err = p.IssueSessionWithPrevious("100.64.0.11", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.unpairToken(pending); err != nil || !ok {
+		t.Fatalf("unpairToken(pending) ok=%v err=%v", ok, err)
+	}
+	if p.ValidSession(first) || p.ValidSession(pending) || p.Snapshot().PairedDevices != 0 {
+		t.Fatal("pending-token revocation left active token valid")
 	}
 }

@@ -161,6 +161,8 @@ func generatePairingTLS(now time.Time) (*pairingTLSMaterial, pairingTLSFile, err
 // ensurePairingTLS loads the persisted device certificate, regenerating and
 // overwriting it when missing, corrupt, expired, or mismatched.
 func (c *pairingController) ensurePairingTLS() (*pairingTLSMaterial, error) {
+	c.tlsMu.Lock()
+	defer c.tlsMu.Unlock()
 	now := time.Now()
 	if c.now != nil {
 		now = c.now()

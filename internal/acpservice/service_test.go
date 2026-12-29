@@ -44,6 +44,19 @@ func fakeAgent() {
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
 				"result": map[string]any{"protocolVersion": 1, "agentCapabilities": caps}})
 		case "session/new":
+			if reject := os.Getenv("CODEBAY_FAKE_ACP_REJECT_MCP_NAME"); reject != "" {
+				var req struct {
+					MCPServers []map[string]any `json:"mcpServers"`
+				}
+				_ = json.Unmarshal(msg.Params, &req)
+				for _, srv := range req.MCPServers {
+					if name, _ := srv["name"].(string); name == reject {
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
+							"error": map[string]any{"code": -32603, "message": "mcp server " + reject + " failed to initialize"}})
+						goto nextMsg
+					}
+				}
+			}
 			result := map[string]any{"sessionId": "s1"}
 			if os.Getenv("CODEBAY_FAKE_ACP_MODES") == "1" {
 				result["modes"] = map[string]any{
@@ -218,6 +231,7 @@ func fakeAgent() {
 				}}})
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
 		}
+	nextMsg:
 	}
 }
 

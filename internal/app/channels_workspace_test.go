@@ -414,6 +414,9 @@ func TestChannelDurationFormat(tst *testing.T) {
 
 func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	// The fixture runs with legacy billion-context explicitly configured so
+	// enabling the member does not fail closed on unloaded settings.
+	a.settingsValues = map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBillion}
 	// Seed the local billion-context probe before the member dock mounts so
 	// ensureBiliStatus never launches a real background scan that can overwrite
 	// the synthetic status below and remount the dock mid-interaction.

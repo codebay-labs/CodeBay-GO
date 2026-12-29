@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/contextengine"
 	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
 	"github.com/codebay-labs/codebay-go/internal/vfsagent"
 )
@@ -17,6 +18,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "cbvfsagent:", err)
 			os.Exit(1)
 		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "--context-mcp" {
+		contextengine.ServeMCP(os.Args[2], os.Stdin, os.Stdout)
 		return
 	}
 	if len(os.Args) == 3 && os.Args[1] == "--channel-mcp" {

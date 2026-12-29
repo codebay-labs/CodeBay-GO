@@ -1466,8 +1466,11 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 	biliEnabled := m.BillionContext
 	ui.Row().Key("ch-mem-detail-bili:"+m.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(t("超长上下文 (billion-context)", "Billion Context")).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
+			ui.Text(t("超长上下文", "Long Context")).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
 			subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史", "Uses billion-context installed on this machine for incremental folding")
+			if a.biliBuiltinSelected(m.Remote) {
+				subtitle = t("使用内置上下文引擎增量折叠历史", "Uses the built-in context engine for incremental folding")
+			}
 			subColor := p.Muted
 			if !m.BillionContext && m.ProfileOverrides["billion_context"] {
 				subtitle = t("此群已单独关闭超长上下文，未跟随机器人档案", "This group overrides the profile and disables Billion Context")
@@ -1497,8 +1500,13 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 	compactDisplay := channelCompactPercentLabel(curCompact)
 	compactSubtitle := t("超过阈值后自动执行 /compact", "Auto-run /compact above threshold")
 	if m.BillionContext {
-		compactDisplay = t("由 billion-context 接管", "Managed by billion-context")
-		compactSubtitle = t("已由 billion-context 接管，自动停用 /compact", "Managed by billion-context; /compact is disabled")
+		if a.biliBuiltinSelected(m.Remote) {
+			compactDisplay = t("由内置上下文引擎接管", "Managed by built-in context engine")
+			compactSubtitle = t("已由内置上下文引擎接管，自动停用 /compact", "Managed by built-in context engine; /compact is disabled")
+		} else {
+			compactDisplay = t("由 billion-context 接管", "Managed by billion-context")
+			compactSubtitle = t("已由 billion-context 接管，自动停用 /compact", "Managed by billion-context; /compact is disabled")
+		}
 	}
 	ui.Row().Key("ch-mem-detail-compact:"+m.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -1510,7 +1518,7 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 			ui.Row().
 				Key("ch-mem-detail-compact-disabled:"+m.ID).
 				Label(compactTitle).
-				Tooltip(t("已开启超长上下文，自动压缩由 billion-context 接管，无法修改阈值", "Billion Context is enabled; auto-compaction threshold cannot be changed")).
+				Tooltip(t("已开启超长上下文，自动压缩由上下文引擎接管，无法修改阈值", "Long context is enabled; auto-compaction is managed by the context engine and cannot be changed")).
 				Style(s.Height(panelToolHeight), s.Padding(0, 8), s.Radius(panelControlRadius), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline), s.Align(s.Center), s.NoShrink(true)).
 				Children(func() {
 					ui.Text(compactDisplay).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.SingleLine(true))

@@ -70,19 +70,23 @@ type QueuedMemberMessage struct {
 // TurnRequest is handed to Driver to execute one member's turn over ACP inside
 // one isolated topic.
 type TurnRequest struct {
-	Attempt          string // Unique even when retrying the same message ID.
-	Channel          Channel
-	Topic            Topic
-	Member           Member
-	SessionKey       string
-	ResumeSessionID  string
-	MessageID        int64
-	Prompt           string
-	ResetSession     bool
-	Images           []acp.Image
-	EffectiveWorkDir string
-	WorktreeBranch   string
-	ReadOnly         bool
+	Attempt         string // Unique even when retrying the same message ID.
+	Channel         Channel
+	Topic           Topic
+	Member          Member
+	SessionKey      string
+	ResumeSessionID string
+	// ResumeContextEngine is the engine recorded for ResumeSessionID, if any.
+	// Drivers continue that engine for resumes and only apply host settings to
+	// fresh sessions.
+	ResumeContextEngine string
+	MessageID           int64
+	Prompt              string
+	ResetSession        bool
+	Images              []acp.Image
+	EffectiveWorkDir    string
+	WorktreeBranch      string
+	ReadOnly            bool
 }
 
 // Driver connects Hub to local and remote ACP daemons.
@@ -1513,19 +1517,29 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		h.FailAttempt(channelID, topicID, memberID, attempt, "no agent driver attached")
 		return nil
 	}
+	resumeEngine := ""
+	if resumeSessionID != "" && member.BillionContext {
+		eng, err := h.store.SessionContextEngine(resumeSessionID)
+		if err != nil {
+			h.FailAttempt(channelID, topicID, memberID, attempt, "read recorded context engine: "+err.Error())
+			return nil
+		}
+		resumeEngine = eng
+	}
 	req := TurnRequest{Attempt: attempt,
-		Channel:          ch,
-		Topic:            topic,
-		Member:           member,
-		SessionKey:       key,
-		ResumeSessionID:  resumeSessionID,
-		MessageID:        placeholder.ID,
-		Prompt:           prompt,
-		ResetSession:     reset,
-		Images:           images,
-		EffectiveWorkDir: claim.dir,
-		WorktreeBranch:   claim.branch,
-		ReadOnly:         work.ReadOnly,
+		Channel:             ch,
+		Topic:               topic,
+		Member:              member,
+		SessionKey:          key,
+		ResumeSessionID:     resumeSessionID,
+		ResumeContextEngine: resumeEngine,
+		MessageID:           placeholder.ID,
+		Prompt:              prompt,
+		ResetSession:        reset,
+		Images:              images,
+		EffectiveWorkDir:    claim.dir,
+		WorktreeBranch:      claim.branch,
+		ReadOnly:            work.ReadOnly,
 	}
 	if !h.IsActiveAttempt(key, attempt) {
 		return nil
@@ -1681,10 +1695,17 @@ func (h *Hub) ClearQueued(channelID, topicID, memberID string) {
 
 // OnSessionID persists the ACP session_id reported by the daemon for (topic, member).
 func (h *Hub) OnSessionID(channelID, topicID, memberID, sessionID string) {
+	_ = h.OnSessionIDWithEngine(channelID, topicID, memberID, sessionID, "")
+}
+
+// OnSessionIDWithEngine atomically persists the session binding and its context
+// engine. Callers must stop the turn when it returns an error so the previous
+// persisted binding stays authoritative across restarts.
+func (h *Hub) OnSessionIDWithEngine(channelID, topicID, memberID, sessionID, engine string) error {
 	if sessionID == "" {
-		return
+		return nil
 	}
-	_ = h.store.UpdateTopicMemberSession(topicID, memberID, sessionID)
+	return h.store.UpdateTopicMemberSessionWithEngine(topicID, memberID, sessionID, engine)
 }
 
 // OnMemberNeedsInput marks (topic, member) as waiting for permission approval or elicitation.

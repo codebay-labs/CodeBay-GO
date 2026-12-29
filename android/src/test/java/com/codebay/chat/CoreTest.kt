@@ -26,7 +26,9 @@ import java.util.Base64
 
 class CoreTest {
     private val code = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32) { it.toByte() })
+    private val fingerprint = "b".repeat(64)
     private val invite = """{"type":"codebay.chat.pair","v":1,"endpoint":"100.64.0.1:8787","code":"$code"}"""
+    private val relayInvite = """{"type":"codebay.chat.pair","v":2,"endpoint":"https://relay.example.com/r/desk-12345678","code":"$code","fingerprint":"$fingerprint"}"""
 
     @Test
     fun chatTimeGroups() {
@@ -48,7 +50,12 @@ class CoreTest {
         val parsed = Bridge.parseInvite(invite)
         assertEquals("100.64.0.1:8787", parsed.endpoint)
         assertEquals(code, parsed.code)
+        assertNull(parsed.fingerprint)
         assertEquals(43, code.length)
+
+        val relayParsed = Bridge.parseInvite(relayInvite)
+        assertEquals("https://relay.example.com/r/desk-12345678", relayParsed.endpoint)
+        assertEquals(fingerprint, relayParsed.fingerprint)
     }
 
     @Test
@@ -66,9 +73,16 @@ class CoreTest {
             invite + "{}",
             invite + " {}",
             "{\"type\":\"codebay.chat.pair\",\"v\":1,\"endpoint\":\"100.64.0.1:8787\",\"code\":\"$code\",\"x\":\"y\"}",
+            invite.replace("\"type\":\"codebay.chat.pair\",", "\"type\":\"codebay.chat.pair\",\"fingerprint\":\"$fingerprint\","),
+            relayInvite.replace("\"fingerprint\":\"$fingerprint\"", "\"fingerprint\":\"bad\""),
+            relayInvite.replace(",\"fingerprint\":\"$fingerprint\"", ""),
+            relayInvite.replace("\"v\":2", "\"v\":1"),
+            relayInvite.replace("https://relay.example.com/r/desk-12345678", "100.64.0.1:8787"),
+            invite.replace("100.64.0.1:8787", "https://relay.example.com/r/desk-12345678"),
+            relayInvite.replace(code, code.dropLast(1) + "="),
         )
-        for (value in invalid) {
-            assertThrows(value, IllegalArgumentException::class.java) { Bridge.parseInvite(value) }
+        for ((index, value) in invalid.withIndex()) {
+            assertThrows("case $index: $value", IllegalArgumentException::class.java) { Bridge.parseInvite(value) }
         }
         assertThrows(IllegalArgumentException::class.java) {
             Bridge.parseInvite(invite + " ".repeat(513))
@@ -188,7 +202,7 @@ class CoreTest {
         assertEquals("desktop.local:8788", Bridge.restore("desktop.local:8788", token, fp).address)
         assertEquals(
             "https://relay.example.com/r/desk-12345678",
-            Bridge.restore("https://relay.example.com/r/desk-12345678", token).address,
+            Bridge.restore("https://relay.example.com/r/desk-12345678", token, fp).address,
         )
         assertEquals("100.64.0.1:8787", Bridge.restore("100.64.0.1:8787", token, null).address)
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("127.0.0.1:8787", token) }
@@ -201,9 +215,19 @@ class CoreTest {
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("192.168.1.20:8788", token, "bad") }
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("192.168.1.20:8788", token, fp.uppercase()) }
         assertThrows(IllegalArgumentException::class.java) { Bridge.restore("100.64.0.1:8787", token, fp) }
+        // Relay sessions must pin the desktop certificate fingerprint too.
         assertThrows(IllegalArgumentException::class.java) {
-            Bridge.restore("https://relay.example.com/r/desk-12345678", token, fp)
+            Bridge.restore("https://relay.example.com/r/desk-12345678", token)
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            Bridge.restore("https://relay.example.com/r/desk-12345678", token, null)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Bridge.restore("https://relay.example.com/r/desk-12345678", token, "bad")
+        }
+        assertTrue(Bridge.requiresFingerprint("https://relay.example.com/r/desk-12345678"))
+        assertTrue(Bridge.isRelayEndpoint("https://relay.example.com/r/desk-12345678"))
+        assertFalse(Bridge.isRelayEndpoint("100.64.0.1:8787"))
     }
 
     @Test

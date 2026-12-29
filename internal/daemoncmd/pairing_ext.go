@@ -346,12 +346,22 @@ func (c *pairingController) startRelayLocked() {
 	if c.run == nil || c.run.handler == nil {
 		return
 	}
+	material, err := c.ensurePairingTLS()
+	if err != nil {
+		c.relayErr = "pairing certificate unavailable"
+		return
+	}
+	c.relayFingerprint = material.fingerprint
 	tunnel, err := relay.NewTunnel(relay.TunnelConfig{
 		URL:     c.relay.URL,
 		Key:     c.relay.Key,
 		Target:  c.relay.ID,
 		Name:    c.relay.Name,
 		Handler: c.run.handler,
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{material.certificate},
+			MinVersion:   tls.VersionTLS13,
+		},
 	})
 	if err != nil {
 		c.relayErr = "invalid relay settings"
@@ -364,14 +374,15 @@ func (c *pairingController) startRelayLocked() {
 	gen := c.relayGen + 1
 	c.relayGen = gen
 	pairing := c.pairing
+	fingerprint := material.fingerprint
 	base := strings.TrimRight(c.relay.URL, "/") + "/r/" + c.relay.ID
 	go tunnel.Run(ctx)
 	// OnChange callback is attached separately via a tiny adapter below.
-	go c.watchRelay(ctx, gen, base, pairing, tunnel)
+	go c.watchRelay(ctx, gen, base, fingerprint, pairing, tunnel)
 }
 
 // watchRelay waits for the tunnel's connection state through a shared flag.
-func (c *pairingController) watchRelay(ctx context.Context, gen int, base string, pairing *chatbridge.Pairing, tunnel *relay.Tunnel) {
+func (c *pairingController) watchRelay(ctx context.Context, gen int, base, fingerprint string, pairing *chatbridge.Pairing, tunnel *relay.Tunnel) {
 	connected := false
 	for {
 		state := tunnel.Connected()
@@ -382,10 +393,10 @@ func (c *pairingController) watchRelay(ctx context.Context, gen int, base string
 				c.relayConnected = connected
 				if connected {
 					c.relayErr = ""
-					_ = pairing.SetPublicEndpoint(base)
+					_ = pairing.SetPublicEndpoint(base, fingerprint)
 				} else {
 					c.relayErr = "reconnecting"
-					_ = pairing.SetPublicEndpoint("")
+					_ = pairing.SetPublicEndpoint("", "")
 				}
 			}
 			c.mu.Unlock()
@@ -407,7 +418,7 @@ func (c *pairingController) stopRelayLocked() {
 	c.relayConnected = false
 	c.relayErr = ""
 	if c.pairing != nil {
-		_ = c.pairing.SetPublicEndpoint("")
+		_ = c.pairing.SetPublicEndpoint("", "")
 	}
 }
 
@@ -422,6 +433,7 @@ func (c *pairingController) snapshotExtensionsLocked(out *pairingSnapshot) {
 	out.LanError = c.lanErr
 	out.RelayURL = c.relay.URL
 	out.RelayID = c.relay.ID
+	out.RelayFingerprint = c.relayFingerprint
 	out.RelayConnected = c.relayConnected
 	out.RelayError = c.relayErr
 }
@@ -498,6 +510,9 @@ func (c *pairingController) configureRelay(rawURL, key string) (pairingSnapshot,
 	if len(urlValue) > 512 || len(keyValue) > 256 {
 		return pairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidParams, "relay settings too long")
 	}
+	c.mu.Lock()
+	fingerprint := c.relayFingerprint
+	c.mu.Unlock()
 	if urlValue != "" {
 		if keyValue == "" {
 			return pairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidParams, "relay key is required")
@@ -506,9 +521,18 @@ func (c *pairingController) configureRelay(rawURL, key string) (pairingSnapshot,
 		if err != nil {
 			return pairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidParams, "relay url must be an https origin without query or path")
 		}
+		material, err := c.ensurePairingTLS()
+		if err != nil {
+			return pairingSnapshot{}, protocol.Errorf(protocol.CodeInternal, "pairing certificate unavailable")
+		}
+		fingerprint = material.fingerprint
 		if _, err := relay.NewTunnel(relay.TunnelConfig{
 			URL: normalized, Key: keyValue, Target: "validation-target",
 			Handler: http.NotFoundHandler(),
+			TLSConfig: &tls.Config{
+				Certificates: []tls.Certificate{material.certificate},
+				MinVersion:   tls.VersionTLS13,
+			},
 		}); err != nil {
 			return pairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidParams, "relay url must use https")
 		}
@@ -525,6 +549,11 @@ func (c *pairingController) configureRelay(rawURL, key string) (pairingSnapshot,
 	next.Key = keyValue
 	if err := c.saveRelayLocked(next); err != nil {
 		return pairingSnapshot{}, err
+	}
+	if urlValue != "" {
+		c.relayFingerprint = fingerprint
+	} else {
+		c.relayFingerprint = ""
 	}
 	if c.running {
 		c.stopRelayLocked()

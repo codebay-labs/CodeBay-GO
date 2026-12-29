@@ -63,6 +63,7 @@ var known = map[string]*field{
 	"quit":                                   {kind: kindObject, fields: quitFields, def: groupDefaults(quitFields)},
 	"proxy":                                  {kind: kindObject, fields: proxyFields, def: groupDefaults(proxyFields)},
 	"packageMirror":                          {kind: kindObject, fields: packageMirrorFields, def: groupDefaults(packageMirrorFields)},
+	"contextEngine":                          {kind: kindString}, // absent: legacy hosts keep billion-context
 	"updates":                                {kind: kindObject, fields: updatesFields, def: groupDefaults(updatesFields)},
 	"notifications":                          {kind: kindObject, fields: notificationFields, def: groupDefaults(notificationFields)},
 	"ai":                                     {kind: kindObject, fields: aiFields, def: groupDefaults(aiFields)},

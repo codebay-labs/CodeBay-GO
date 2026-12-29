@@ -12,6 +12,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/app"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/contextengine"
 	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
 	"github.com/codebay-labs/codebay-go/internal/giteditor"
 	"github.com/codebay-labs/codebay-go/internal/lock"
@@ -37,6 +38,10 @@ func daemonSocketArg(args []string) string {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--context-mcp" {
+		contextengine.ServeMCP(os.Args[2], os.Stdin, os.Stdout)
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--channel-mcp" {
 		channelmcp.Serve(os.Args[2], os.Stdin, os.Stdout)
 		return

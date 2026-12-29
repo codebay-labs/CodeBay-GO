@@ -1987,6 +1987,7 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
     var relay by remember { mutableStateOf("") }
     var deviceId by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var fingerprint by remember { mutableStateOf("") }
     val busy = state.manualRelayBusy
     Column(
         Modifier.fillMaxSize().background(palette.grouped).testTag("screen-manual-relay"),
@@ -2016,8 +2017,8 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
                 )
                 AppText(
                     Loc.t(
-                        "在电脑端 CodeBay Go 的配对弹窗中复制完整中继地址和一次性配对码，或在下方填写服务器地址与设备 ID。配对码 120 秒内有效且只能使用一次。",
-                        "Copy the full relay address and one-time code from the CodeBay Go pairing panel, or enter the relay server and device ID below. Codes expire in 120s and work once.",
+                        "在电脑端 CodeBay Go 的配对弹窗中复制完整中继地址、证书指纹和一次性配对码，或在下方填写服务器地址与设备 ID。请核对电脑端显示的证书指纹与下方一致；配对码 120 秒内有效且只能使用一次。",
+                        "Copy the full relay address, certificate fingerprint and one-time code from the CodeBay Go pairing panel, or enter the relay server and device ID below. Verify the fingerprint matches the one shown on your computer; codes expire in 120s and work once.",
                     ),
                     color = palette.text3,
                     size = 12.5.sp,
@@ -2060,6 +2061,18 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
                 enabled = !busy,
                 maxLength = 128,
             )
+            RelayTextField(
+                label = Loc.t("电脑端证书指纹（64 位十六进制）", "Computer certificate fingerprint (64 hex characters)"),
+                value = fingerprint,
+                placeholder = Loc.t("电脑端配对弹窗显示的 64 位证书指纹", "64-character fingerprint shown in the computer pairing panel"),
+                tag = "manual-relay-fingerprint",
+                onValueChange = {
+                    fingerprint = it
+                    vm.clearManualRelayError()
+                },
+                enabled = !busy,
+                maxLength = 64,
+            )
             if (state.manualRelayError.isNotEmpty()) {
                 AppText(
                     state.manualRelayError,
@@ -2071,15 +2084,15 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
             }
             PrimaryButton(
                 if (busy) Loc.t("连接中…", "Connecting…") else Loc.t("连接并配对", "Pair & connect"),
-                { vm.submitManualRelay(relay, deviceId, code) },
+                { vm.submitManualRelay(relay, deviceId, code, fingerprint) },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !busy && relay.trim().isNotEmpty() && code.trim().isNotEmpty(),
+                enabled = !busy && relay.trim().isNotEmpty() && code.trim().isNotEmpty() && fingerprint.trim().isNotEmpty(),
                 height = 44.dp,
             )
             AppText(
                 Loc.t(
-                    "只需填写配对码，不要填写服务器密钥。配对成功后会在电脑端显示新设备；取消配对后需重新扫码或输入新的配对码。",
-                    "Only enter the pairing code, never a server key. A successful pairing appears on the computer; re-pair after unpairing.",
+                    "只需填写配对码与证书指纹，不要填写服务器密钥；中继只转发端到端加密的密文。配对成功后会在电脑端显示新设备；取消配对后需重新扫码或输入新的配对码。",
+                    "Only enter the pairing code and certificate fingerprint, never a server key; the relay forwards only end-to-end encrypted bytes. A successful pairing appears on the computer; re-pair after unpairing.",
                 ),
                 color = palette.text3,
                 size = 11.5.sp,

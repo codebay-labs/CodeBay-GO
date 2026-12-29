@@ -923,6 +923,12 @@ func (a *App) commitMemberModal() bool {
 		var saved channels.MemberProfile
 		var err error
 		if prof.ID == "" {
+			if prof.BillionContext {
+				if err := a.ensureContextEngineDefault(prof.Remote); err != nil {
+					st.memModalErr = err.Error()
+					return false
+				}
+			}
 			if prof.BillionContext && !a.biliHostReady(prof.Remote) {
 				st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 				return false
@@ -930,7 +936,14 @@ func (a *App) commitMemberModal() bool {
 			saved, err = st.store.CreateMemberProfile(prof)
 		} else {
 			old, _ := st.store.GetMemberProfile(prof.ID)
-			if prof.BillionContext && !a.biliHostReady(prof.Remote) && (!old.BillionContext || strings.TrimSpace(old.Remote) != prof.Remote) {
+			firstEnable := prof.BillionContext && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(prof.Remote))
+			if firstEnable {
+				if err := a.ensureContextEngineDefault(prof.Remote); err != nil {
+					st.memModalErr = err.Error()
+					return false
+				}
+			}
+			if prof.BillionContext && !a.biliHostReady(prof.Remote) && firstEnable {
 				st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 				return false
 			}
@@ -1006,6 +1019,12 @@ func (a *App) commitMemberModal() bool {
 	}
 
 	if st.memModalEditID == "" {
+		if mem.BillionContext {
+			if err := a.ensureContextEngineDefault(mem.Remote); err != nil {
+				st.memModalErr = err.Error()
+				return false
+			}
+		}
 		if mem.BillionContext && !a.biliHostReady(mem.Remote) {
 			st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 			return false
@@ -1051,7 +1070,14 @@ func (a *App) commitMemberModal() bool {
 	}
 
 	old, _ := st.store.GetMember(mem.ID)
-	if mem.BillionContext && !a.biliHostReady(mem.Remote) && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(mem.Remote)) {
+	firstEnable := mem.BillionContext && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(mem.Remote))
+	if firstEnable {
+		if err := a.ensureContextEngineDefault(mem.Remote); err != nil {
+			st.memModalErr = err.Error()
+			return false
+		}
+	}
+	if mem.BillionContext && !a.biliHostReady(mem.Remote) && firstEnable {
 		st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
 		return false
 	}

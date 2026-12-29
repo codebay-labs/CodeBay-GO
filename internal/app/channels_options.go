@@ -349,10 +349,10 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				curCompact := channels.NormalizeCompactPercent(st.memModalCompactPercent)
 				displayLabel := channelCompactPercentLabel(curCompact)
 				if st.memModalBillionContext {
-					displayLabel = t("由 billion-context 接管", "Managed by billion-context")
+					displayLabel = t("由上下文引擎接管", "Managed by context engine")
 					ui.Row().
 						Label(compactTitle).
-						Tooltip(t("已开启超长上下文，自动压缩由 billion-context 接管，无法修改阈值", "Billion Context is enabled; auto-compaction threshold cannot be changed")).
+						Tooltip(t("已开启超长上下文，自动压缩由上下文引擎接管，无法修改阈值", "Long context is enabled; auto-compaction is managed by the context engine and cannot be changed")).
 						Style(style.Height(30), style.Width(style.Fill), style.Padding(0, 9), style.Radius(7), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center)).
 						Children(func() {
 							ui.Text(displayLabel).Style(style.FontSize(11.5), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
@@ -372,7 +372,7 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 		biliHost := strings.TrimSpace(st.memModalRemote)
 		a.ensureBiliStatus(biliHost, false)
 		watchUI(func() string {
-			return fmt.Sprintf("%d|%s|%t", a.biliGen, strings.TrimSpace(st.memModalRemote), st.memModalBillionContext)
+			return fmt.Sprintf("%d|%s|%t|%s", a.biliGen, strings.TrimSpace(st.memModalRemote), st.memModalBillionContext, a.biliEngineForHost(st.memModalRemote))
 		}, func(string) {
 			curHost := strings.TrimSpace(st.memModalRemote)
 			biliReady := a.biliHostReady(curHost)
@@ -380,10 +380,13 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 			ui.Row().Key("member-opt-bili-context").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(t("超长上下文 (billion-context)", "Billion Context")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+						ui.Text(t("超长上下文", "Long Context")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
 						a.memberOverrideChip(st, "billion_context")
 					})
 					subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史（启用后自动停用 /compact）", "Uses billion-context installed on this machine for incremental folding (disables /compact)")
+					if a.biliBuiltinSelected(curHost) {
+						subtitle = t("使用内置上下文引擎增量折叠历史（启用后自动停用 /compact）", "Uses the built-in context engine for incremental folding (disables /compact)")
+					}
 					subColor := p.Muted
 					if !biliReady {
 						subtitle = t("需先在对应机器上安装 billion-context 后才能开启", "Install billion-context on this machine before enabling")
@@ -395,9 +398,16 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				})
 				if biliReady || st.memModalBillionContext {
 					a.switchControl(&biliEnabled).Label(t("切换超长上下文", "Toggle Billion Context")).OnChange(func() {
-						if !st.memModalBillionContext && !a.biliHostReady(curHost) {
-							return
+						if !st.memModalBillionContext {
+							if err := a.ensureContextEngineDefault(curHost); err != nil {
+								st.memModalErr = err.Error()
+								return
+							}
+							if !a.biliHostReady(curHost) {
+								return
+							}
 						}
+						st.memModalErr = ""
 						st.memModalBillionContext = !st.memModalBillionContext
 					})
 				}

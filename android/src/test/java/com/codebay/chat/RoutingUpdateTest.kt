@@ -72,12 +72,13 @@ class RoutingUpdateTest {
 
     @Test
     fun manualRelayInviteValidatesAndNormalizes() {
-        val fromServer = Bridge.manualInvite(" https://relay.example.com:8443/ ", deviceId, code)
+        val fromServer = Bridge.manualInvite(" https://relay.example.com:8443/ ", deviceId, code, fingerprint)
         assertEquals("https://relay.example.com:8443/r/$deviceId", fromServer.endpoint)
         assertEquals(code, fromServer.code)
 
-        val fromUrl = Bridge.manualInvite("https://relay.example.com:8443/r/$deviceId", "", code)
+        val fromUrl = Bridge.manualInvite("https://relay.example.com:8443/r/$deviceId", "", code, fingerprint)
         assertEquals(fromServer.endpoint, fromUrl.endpoint)
+        assertEquals(fingerprint, fromUrl.fingerprint)
 
         val bad = listOf(
             Triple("http://relay.example.com", deviceId, code),
@@ -95,7 +96,12 @@ class RoutingUpdateTest {
             assertThrows(
                 "$server $id $pairingCode",
                 IllegalArgumentException::class.java,
-            ) { Bridge.manualInvite(server, id, pairingCode) }
+            ) { Bridge.manualInvite(server, id, pairingCode, fingerprint) }
+        }
+        for (badFingerprint in listOf("", "bad", fingerprint.dropLast(1), fingerprint.uppercase(), "a".repeat(63), "a".repeat(65))) {
+            assertThrows(badFingerprint, IllegalArgumentException::class.java) {
+                Bridge.manualInvite("https://relay.example.com", deviceId, code, badFingerprint)
+            }
         }
     }
 
@@ -470,7 +476,7 @@ class RoutingUpdateTest {
         routes: MutableList<RouteStatus> = mutableListOf(),
     ): ChatRepository {
         val repo = ChatRepository(transport) { routes += it }
-        repo.updatePairing(Bridge.restore(relay, token))
+        repo.updatePairing(Bridge.restore(relay, token, fingerprint))
         return repo
     }
 
@@ -591,7 +597,7 @@ class RoutingUpdateTest {
                 else -> throw AssertionError("unexpected $action ${bridge.address}")
             }
         }
-        repo.updatePairing(Bridge.restore(relay, token))
+        repo.updatePairing(Bridge.restore(relay, token, fingerprint))
         repo.resolveDirectInfo()
         assertTrue(repo.probeDirect(service()))
         transport.calls.clear()
@@ -647,7 +653,7 @@ class RoutingUpdateTest {
         assertTrue(repo.nextProbeWaitMs() > 0L)
 
         // A late direct-info response from an old pairing must not overwrite the new pairing.
-        repo.updatePairing(Bridge.restore(relay, token))
+        repo.updatePairing(Bridge.restore(relay, token, fingerprint))
         repo.onNetworkChanged()
         val gate = CompletableDeferred<Unit>()
         val release = CompletableDeferred<JValue>()
@@ -662,7 +668,7 @@ class RoutingUpdateTest {
         }
         val pending = async(Dispatchers.Default) { repo.resolveDirectInfo() }
         gate.await()
-        repo.updatePairing(Bridge.restore(relay2, token))
+        repo.updatePairing(Bridge.restore(relay2, token, fingerprint))
         release.complete(Json.parse(directJson()))
         assertNull(pending.await())
         assertEquals(RouteMode.Relay, repo.routeStatus().mode)
@@ -673,7 +679,7 @@ class RoutingUpdateTest {
         transport.handler = { _, action, _ ->
             if (action == "direct") throw HttpFailure(404) else throw AssertionError("unexpected $action")
         }
-        repo.updatePairing(Bridge.restore(relay, token))
+        repo.updatePairing(Bridge.restore(relay, token, fingerprint))
         assertNull(repo.resolveDirectInfo())
         assertEquals(RouteMode.Relay, repo.routeStatus().mode)
         assertEquals("unsupported", repo.routeStatus().reason)

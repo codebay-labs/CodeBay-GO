@@ -2,8 +2,6 @@ package relay
 
 import (
 	"crypto/subtle"
-	"encoding/base64"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,24 +10,19 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const (
-	// MaxBodyBytes bounds request and response bodies relayed through the tunnel.
-	MaxBodyBytes = 6 << 20
-	// RequestTimeout bounds one relayed HTTP request.
-	RequestTimeout = 25 * time.Second
-)
-
-// Server forwards HTTP requests from phones to registered desktop tunnels over
-// outbound WebSockets. It stores no conversation data and keeps requests only
-// in memory while in flight.
+// Server forwards opaque encrypted byte streams from phones to registered
+// desktop tunnels over outbound WebSockets. It stores no conversation data and
+// cannot inspect TLS payloads: HTTP requests, headers, pairing codes, tokens,
+// messages and attachments all travel inside the phone-to-desktop TLS 1.3
+// session.
 type Server struct {
 	Key      string
 	upgrader websocket.Upgrader
 
-	mu        sync.Mutex
-	desktops  map[string]*desktopConn
-	nextReqID uint64
-	pending   map[uint64]chan Frame
+	mu         sync.Mutex
+	desktops   map[string]*desktopConn
+	streams    map[uint64]*phoneStream
+	nextStream uint64
 }
 
 type desktopConn struct {
@@ -38,13 +31,37 @@ type desktopConn struct {
 	write  sync.Mutex
 }
 
+type phoneStream struct {
+	id        uint64
+	dc        *desktopConn
+	conn      *websocket.Conn
+	out       chan []byte
+	done      chan struct{}
+	drain     chan struct{}
+	drainOnce sync.Once
+	once      sync.Once
+}
+
+func (ps *phoneStream) close() {
+	ps.once.Do(func() {
+		close(ps.done)
+		_ = ps.conn.Close()
+	})
+}
+
+// drainAndClose flushes already-forwarded desktop frames before closing the
+// phone socket, so a graceful Connection: close response is never truncated.
+func (ps *phoneStream) drainAndClose() {
+	ps.drainOnce.Do(func() { close(ps.drain) })
+}
+
 // NewServer creates a relay server that authenticates desktops with key.
 func NewServer(key string) *Server {
 	return &Server{
 		Key:      key,
 		upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
 		desktops: make(map[string]*desktopConn),
-		pending:  make(map[uint64]chan Frame),
+		streams:  make(map[uint64]*phoneStream),
 	}
 }
 
@@ -60,10 +77,149 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/ws":
 		s.serveWS(w, r)
 	case strings.HasPrefix(r.URL.Path, "/r/"):
-		s.serveRelayHTTP(w, r)
+		s.serveRelayPath(w, r)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func parseRelayPath(path string) (target, tail string, ok bool) {
+	rest := strings.TrimPrefix(path, "/r/")
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return "", "", false
+	}
+	target = rest[:slash]
+	if !validID(target) {
+		return "", "", false
+	}
+	return target, rest[slash:], true
+}
+
+func (s *Server) serveRelayPath(w http.ResponseWriter, r *http.Request) {
+	target, tail, ok := parseRelayPath(r.URL.Path)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if tail == "/tunnel" {
+		s.servePhone(w, r, target)
+		return
+	}
+	// Version 1 forwarded plaintext HTTP through the relay. Never accept it.
+	if tail == "/v1" || strings.HasPrefix(tail, "/v1/") {
+		http.Error(w, "upgrade required: relay forwards only end-to-end encrypted streams", http.StatusUpgradeRequired)
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func (s *Server) servePhone(w http.ResponseWriter, r *http.Request, target string) {
+	if r.URL.RawQuery != "" {
+		http.Error(w, "unexpected query", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	dc := s.desktops[target]
+	s.mu.Unlock()
+	if dc == nil {
+		http.Error(w, "computer offline", http.StatusBadGateway)
+		return
+	}
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(MaxStreamFrameBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(StreamLifetime))
+	remote := remoteHost(r.RemoteAddr)
+	ps := &phoneStream{
+		dc:    dc,
+		conn:  conn,
+		out:   make(chan []byte, 32),
+		done:  make(chan struct{}),
+		drain: make(chan struct{}),
+	}
+	s.mu.Lock()
+	s.nextStream++
+	ps.id = s.nextStream
+	if s.desktops[target] != dc {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	s.streams[ps.id] = ps
+	s.mu.Unlock()
+
+	writerDone := make(chan struct{})
+	writeBinary := func(data []byte) bool {
+		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		if err := conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+			ps.close()
+			return false
+		}
+		return true
+	}
+	go func() {
+		defer close(writerDone)
+		for {
+			select {
+			case data := <-ps.out:
+				if !writeBinary(data) {
+					return
+				}
+			case <-ps.drain:
+				for {
+					select {
+					case data := <-ps.out:
+						if !writeBinary(data) {
+							return
+						}
+					default:
+						_ = conn.WriteControl(websocket.CloseMessage,
+							websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+							time.Now().Add(5*time.Second))
+						ps.close()
+						return
+					}
+				}
+			case <-ps.done:
+				return
+			}
+		}
+	}()
+
+	defer func() {
+		s.removeStream(ps)
+		ps.close()
+		<-writerDone
+		_ = dc.writeJSON(Frame{Type: "close", Stream: ps.id})
+	}()
+
+	if err := dc.writeJSON(Frame{Type: "open", Stream: ps.id, Remote: remote}); err != nil {
+		return
+	}
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(StreamLifetime))
+		typ, data, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		if typ != websocket.BinaryMessage || len(data) == 0 || len(data) > MaxStreamFrameBytes {
+			return
+		}
+		if err := dc.writeBinary(encodeStreamFrame(ps.id, data)); err != nil {
+			return
+		}
+	}
+}
+
+func (s *Server) removeStream(ps *phoneStream) {
+	s.mu.Lock()
+	if s.streams[ps.id] == ps {
+		delete(s.streams, ps.id)
+	}
+	s.mu.Unlock()
 }
 
 func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
@@ -71,55 +227,122 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(MaxBodyBytes * 2)
-	var target string
+	conn.SetReadLimit(MaxStreamFrameBytes + 8 + 1024)
 	dc := &desktopConn{conn: conn}
+	registered := false
+	target := ""
+	defer func() {
+		_ = conn.Close()
+		if registered {
+			s.mu.Lock()
+			if s.desktops[target] == dc {
+				delete(s.desktops, target)
+			}
+			s.mu.Unlock()
+			s.closeDesktopStreams(dc)
+		}
+	}()
+
 	for {
-		_, raw, err := conn.ReadMessage()
+		typ, raw, err := conn.ReadMessage()
 		if err != nil {
-			break
+			return
 		}
-		var f Frame
-		if err := jsonUnmarshal(raw, &f); err != nil {
-			continue
-		}
-		switch f.Type {
-		case "register":
+		if !registered {
+			if typ != websocket.TextMessage {
+				return
+			}
+			var f Frame
+			if err := jsonUnmarshal(raw, &f); err != nil || f.Type != "register" {
+				_ = dc.writeJSON(Frame{Type: "error", Error: "invalid registration"})
+				return
+			}
 			if s.Key == "" || subtle.ConstantTimeCompare([]byte(f.Key), []byte(s.Key)) != 1 || !validID(f.Target) {
 				_ = dc.writeJSON(Frame{Type: "error", Error: "unauthorized"})
-				_ = conn.Close()
+				return
+			}
+			if f.Protocol != TunnelProtocolVersion {
+				_ = dc.writeJSON(Frame{Type: "error", Error: "upgrade_required"})
 				return
 			}
 			target = f.Target
 			dc.target = target
 			s.mu.Lock()
-			if old := s.desktops[target]; old != nil && old != dc {
-				_ = old.conn.Close()
-			}
+			old := s.desktops[target]
 			s.desktops[target] = dc
 			s.mu.Unlock()
-			_ = dc.writeJSON(Frame{Type: "registered", Target: target})
-		case "response":
-			s.mu.Lock()
-			ch := s.pending[f.ReqID]
-			delete(s.pending, f.ReqID)
-			s.mu.Unlock()
-			if ch != nil {
-				select {
-				case ch <- f:
-				default:
-				}
+			if old != nil && old != dc {
+				_ = old.conn.Close()
+				s.closeDesktopStreams(old)
+			}
+			registered = true
+			if err := dc.writeJSON(Frame{Type: "registered", Target: target, Protocol: TunnelProtocolVersion}); err != nil {
+				return
+			}
+			continue
+		}
+		switch typ {
+		case websocket.BinaryMessage:
+			s.dispatchBinary(dc, raw)
+		case websocket.TextMessage:
+			var f Frame
+			if err := jsonUnmarshal(raw, &f); err != nil {
+				continue
+			}
+			if f.Type == "close" {
+				s.closeDesktopStream(dc, f.Stream)
 			}
 		}
 	}
-	if target != "" {
-		s.mu.Lock()
-		if s.desktops[target] == dc {
-			delete(s.desktops, target)
-		}
-		s.mu.Unlock()
+}
+
+func (s *Server) dispatchBinary(dc *desktopConn, raw []byte) {
+	id, payload, ok := decodeStreamFrame(raw)
+	if !ok || len(payload) > MaxStreamFrameBytes {
+		return
 	}
-	_ = conn.Close()
+	s.mu.Lock()
+	ps := s.streams[id]
+	valid := ps != nil && ps.dc == dc
+	s.mu.Unlock()
+	if !valid {
+		return
+	}
+	select {
+	case ps.out <- payload:
+	case <-ps.done:
+	default:
+		ps.close()
+	}
+}
+
+func (s *Server) closeDesktopStream(dc *desktopConn, id uint64) {
+	s.mu.Lock()
+	ps := s.streams[id]
+	if ps != nil && ps.dc == dc {
+		delete(s.streams, id)
+	} else {
+		ps = nil
+	}
+	s.mu.Unlock()
+	if ps != nil {
+		ps.drainAndClose()
+	}
+}
+
+func (s *Server) closeDesktopStreams(dc *desktopConn) {
+	s.mu.Lock()
+	var closeList []*phoneStream
+	for id, ps := range s.streams {
+		if ps.dc == dc {
+			delete(s.streams, id)
+			closeList = append(closeList, ps)
+		}
+	}
+	s.mu.Unlock()
+	for _, ps := range closeList {
+		ps.close()
+	}
 }
 
 func (dc *desktopConn) writeJSON(f Frame) error {
@@ -133,98 +356,18 @@ func (dc *desktopConn) writeJSON(f Frame) error {
 	return dc.conn.WriteMessage(websocket.TextMessage, raw)
 }
 
-func (s *Server) serveRelayHTTP(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/r/")
-	slash := strings.IndexByte(rest, '/')
-	if slash <= 0 {
-		http.NotFound(w, r)
-		return
-	}
-	target := rest[:slash]
-	if !validID(target) {
-		http.NotFound(w, r)
-		return
-	}
-	path := rest[slash:]
-	if !strings.HasPrefix(path, "/v1/") {
-		http.NotFound(w, r)
-		return
-	}
-	if r.URL.RawQuery != "" {
-		path += "?" + r.URL.RawQuery
-	}
-	s.mu.Lock()
-	dc := s.desktops[target]
-	if dc == nil {
-		s.mu.Unlock()
-		http.Error(w, "computer offline", http.StatusBadGateway)
-		return
-	}
-	s.nextReqID++
-	reqID := s.nextReqID
-	ch := make(chan Frame, 1)
-	s.pending[reqID] = ch
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.pending, reqID)
-		s.mu.Unlock()
-	}()
+func (dc *desktopConn) writeBinary(frame []byte) error {
+	dc.write.Lock()
+	defer dc.write.Unlock()
+	_ = dc.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return dc.conn.WriteMessage(websocket.BinaryMessage, frame)
+}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
-	if err != nil || len(body) > MaxBodyBytes {
-		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
-		return
+func remoteHost(addr string) string {
+	if host, _, err := splitHostPort(addr); err == nil {
+		return host
 	}
-	headers := make(map[string]string)
-	for _, name := range []string{"Authorization", "Content-Type", "Cache-Control", "Accept"} {
-		if v := r.Header.Get(name); v != "" {
-			headers[name] = v
-		}
-	}
-	remote := r.RemoteAddr
-	if host, _, err := splitHostPort(remote); err == nil {
-		remote = host
-	}
-	f := Frame{
-		Type:    "request",
-		ReqID:   reqID,
-		Method:  r.Method,
-		Path:    path,
-		Headers: headers,
-		Body:    base64.StdEncoding.EncodeToString(body),
-		Remote:  remote,
-	}
-	if err := dc.writeJSON(f); err != nil {
-		http.Error(w, "computer offline", http.StatusBadGateway)
-		return
-	}
-	select {
-	case resp := <-ch:
-		if resp.Error != "" {
-			http.Error(w, "tunnel error", http.StatusBadGateway)
-			return
-		}
-		for name, value := range resp.Headers {
-			if strings.EqualFold(name, "Content-Type") || strings.EqualFold(name, "Cache-Control") || strings.EqualFold(name, "WWW-Authenticate") {
-				w.Header().Set(name, value)
-			}
-		}
-		payload, err := base64.StdEncoding.DecodeString(resp.Body)
-		if err != nil {
-			http.Error(w, "tunnel error", http.StatusBadGateway)
-			return
-		}
-		status := resp.Status
-		if status == 0 {
-			status = http.StatusBadGateway
-		}
-		w.WriteHeader(status)
-		_, _ = w.Write(payload)
-	case <-time.After(RequestTimeout):
-		http.Error(w, "computer timeout", http.StatusGatewayTimeout)
-	case <-r.Context().Done():
-	}
+	return addr
 }
 
 func validID(id string) bool {

@@ -146,6 +146,12 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("channels: migrate add member model: %w", err)
 		}
 	}
+	if err := migrateColumns(db, "channel_known_sessions", map[string]string{
+		"context_engine": "TEXT NOT NULL DEFAULT ''",
+	}); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := initWorkspace(db); err != nil {
 		db.Close()
 		return nil, err
@@ -1321,21 +1327,41 @@ func (s *Store) GetTopicMemberState(topicID, memberID string) (sessionID string,
 // and permanently records it in channel_known_sessions so the underlying agent
 // transcript is excluded from standalone Agent session lists.
 func (s *Store) UpdateTopicMemberSession(topicID, memberID, sessionID string) error {
+	return s.UpdateTopicMemberSessionWithEngine(topicID, memberID, sessionID, "")
+}
+
+// UpdateTopicMemberSessionWithEngine atomically persists the resume binding and
+// the context engine that owns sessionID. Any write failure rolls back the
+// topic binding too, so a restart can never resume a builtin session as legacy.
+func (s *Store) UpdateTopicMemberSessionWithEngine(topicID, memberID, sessionID, engine string) error {
 	now := time.Now().UnixMilli()
-	_, err := s.db.Exec(
+	id := strings.TrimSpace(sessionID)
+	engine = strings.TrimSpace(engine)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("channels: begin session update: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
 		`INSERT INTO channel_topic_member_state(topic_id, member_id, session_id, last_seen_msg_id, updated_at)
 		 VALUES(?, ?, ?, 0, ?)
 		 ON CONFLICT(topic_id, member_id) DO UPDATE SET session_id=excluded.session_id, updated_at=excluded.updated_at`,
 		topicID, memberID, sessionID, now,
-	)
-	if err != nil {
-		return err
+	); err != nil {
+		return fmt.Errorf("channels: update topic member session: %w", err)
 	}
-	if id := strings.TrimSpace(sessionID); id != "" {
-		_, _ = s.db.Exec(
-			`INSERT OR IGNORE INTO channel_known_sessions(session_id, created_at) VALUES(?, ?)`,
-			id, now,
-		)
+	if id != "" {
+		if _, err := tx.Exec(
+			`INSERT INTO channel_known_sessions(session_id, created_at, context_engine) VALUES(?, ?, ?)
+			 ON CONFLICT(session_id) DO UPDATE SET context_engine=excluded.context_engine
+			 WHERE channel_known_sessions.context_engine='' AND excluded.context_engine<>''`,
+			id, now, engine,
+		); err != nil {
+			return fmt.Errorf("channels: record known session context engine: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("channels: commit session update: %w", err)
 	}
 	return nil
 }
@@ -1355,6 +1381,50 @@ func (s *Store) RecordKnownSessionID(sessionID string) error {
 		id, time.Now().UnixMilli(),
 	)
 	return err
+}
+
+// SessionContextEngine returns the context engine recorded for a provider
+// session. An empty result means the session predates engine tracking.
+func (s *Store) SessionContextEngine(sessionID string) (string, error) {
+	if s == nil || s.db == nil {
+		return "", nil
+	}
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return "", nil
+	}
+	var engine string
+	err := s.db.QueryRow(`SELECT context_engine FROM channel_known_sessions WHERE session_id=?`, id).Scan(&engine)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("channels: get session context engine: %w", err)
+	}
+	return strings.TrimSpace(engine), nil
+}
+
+// SetSessionContextEngine persists the engine that actually owns a provider
+// session so later resumes keep it after settings changes or restarts.
+func (s *Store) SetSessionContextEngine(sessionID, engine string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	id := strings.TrimSpace(sessionID)
+	engine = strings.TrimSpace(engine)
+	if id == "" || engine == "" {
+		return nil
+	}
+	now := time.Now().UnixMilli()
+	_, err := s.db.Exec(
+		`INSERT INTO channel_known_sessions(session_id, created_at, context_engine) VALUES(?, ?, ?)
+		 ON CONFLICT(session_id) DO UPDATE SET context_engine=excluded.context_engine`,
+		id, now, engine,
+	)
+	if err != nil {
+		return fmt.Errorf("channels: set session context engine: %w", err)
+	}
+	return nil
 }
 
 // ListKnownSessionIDs returns all provider session IDs ever associated with any
@@ -1457,6 +1527,12 @@ func (s *Store) ListTopicMemberSync(topicID string) (map[string]TopicMemberSync,
 		out[st.MemberID] = st
 	}
 	return out, latestSeq, latestID, rows.Err()
+}
+
+// ListMembers returns every member of a channel. Callers must treat the
+// slice as read-only.
+func (s *Store) ListMembers(channelID string) ([]Member, error) {
+	return s.listMembers(channelID)
 }
 
 func (s *Store) listMembers(channelID string) ([]Member, error) {

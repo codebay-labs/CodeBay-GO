@@ -209,6 +209,38 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	s.attempt = req.Attempt
 	d.mu.Unlock()
 
+	resetSession := req.ResetSession || cwdChanged || biliChanged
+	effectiveResume := req.ResumeSessionID
+	if resetSession {
+		effectiveResume = ""
+	}
+	var settingsValues map[string]any
+	var settingsErr error
+	if d.svc.settings != nil {
+		if doc, err := d.svc.settings.Load(); err == nil {
+			settingsValues = doc.Values
+		} else {
+			settingsErr = err
+		}
+	}
+	contextEngine := ""
+	if req.Member.BillionContext {
+		if effectiveResume != "" {
+			if req.ResumeContextEngine != "" && !acpservice.ValidContextEngine(req.ResumeContextEngine) {
+				return fmt.Errorf("invalid context engine %q recorded for session %s; reset the session and retry", req.ResumeContextEngine, effectiveResume)
+			}
+			contextEngine = acpservice.ResolveChannelContextEngine(true, effectiveResume, req.ResumeContextEngine, "")
+		} else {
+			if settingsValues == nil {
+				if settingsErr != nil {
+					return fmt.Errorf("read executor settings for context engine: %w", settingsErr)
+				}
+				return fmt.Errorf("executor settings are not loaded; cannot determine the context engine")
+			}
+			contextEngine = acpservice.ResolveChannelContextEngine(true, "", "", acpservice.ContextEngineFromValues(settingsValues))
+		}
+	}
+
 	atts := make([]acpservice.Attachment, 0, len(req.Images))
 	for _, img := range req.Images {
 		atts = append(atts, acpservice.Attachment{MimeType: img.MimeType, Data: img.Data})
@@ -223,7 +255,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	if req.ReadOnly {
 		turnPolicies = channels.ReadOnlyTurnPolicies(req.Member.Remote)
 	}
-	if !req.ResetSession && !cwdChanged && !biliChanged {
+	if !resetSession {
 		d.mu.Lock()
 		s.turnBase = len(s.entries)
 		s.turnRunning = false
@@ -257,12 +289,6 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	if err != nil {
 		return err
 	}
-	var settingsValues map[string]any
-	if d.svc.settings != nil {
-		if doc, err := d.svc.settings.Load(); err == nil {
-			settingsValues = doc.Values
-		}
-	}
 	argv, err := agent.ACPCommand(agentSettingsFromValues(settingsValues, req.Member.AgentKind))
 	if err != nil {
 		return err
@@ -289,7 +315,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		Title:          fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
 		Prompt:         req.Prompt,
 		Attachments:    atts,
-		Resume:         req.ResumeSessionID,
+		Resume:         effectiveResume,
 		Restore:        false,
 		AutoApprove:    req.Member.AutoApprove,
 		Model:          req.Member.Model,
@@ -298,6 +324,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		TurnPolicies:   turnPolicies,
 		CompactPercent: compactPercent,
 		BillionContext: req.Member.BillionContext,
+		ContextEngine:  contextEngine,
 		PolicyHost:     req.Member.Remote,
 		Version:        "1",
 	}
@@ -624,7 +651,14 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 			return
 		}
 		if e.SessionID != "" {
-			hub.OnSessionID(chID, topicID, memID, e.SessionID)
+			if err := hub.OnSessionIDWithEngine(chID, topicID, memID, e.SessionID, e.ContextEngine); err != nil {
+				msg := fmt.Sprintf("persist session context engine: %v", err)
+				d.mu.Lock()
+				attempt := s.attempt
+				d.mu.Unlock()
+				hub.FailAttempt(chID, topicID, memID, attempt, msg)
+				return
+			}
 		}
 		switch e.Status {
 		case acpservice.StatusRunning, acpservice.StatusNeedsInput:

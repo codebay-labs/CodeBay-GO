@@ -11,8 +11,9 @@ import (
 
 // Records are oldest first. The QR payload and raw bearer never enter this type.
 type savedSession struct {
-	Digest string       `json:"digest"`
-	Device PairedDevice `json:"device"`
+	Digest        string       `json:"digest"`
+	PendingDigest string       `json:"pending_digest,omitempty"`
+	Device        PairedDevice `json:"device"`
 }
 
 type sessionFile struct {
@@ -43,18 +44,30 @@ func RestorePairing(cfg PairingConfig) (*Pairing, error) {
 		return nil, invalid
 	}
 	ids := make(map[string]bool)
+	digests := make(map[[sha256.Size]byte]bool)
 	for _, r := range file.Sessions {
-		b, err := hex.DecodeString(r.Digest)
-		if err != nil || len(b) != sha256.Size || r.Device.ID == "" || ids[r.Device.ID] || r.Device.PairedAt.IsZero() {
+		key, ok := decodeSessionDigest(r.Digest)
+		if !ok || r.Device.ID == "" || ids[r.Device.ID] || r.Device.PairedAt.IsZero() {
 			return nil, invalid
 		}
-		key := [sha256.Size]byte(b)
-		if _, ok := p.sessions[key]; ok {
+		if digests[key] {
 			return nil, invalid
 		}
+		digests[key] = true
 		ids[r.Device.ID] = true
+		entry := sessionEntry{device: r.Device}
+		if r.PendingDigest != "" {
+			pending, ok := decodeSessionDigest(r.PendingDigest)
+			if !ok || digests[pending] {
+				return nil, invalid
+			}
+			digests[pending] = true
+			entry.pendingKey = pending
+			entry.hasPending = true
+		}
 		p.nextOrder++
-		p.sessions[key] = sessionEntry{device: r.Device, order: p.nextOrder}
+		entry.order = p.nextOrder
+		p.sessions[key] = entry
 	}
 	p.state = PairStatePaired
 	return p, nil
@@ -78,7 +91,12 @@ func (p *Pairing) saveLocked() error {
 	sort.Slice(keys, func(i, j int) bool { return p.sessions[keys[i]].order < p.sessions[keys[j]].order })
 	file := sessionFile{Version: 1, Endpoint: p.endpoint}
 	for _, key := range keys {
-		file.Sessions = append(file.Sessions, savedSession{hex.EncodeToString(key[:]), p.sessions[key].device})
+		entry := p.sessions[key]
+		saved := savedSession{Digest: hex.EncodeToString(key[:]), Device: entry.device}
+		if entry.hasPending {
+			saved.PendingDigest = hex.EncodeToString(entry.pendingKey[:])
+		}
+		file.Sessions = append(file.Sessions, saved)
 	}
 	data, err := json.Marshal(file)
 	if err != nil {
@@ -106,4 +124,14 @@ func (p *Pairing) Retire(discard bool) error {
 	p.code = ""
 	p.state = PairStateRevoked
 	return nil
+}
+
+func decodeSessionDigest(raw string) ([sha256.Size]byte, bool) {
+	var key [sha256.Size]byte
+	b, err := hex.DecodeString(raw)
+	if err != nil || len(b) != sha256.Size {
+		return key, false
+	}
+	copy(key[:], b)
+	return key, true
 }

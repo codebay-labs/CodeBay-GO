@@ -84,7 +84,7 @@ var Events = []string{
 func (s *Service) Describe(context.Context, json.RawMessage) (any, error) {
 	return protocol.DescribeResult{
 		Protocol:     s.version,
-		Capabilities: []string{"rpc", "events", "terminal.data", "files", "git", "agents", "agent.acp", "ai"},
+		Capabilities: []string{"rpc", "events", "terminal.data", "files", "git", "agents", "agent.acp", "ai", "context.engine"},
 		Methods:      s.registry.Methods(),
 		Events:       append([]string(nil), Events...),
 		Build:        buildStamp(),

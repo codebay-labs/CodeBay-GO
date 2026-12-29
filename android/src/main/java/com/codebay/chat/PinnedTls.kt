@@ -14,7 +14,7 @@ import javax.net.ssl.X509TrustManager
  * certificate SPKI fingerprint. Global TLS defaults are never modified.
  */
 internal object PinnedTls {
-    fun socketFactory(expectedFingerprint: String): SSLSocketFactory {
+    fun sslContext(expectedFingerprint: String): SSLContext {
         val expected = expectedFingerprint.lowercase()
         val trust = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
@@ -35,6 +35,9 @@ internal object PinnedTls {
         }
         val context = SSLContext.getInstance("TLS")
         context.init(null, arrayOf<TrustManager>(trust), SecureRandom())
-        return context.socketFactory
+        return context
     }
+
+    fun socketFactory(expectedFingerprint: String): SSLSocketFactory =
+        sslContext(expectedFingerprint).socketFactory
 }

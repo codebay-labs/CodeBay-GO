@@ -27,6 +27,9 @@ type PreparedAgent struct {
 	Env         []string
 	SessionMeta map[string]any
 	Cleanup     func()
+	// Direct is true when the built-in engine cannot intercept this agent and
+	// the original process configuration is passed through unchanged.
+	Direct bool
 }
 
 // PrepareAgent ensures Node >= 22, billion-context, and a live managed proxy
@@ -311,8 +314,19 @@ func sanitizeFileToken(s string) string {
 }
 
 func (m *Manager) writeOpenCodeOverlay(sessionID, origin string) (string, error) {
+	path, _, err := m.writeOpenCodeOverlayWith(sessionID, func(upstream string) (string, error) {
+		return wrapBiliURL(origin, upstream, ""), nil
+	}, true)
+	return path, err
+}
+
+// writeOpenCodeOverlayWith builds an OPENCODE_CONFIG overlay that points
+// loopback HTTP providers at the context proxy. When disableCompaction is
+// true (legacy billion-context proxy) OpenCode's native auto-compaction is
+// also turned off; the built-in engine keeps native compaction as fallback.
+func (m *Manager) writeOpenCodeOverlayWith(sessionID string, wrap func(string) (string, error), disableCompaction bool) (string, bool, error) {
 	if err := os.MkdirAll(m.overlaysDir(), 0o755); err != nil {
-		return "", err
+		return "", false, err
 	}
 	doc := map[string]any{}
 	if home := m.userHome(); home != "" {
@@ -326,15 +340,17 @@ func (m *Manager) writeOpenCodeOverlay(sessionID, origin string) (string, error)
 			}
 		}
 	}
-	// Disable OpenCode's native auto-compaction to prevent double compression.
-	compaction, _ := doc["compaction"].(map[string]any)
-	if compaction == nil {
-		compaction = map[string]any{}
+	if disableCompaction {
+		compaction, _ := doc["compaction"].(map[string]any)
+		if compaction == nil {
+			compaction = map[string]any{}
+		}
+		compaction["auto"] = false
+		doc["compaction"] = compaction
 	}
-	compaction["auto"] = false
-	doc["compaction"] = compaction
 
 	// Plain HTTP / loopback providers cannot be intercepted via CONNECT cert-MITM.
+	rewritten := false
 	if providers, ok := doc["provider"].(map[string]any); ok {
 		for _, rawProv := range providers {
 			prov, ok := rawProv.(map[string]any)
@@ -351,20 +367,25 @@ func (m *Manager) writeOpenCodeOverlay(sessionID, origin string) (string, error)
 			}
 			clean := unwrapBiliUpstream(baseURL)
 			if strings.HasPrefix(strings.ToLower(clean), "http://") {
-				opts["baseURL"] = wrapBiliURL(origin, clean, "")
+				wrapped, err := wrap(clean)
+				if err != nil {
+					return "", false, err
+				}
+				opts["baseURL"] = wrapped
+				rewritten = true
 			}
 		}
 	}
 
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	outPath := filepath.Join(m.overlaysDir(), "opencode-"+sanitizeFileToken(sessionID)+".json")
 	if err := os.WriteFile(outPath, data, 0o600); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return outPath, nil
+	return outPath, rewritten, nil
 }
 
 type dshOverlayOptions struct {
@@ -440,7 +461,13 @@ func (m *Manager) writeDSHOverlayPatch(sessionID, origin string, opts dshOverlay
 	// cloning the full llm-pi-ai config node so dsh's whole-config patch
 	// semantics do not drop user fields (api, apiKeyEnv, models, etc.).
 	if !opts.nativeActive {
-		if entry := buildDSHLoopbackFallbackPatch(opts.patchFiles, origin); entry != nil {
+		entry, err := buildDSHLoopbackFallbackPatch(opts.patchFiles, func(upstream string) (string, error) {
+			return wrapBiliURL(origin, upstream, ""), nil
+		})
+		if err != nil {
+			return "", err
+		}
+		if entry != nil {
 			seq := &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{entry}}
 			raw, err := yaml.Marshal(seq)
 			if err != nil {
@@ -613,7 +640,7 @@ func stripYAMLLineComment(s string) string {
 	return s
 }
 
-func buildDSHLoopbackFallbackPatch(patchFiles []string, origin string) *yaml.Node {
+func buildDSHLoopbackFallbackPatch(patchFiles []string, wrap func(string) (string, error)) (*yaml.Node, error) {
 	var lastEntry *yaml.Node
 	for _, f := range patchFiles {
 		data, err := os.ReadFile(f)
@@ -638,16 +665,16 @@ func buildDSHLoopbackFallbackPatch(patchFiles []string, origin string) *yaml.Nod
 		}
 	}
 	if lastEntry == nil {
-		return nil
+		return nil, nil
 	}
 	cfg := mappingValue(lastEntry, "config")
 	if cfg == nil || cfg.Kind != yaml.MappingNode {
-		return nil
+		return nil, nil
 	}
 	clonedCfg := cloneYAMLNode(cfg)
 	provs := mappingValue(clonedCfg, "providers")
 	if provs == nil || provs.Kind != yaml.MappingNode {
-		return nil
+		return nil, nil
 	}
 	rewritten := false
 	for i := 0; i+1 < len(provs.Content); i += 2 {
@@ -663,12 +690,16 @@ func buildDSHLoopbackFallbackPatch(patchFiles []string, origin string) *yaml.Nod
 		if isLoopbackHTTPURL(clean) {
 			baseNode.Tag = "!!str"
 			baseNode.Style = 0
-			baseNode.Value = wrapBiliURL(origin, clean, "")
+			wrapped, err := wrap(clean)
+			if err != nil {
+				return nil, err
+			}
+			baseNode.Value = wrapped
 			rewritten = true
 		}
 	}
 	if !rewritten {
-		return nil
+		return nil, nil
 	}
 	out := &yaml.Node{Kind: yaml.MappingNode}
 	out.Content = append(out.Content,
@@ -685,7 +716,7 @@ func buildDSHLoopbackFallbackPatch(patchFiles []string, origin string) *yaml.Nod
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "config"},
 		clonedCfg,
 	)
-	return out
+	return out, nil
 }
 
 func yamlRootSequence(doc *yaml.Node) *yaml.Node {

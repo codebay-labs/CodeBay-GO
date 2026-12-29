@@ -871,3 +871,61 @@ func TestPairingWindowResumeWithoutPopover(t *testing.T) {
 		t.Fatal("expected resume followed by stop without requesting a QR code")
 	}
 }
+
+func TestPairingPopoverGroupsSamePeerAndUnpairsOne(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	now := time.Now()
+	first := chatbridge.PairedDevice{ID: "deviceaa-1111-2222", Peer: "100.64.0.10", PairedAt: now.Add(-time.Hour), LastSeen: now.Add(-2 * time.Minute)}
+	second := chatbridge.PairedDevice{ID: "devicebb-3333-4444", Peer: "100.64.0.10", PairedAt: now.Add(-30 * time.Minute), LastSeen: now.Add(-time.Minute)}
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		return daemonPairingSnapshot{Running: true, State: "paired", PairedDevices: 2, Devices: []chatbridge.PairedDevice{first, second}}, nil
+	}
+	st.stopFn = func(context.Context) error { return nil }
+	var unpairedID string
+	st.unpairFn = func(_ context.Context, id string) (daemonPairingSnapshot, error) {
+		unpairedID = id
+		remaining := second
+		if id == second.ID {
+			remaining = first
+		}
+		return daemonPairingSnapshot{Running: true, State: "paired", PairedDevices: 1, Devices: []chatbridge.PairedDevice{remaining}}, nil
+	}
+	tt := newPairingTester(a)
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+	}
+	click(t("手机配对", "Phone pairing"))
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.snap.PairedDevices == 2 }, "paired devices")
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "100.64.0.10 · 2") || strings.Contains(joined, "deviceaa") {
+		tst.Fatalf("duplicate peer was not collapsed into a group: %q", joined)
+	}
+	click(t("展开", "Show"))
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, t("设备 ", "Device ")+"deviceaa") || !strings.Contains(joined, t("设备 ", "Device ")+"devicebb") {
+		tst.Fatalf("expanded group did not show short device ids: %q", joined)
+	}
+	if strings.Contains(joined, first.ID) {
+		tst.Fatalf("full device id should only be a tooltip: %q", joined)
+	}
+	click(t("取消配对", "Unpair"))
+	tt.Frame()
+	if st.confirmID != first.ID {
+		tst.Fatalf("confirm target = %q, want %q", st.confirmID, first.ID)
+	}
+	click(t("确认解除", "Confirm"))
+	waitUntil(tst, tt, func() bool { return st.snap.PairedDevices == 1 && st.removingID == "" }, "one device remaining")
+	if unpairedID != first.ID {
+		tst.Fatalf("unpaired id = %q, want %q", unpairedID, first.ID)
+	}
+	if len(st.snap.Devices) != 1 || st.snap.Devices[0].ID != second.ID {
+		tst.Fatalf("remaining devices = %+v", st.snap.Devices)
+	}
+}

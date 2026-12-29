@@ -12,6 +12,9 @@ import androidx.lifecycle.viewModelScope
 import com.codebay.chat.Bridge
 import com.codebay.chat.BuildConfig
 import com.codebay.chat.HttpFailure
+import com.codebay.chat.PairingProof
+import com.codebay.chat.RelayE2ee
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -21,15 +24,70 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.min
 
-class ChatViewModel(
+internal interface PairingOperations {
+    fun pairQr(qr: String, proof: PairingProof?): Bridge
+    fun pairManual(
+        relayInput: String,
+        deviceId: String,
+        code: String,
+        fingerprint: String,
+        proof: PairingProof?,
+    ): Bridge
+    fun pairLan(endpoint: String, password: String, fingerprint: String, proof: PairingProof?): Bridge
+}
+
+private object BridgePairingOperations : PairingOperations {
+    override fun pairQr(qr: String, proof: PairingProof?): Bridge = Bridge.pair(qr, proof)
+
+    override fun pairManual(
+        relayInput: String,
+        deviceId: String,
+        code: String,
+        fingerprint: String,
+        proof: PairingProof?,
+    ): Bridge = Bridge.pairManual(relayInput, deviceId, code, fingerprint, proof)
+
+    override fun pairLan(endpoint: String, password: String, fingerprint: String, proof: PairingProof?): Bridge =
+        Bridge.pairLan(endpoint, password, fingerprint, proof)
+}
+
+class ChatViewModel internal constructor(
     private val prefs: SharedPreferences,
     private val sessions: SessionStore,
-    private val cache: CacheStore? = null,
-    private val lan: LanDiscovery? = null,
-    private val updateDir: File? = null,
-    private val apkInspector: ApkInspector? = null,
-    private val updateHttp: UpdateHttpClient = HttpUpdateClient(),
+    private val cache: CacheStore?,
+    private val lan: LanDiscovery?,
+    private val updateDir: File?,
+    private val apkInspector: ApkInspector?,
+    private val updateHttp: UpdateHttpClient,
+    private val transport: ChatTransport,
+    private val pairing: PairingOperations,
+    private val mainPost: ((() -> Unit) -> Unit)?,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val unpairRemote: (suspend () -> Unit)?,
 ) : ViewModel() {
+    constructor(
+        prefs: SharedPreferences,
+        sessions: SessionStore,
+        cache: CacheStore? = null,
+        lan: LanDiscovery? = null,
+        updateDir: File? = null,
+        apkInspector: ApkInspector? = null,
+        updateHttp: UpdateHttpClient = HttpUpdateClient(),
+    ) : this(
+        prefs,
+        sessions,
+        cache,
+        lan,
+        updateDir,
+        apkInspector,
+        updateHttp,
+        BridgeTransport,
+        BridgePairingOperations,
+        null,
+        Dispatchers.IO,
+        null,
+    )
+
     class Factory(
         private val prefs: SharedPreferences,
         private val sessions: SessionStore,
@@ -59,8 +117,12 @@ class ChatViewModel(
     private var cacheEndpoint = ""
     private var cachedInboxRaw: String? = null
     private val cachedPageRaw = LinkedHashMap<String, String>()
-    private val cacheDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val cacheDispatcher = ioDispatcher.limitedParallelism(1)
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private fun postMain(block: () -> Unit) {
+        val post = mainPost
+        if (post != null) post(block) else mainHandler.post(block)
+    }
     private var pairedDiscoveryActive = false
     private var directProbeRunning = false
     private var directProbingKey = ""
@@ -82,10 +144,10 @@ class ChatViewModel(
         customProxy = prefs.getString("updateCustomProxy", "") ?: "",
     )
 
-    private val repository = ChatRepository(BridgeTransport) { status ->
-        mainHandler.post {
+    private val repository = ChatRepository(transport) { status ->
+        postMain {
             val previous = state.route
-            if (previous == status) return@post
+            if (previous == status) return@postMain
             state = state.copy(route = status)
             when (
                 DirectDiscoveryPolicy.afterRouteChange(
@@ -143,19 +205,23 @@ class ChatViewModel(
             Bridge.restore(saved.endpoint, saved.token, saved.tlsFingerprint)
         }.getOrNull()
         if (restored == null) {
-            val wasLan = Bridge.requiresFingerprint(saved.endpoint)
+            val wasPinned = Bridge.requiresFingerprint(saved.endpoint)
+            val wasRelay = Bridge.isRelayEndpoint(saved.endpoint)
             sessions.clear()
             viewModelScope.launch(cacheDispatcher) {
                 runCatching { cache?.clear(saved.endpoint) }
             }
             prefs.edit().putBoolean("pairedBefore", true).apply()
-            val notice = if (wasLan) {
-                Loc.t(
+            val notice = when {
+                wasRelay -> Loc.t(
+                    "中继配对缺少安全证书指纹或指纹已损坏，已禁止明文连接。请重新配对。",
+                    "This relay pairing is missing or has a damaged certificate fingerprint. Plaintext connections are blocked; pair again.",
+                )
+                wasPinned -> Loc.t(
                     "局域网配对缺少安全证书指纹或指纹已损坏，已禁止明文连接。请重新配对。",
                     "This LAN pairing is missing or has a damaged certificate fingerprint. Plaintext connections are blocked; pair again.",
                 )
-            } else {
-                Loc.t(
+                else -> Loc.t(
                     "配对信息已失效，请在电脑端打开手机配对并重新配对。",
                     "The saved pairing is no longer valid. Open phone pairing on your computer and pair again.",
                 )
@@ -219,10 +285,8 @@ class ChatViewModel(
         generation++
         bridge = null
         repository.clearPairing()
-        sessions.clear()
         stopPairedDiscovery()
         lan?.stop()
-        clearCache()
         updateJob?.cancel()
         downloadJob?.cancel()
         updateOp++
@@ -253,9 +317,44 @@ class ChatViewModel(
         if (ChatHelpers.showingMessages(state)) loadMessages()
     }
 
-    fun openConnect() = openScreen(Screen.Connect)
+    fun openConnect() {
+        if (isPairingAttemptScreen(state.screen) && resumeSavedPairing()) return
+        openScreen(Screen.Connect)
+    }
+
+    private fun isPairingAttemptScreen(screen: Screen): Boolean =
+        screen == Screen.Scan || screen == Screen.Pairing ||
+            screen == Screen.Denied || screen == Screen.Failed
 
     fun openScan() = openScreen(Screen.Scan)
+
+    private fun resumeSavedPairing(): Boolean {
+        val saved = runCatching { sessions.load() }.getOrNull() ?: return false
+        val restored = runCatching {
+            Bridge.restore(saved.endpoint, saved.token, saved.tlsFingerprint)
+        }.getOrNull() ?: return false
+        generation++
+        stopPairedDiscovery()
+        bridge = restored
+        repository.updatePairing(restored)
+        cacheEndpoint = restored.address
+        restoreCache(restored.address)
+        prefs.edit().putBoolean("pairedBefore", true).apply()
+        state = state.copy(
+            screen = Screen.Home,
+            overlay = Overlay.None,
+            variant = Variant.Normal,
+            active = true,
+            computer = restored.address,
+            pairedBefore = true,
+            restoreNotice = "",
+            repair = false,
+            unpairing = false,
+            unpairFailed = false,
+        )
+        refresh()
+        return true
+    }
 
     fun startLanDiscovery() {
         if (state.screen != Screen.Connect) return
@@ -265,14 +364,14 @@ class ChatViewModel(
         state = state.copy(lanScanning = true, lanServices = emptyList(), lanPairError = "")
         val started = discovery.start(
             callback = { services ->
-                mainHandler.post {
+                postMain {
                     if (gen == generation && state.screen == Screen.Connect && state.lanScanning) {
                         state = state.copy(lanServices = services)
                     }
                 }
             },
             onUnavailable = {
-                mainHandler.post {
+                postMain {
                     if (gen == generation && state.screen == Screen.Connect) {
                         state = state.copy(lanScanning = false)
                     }
@@ -309,16 +408,22 @@ class ChatViewModel(
         if (state.manualRelayError.isNotEmpty()) state = state.copy(manualRelayError = "")
     }
 
-    fun submitManualRelay(relayInput: String, deviceId: String, code: String) {
+    private fun loadPairingProof(): PairingProof? {
+        val saved = runCatching { sessions.load() }.getOrNull() ?: return null
+        return PairingProof(saved.token, saved.endpoint, saved.tlsFingerprint)
+    }
+
+    fun submitManualRelay(relayInput: String, deviceId: String, code: String, fingerprint: String) {
         if (state.manualRelayBusy) return
         val trimmedCode = code.trim()
+        val trimmedFingerprint = fingerprint.trim().lowercase()
         val invite = try {
-            Bridge.manualInvite(relayInput, deviceId, trimmedCode)
+            Bridge.manualInvite(relayInput, deviceId, trimmedCode, trimmedFingerprint)
         } catch (_: IllegalArgumentException) {
             state = state.copy(
                 manualRelayError = Loc.t(
-                    "请填写有效的中继地址、设备 ID 与 43 位配对码",
-                    "Enter a valid relay address, device ID and 43-character code",
+                    "请填写有效的中继地址、设备 ID、64 位证书指纹与 43 位配对码",
+                    "Enter a valid relay address, device ID, 64-character certificate fingerprint and 43-character code",
                 ),
             )
             return
@@ -326,14 +431,28 @@ class ChatViewModel(
         val gen = generation
         state = state.copy(manualRelayBusy = true, manualRelayError = "")
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { Bridge.pairManual(invite.endpoint, "", invite.code) }
+            val result = withContext(ioDispatcher) {
+                val proof = loadPairingProof()
+                runCatching {
+                    pairing.pairManual(
+                        invite.endpoint,
+                        "",
+                        invite.code,
+                        invite.fingerprint ?: trimmedFingerprint,
+                        proof,
+                    )
+                }
             }
             if (gen != generation) return@launch
             val paired = result.getOrNull()
             if (paired == null) {
                 val failure = result.exceptionOrNull()
                 val message = when {
+                    failure != null && RelayE2ee.isPinFailure(failure) ->
+                        Loc.t(
+                            "证书指纹不匹配或连接被篡改，请核对电脑端显示的证书指纹后重试",
+                            "Certificate fingerprint mismatch or tampered connection; verify the fingerprint shown on your computer",
+                        )
                     failure is HttpFailure && failure.status in 400..404 ->
                         Loc.t("配对码无效或已过期，请在电脑上重新生成", "Pairing code is invalid or expired. Generate a new one on the computer.")
                     failure is HttpFailure && failure.status == 429 ->
@@ -379,7 +498,7 @@ class ChatViewModel(
         if (pairedDiscoveryActive) return
         val gen = generation
         viewModelScope.launch {
-            val resolved = withContext(Dispatchers.IO) {
+            val resolved = withContext(ioDispatcher) {
                 runCatching { repository.resolveDirectInfo() }.getOrNull()
             }
             val info = resolved ?: repository.currentDirectInfo()
@@ -389,14 +508,14 @@ class ChatViewModel(
             pairedDiscoveryActive = true
             val started = discovery.start(
                 callback = { services ->
-                    mainHandler.post {
-                        if (gen != generation || !pairedDiscoveryActive || !foreground) return@post
+                    postMain {
+                        if (gen != generation || !pairedDiscoveryActive || !foreground) return@postMain
                         knownLanServices = services
                         handleDirectServices(services)
                     }
                 },
                 onUnavailable = {
-                    mainHandler.post {
+                    postMain {
                         if (gen == generation) pairedDiscoveryActive = false
                     }
                 },
@@ -442,7 +561,7 @@ class ChatViewModel(
         val gen = generation
         directRetryJob?.cancel()
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
+            val ok = withContext(ioDispatcher) {
                 runCatching { repository.probeDirect(match) }.getOrDefault(false)
             }
             directProbeRunning = false
@@ -492,12 +611,14 @@ class ChatViewModel(
         val gen = generation
         state = state.copy(lanPairing = true, lanPairError = "")
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(ioDispatcher) {
+                val proof = loadPairingProof()
                 runCatching {
-                    Bridge.pairLan(
+                    pairing.pairLan(
                         endpoint,
                         password,
                         fingerprint,
+                        proof,
                     )
                 }
             }
@@ -572,11 +693,23 @@ class ChatViewModel(
         val gen = generation
         state = state.copy(screen = Screen.Pairing, overlay = Overlay.None)
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { Bridge.pair(qr) } }
+            val result = withContext(ioDispatcher) {
+                val proof = loadPairingProof()
+                runCatching { pairing.pairQr(qr, proof) }
+            }
             if (gen != generation) return@launch
             val paired = result.getOrNull()
             if (paired == null) {
+                val failure = result.exceptionOrNull()
                 state = state.copy(screen = Screen.Failed)
+                if (failure != null && RelayE2ee.isPinFailure(failure)) {
+                    toast(
+                        Loc.t(
+                            "证书指纹不匹配或连接被篡改，请刷新电脑端二维码后重试",
+                            "Certificate fingerprint mismatch or tampered connection; refresh the QR code on your computer and retry",
+                        ),
+                    )
+                }
                 return@launch
             }
             if (!adoptPaired(paired, clearOldCache = true)) {
@@ -734,7 +867,7 @@ class ChatViewModel(
         )
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(ioDispatcher) {
                 runCatching { updateClient.check(UpdateConfig.MANIFEST_URL, currentVersionCode, config) }
             }
             prefs.edit().putLong("updateLastCheckedAt", now()).apply()
@@ -799,7 +932,7 @@ class ChatViewModel(
         )
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext(ioDispatcher) {
                 runCatching {
                     dir.mkdirs()
                     dir.listFiles()?.forEach { file ->
@@ -810,7 +943,7 @@ class ChatViewModel(
                         destination = destination,
                         config = config,
                         onProgress = { read, total ->
-                            mainHandler.post {
+                            postMain {
                                 if (op == updateOp && state.update.downloading) {
                                     val progress = if (total > 0L) {
                                         (read.toFloat() / total.toFloat()).coerceIn(0f, 1f)
@@ -1662,22 +1795,26 @@ class ChatViewModel(
 
     fun unpair() {
         if (state.unpairing) return
+        if (state.repair) {
+            // Re-pairing keeps the saved authorization so the desktop can rotate it
+            // in place. The server copy is only replaced after a matching pairing succeeds.
+            state = state.copy(overlay = Overlay.None, unpairing = false, unpairFailed = false)
+            openScreen(Screen.Scan)
+            return
+        }
         val gen = generation
-        val repair = state.repair
         state = state.copy(unpairing = true)
         viewModelScope.launch {
             try {
-                repository.unpair()
+                val remote = unpairRemote
+                if (remote != null) remote() else repository.unpair()
                 if (gen != generation) return@launch
                 sessions.clear()
+                clearCache()
                 prefs.edit().remove("pairedBefore").apply()
                 state = state.copy(pairedBefore = false)
-                if (repair) {
-                    openScreen(Screen.Scan)
-                } else {
-                    openScreen(Screen.Connect)
-                    toast(Loc.t("已取消配对", "Unpaired"))
-                }
+                openScreen(Screen.Connect)
+                toast(Loc.t("已取消配对", "Unpaired"))
             } catch (failure: HttpFailure) {
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
@@ -1694,6 +1831,7 @@ class ChatViewModel(
 
     fun forgetLocal() {
         sessions.clear()
+        clearCache()
         prefs.edit().remove("pairedBefore").apply()
         state = state.copy(pairedBefore = false)
         openScreen(Screen.Connect)
@@ -1899,6 +2037,7 @@ class ChatViewModel(
         }
         if (current.screen == Screen.Connect || current.screen == Screen.Home) return false
         if (!current.active) {
+            if (isPairingAttemptScreen(current.screen) && resumeSavedPairing()) return true
             openScreen(Screen.Connect)
             return true
         }

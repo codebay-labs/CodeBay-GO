@@ -202,15 +202,18 @@ func equalSecret(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-func (s *Server) authorizedRequest(r *http.Request) bool {
+func (s *Server) authorizedRequest(r *http.Request) (bool, error) {
 	provided, ok := bearerToken(r)
 	if !ok {
-		return false
+		return false, nil
 	}
 	if s.token != "" && equalSecret(provided, s.token) {
-		return true
+		return true, nil
 	}
-	return s.pairing != nil && s.pairing.ValidSession(provided)
+	if s.pairing == nil {
+		return false, nil
+	}
+	return s.pairing.AuthenticateSession(provided)
 }
 
 func (s *Server) unauthorized(w http.ResponseWriter) {
@@ -258,7 +261,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleLANPair(w, r)
 		return
 	}
-	if !s.authorizedRequest(r) {
+	authorized, err := s.authorizedRequest(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !authorized {
 		s.unauthorized(w)
 		return
 	}
@@ -357,11 +365,17 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
 	}
-	var req struct{}
+	var req struct {
+		PreviousToken string `json:"previous_token"`
+	}
 	if !s.decodePairJSON(w, r, &req) {
 		return
 	}
-	token, consumed, err := s.pairing.consumeFrom(code, s.peerID(r))
+	if req.PreviousToken != "" && ValidateSessionToken(req.PreviousToken) != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	token, consumed, err := s.pairing.consumeFrom(code, s.peerID(r), req.PreviousToken)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -392,9 +406,14 @@ func (s *Server) handleLANPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Password string `json:"password"`
+		Password      string `json:"password"`
+		PreviousToken string `json:"previous_token"`
 	}
 	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if req.PreviousToken != "" && ValidateSessionToken(req.PreviousToken) != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 	if !s.lanAuth.Verify(req.Password) {
@@ -403,7 +422,7 @@ func (s *Server) handleLANPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.lanLimiter.reset(peer)
-	token, err := s.pairing.IssueSession(peer)
+	token, err := s.pairing.IssueSessionWithPrevious(peer, req.PreviousToken)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return

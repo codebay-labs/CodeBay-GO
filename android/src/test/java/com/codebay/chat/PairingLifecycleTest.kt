@@ -1,0 +1,682 @@
+package com.codebay.chat
+
+import android.content.SharedPreferences
+import com.codebay.chat.core.ChatTransport
+import com.codebay.chat.core.ChatViewModel
+import com.codebay.chat.core.JValue
+import com.codebay.chat.core.Overlay
+import com.codebay.chat.core.PairingOperations
+import com.codebay.chat.core.SavedSession
+import com.codebay.chat.core.Screen
+import com.codebay.chat.core.SessionStore
+import com.codebay.chat.core.UpdateHttpClient
+import com.codebay.chat.core.UpdateResponse
+import java.io.File
+import java.io.IOException
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PairingLifecycleTest {
+    private val oldToken = "c".repeat(64)
+    private val fingerprint = "b".repeat(64)
+    private val otherFingerprint = "d".repeat(64)
+    private val relayOne = "https://relay.example.com/r/device-12345678"
+    private val relayTwo = "https://relay.example.com/r/device-87654321"
+    private val lanEndpoint = "192.168.1.20:9443"
+    private val code = Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(ByteArray(32) { (it + 1).toByte() })
+
+    private lateinit var dispatcher: TestDispatcher
+    private var remoteUnpairCalls = 0
+
+    @Before
+    fun setUp() {
+        remoteUnpairCalls = 0
+        dispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun settle() {
+        dispatcher.scheduler.runCurrent()
+    }
+
+    private fun qr(endpoint: String = relayOne, fp: String = fingerprint): String =
+        """{"type":"codebay.chat.pair","v":2,"endpoint":"$endpoint","code":"$code","fingerprint":"$fp"}"""
+
+    private fun viewModel(
+        sessions: FakeSessions,
+        pairing: FakePairing = FakePairing(oldToken),
+        transport: ChatTransport = OfflineTransport(),
+        unpairRemote: (suspend () -> Unit)? = { remoteUnpairCalls++ },
+    ): ChatViewModel {
+        val vm = ChatViewModel(
+            MemoryPrefs(),
+            sessions,
+            null,
+            null,
+            null,
+            null,
+            FakeUpdateHttp,
+            transport,
+            pairing,
+            { block -> block() },
+            dispatcher,
+            unpairRemote,
+        )
+        settle()
+        return vm
+    }
+
+    @Test
+    fun scanNavigationRetainsSavedAuthorizationUntilMatchingRotation() {
+        val sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        val pairing = FakePairing(oldToken)
+        val vm = viewModel(sessions, pairing)
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        assertEquals(relayOne, vm.state.computer)
+
+        vm.openConfirm(true)
+        assertEquals(Overlay.Confirm, vm.state.overlay)
+        vm.unpair()
+        settle()
+        assertEquals(Screen.Scan, vm.state.screen)
+        assertEquals(SavedSession(relayOne, oldToken, fingerprint), sessions.saved)
+        assertEquals(0, remoteUnpairCalls)
+
+        // Same pinned certificate on a new relay path is still the same desktop.
+        vm.submitQr(qr(relayTwo, fingerprint))
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        val call = pairing.calls.single()
+        assertEquals("qr", call.kind)
+        assertEquals(oldToken, call.proof?.token)
+        assertEquals(oldToken, call.sentProof)
+        assertEquals(relayTwo, sessions.saved?.endpoint)
+        assertEquals(fingerprint, sessions.saved?.tlsFingerprint)
+        assertNotEquals(oldToken, sessions.saved?.token)
+        assertEquals(1, pairing.devices.size)
+        assertEquals(oldToken, pairing.devices.single().active)
+        assertEquals(sessions.saved?.token, pairing.devices.single().pending)
+    }
+
+    @Test
+    fun leavingOrFailingRepairKeepsOldAuthorization() {
+        val old = SavedSession(relayOne, oldToken, fingerprint)
+        val sessions = FakeSessions(old)
+        val pairing = FakePairing(oldToken)
+        val vm = viewModel(sessions, pairing)
+
+        vm.openConfirm(true)
+        vm.unpair()
+        settle()
+        assertEquals(Screen.Scan, vm.state.screen)
+        assertTrue(vm.goBack())
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        assertEquals(relayOne, vm.state.computer)
+        assertEquals(old, sessions.saved)
+
+        vm.openConfirm(true)
+        vm.unpair()
+        settle()
+        assertEquals(Screen.Scan, vm.state.screen)
+        vm.openConnect()
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        assertEquals(relayOne, vm.state.computer)
+        assertEquals(old, sessions.saved)
+
+        vm.openConfirm(true)
+        vm.unpair()
+        settle()
+        pairing.failure = HttpFailure(503)
+        vm.submitQr(qr(relayOne, fingerprint))
+        settle()
+        assertEquals(Screen.Failed, vm.state.screen)
+        assertEquals(oldToken, pairing.calls.last().sentProof)
+        assertEquals(old, sessions.saved)
+        vm.openConnect()
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        assertEquals(relayOne, vm.state.computer)
+
+        pairing.failure = HttpFailure(502)
+        vm.openScan()
+        settle()
+        vm.submitQr(qr(relayTwo, otherFingerprint))
+        settle()
+        val differentDesktop = pairing.calls.last()
+        assertEquals(oldToken, differentDesktop.proof?.token)
+        assertNull(differentDesktop.sentProof)
+        assertEquals(Screen.Failed, vm.state.screen)
+        assertEquals(old, sessions.saved)
+        vm.openConnect()
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        assertEquals(relayOne, vm.state.computer)
+    }
+
+    @Test
+    fun manualRelayAndLanRetainThenRotateOnlyForSameDesktop() {
+        val sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        val pairing = FakePairing(oldToken)
+        val vm = viewModel(sessions, pairing)
+        vm.openMe()
+        vm.openManualRelay()
+        settle()
+        assertEquals(Screen.ManualRelay, vm.state.screen)
+
+        pairing.failure = HttpFailure(502)
+        vm.submitManualRelay(relayOne, "device-12345678", code, fingerprint)
+        settle()
+        assertEquals(Screen.ManualRelay, vm.state.screen)
+        assertTrue(vm.state.manualRelayError.isNotEmpty())
+        var call = pairing.calls.last()
+        assertEquals("manual", call.kind)
+        assertEquals(oldToken, call.proof?.token)
+        assertEquals(oldToken, call.sentProof)
+        assertEquals(SavedSession(relayOne, oldToken, fingerprint), sessions.saved)
+
+        pairing.failure = null
+        vm.submitManualRelay(relayOne, "device-12345678", code, fingerprint)
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        val manualToken = sessions.saved?.token ?: error("missing rotated token")
+        assertNotEquals(oldToken, manualToken)
+        call = pairing.calls.last()
+        assertEquals("manual", call.kind)
+        assertEquals(oldToken, call.sentProof)
+
+        vm.openConnect()
+        settle()
+        assertEquals(Screen.Connect, vm.state.screen)
+        pairing.failure = HttpFailure(401)
+        vm.pairLan(lanEndpoint, "password123", otherFingerprint)
+        settle()
+        call = pairing.calls.last()
+        assertEquals("lan", call.kind)
+        assertEquals(manualToken, call.proof?.token)
+        assertNull(call.sentProof)
+        assertTrue(vm.state.lanPairError.isNotEmpty())
+        assertEquals(SavedSession(relayOne, manualToken, fingerprint), sessions.saved)
+
+        vm.pairLan(lanEndpoint, "password123", fingerprint)
+        settle()
+        call = pairing.calls.last()
+        assertEquals(manualToken, call.sentProof)
+        assertEquals(Screen.Connect, vm.state.screen)
+        assertEquals(SavedSession(relayOne, manualToken, fingerprint), sessions.saved)
+
+        pairing.failure = null
+        vm.pairLan(lanEndpoint, "password123", fingerprint)
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        assertEquals(lanEndpoint, sessions.saved?.endpoint)
+        assertEquals(fingerprint, sessions.saved?.tlsFingerprint)
+        assertNotEquals(manualToken, sessions.saved?.token)
+        assertEquals(manualToken, pairing.calls.last().sentProof)
+    }
+
+    @Test
+    fun localSaveFailureKeepsOldAuthorization() {
+        val old = SavedSession(relayOne, oldToken, fingerprint)
+        val sessions = FakeSessions(old)
+        val pairing = FakePairing(oldToken)
+        val vm = viewModel(sessions, pairing)
+        vm.openConfirm(true)
+        vm.unpair()
+        settle()
+        sessions.saveResult = false
+        vm.submitQr(qr(relayOne, fingerprint))
+        settle()
+        assertEquals(Screen.Scan, vm.state.screen)
+        assertEquals(old, sessions.saved)
+        assertEquals(oldToken, pairing.calls.single().sentProof)
+        assertTrue(sessions.saves >= 1)
+        assertEquals(1, pairing.devices.size)
+        assertEquals(oldToken, pairing.devices.single().active)
+        assertNotNull(pairing.devices.single().pending)
+
+        vm.openConnect()
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        assertEquals(relayOne, vm.state.computer)
+        assertEquals(old, sessions.saved)
+
+        sessions.saveResult = true
+        vm.openScan()
+        settle()
+        vm.submitQr(qr(relayOne, fingerprint))
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertEquals(1, pairing.devices.size)
+        assertEquals(oldToken, pairing.calls.last().sentProof)
+        assertNotEquals(oldToken, sessions.saved?.token)
+    }
+
+    @Test
+    fun serverRotationCommitsOnFirstAuthAndKeepsOldOnPromotionFailure() {
+        val sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        val pairing = FakePairing(oldToken)
+        val transport = ServerTransport(pairing)
+        pairing.authError = HttpFailure(500)
+        val vm = viewModel(sessions, pairing, transport)
+        vm.openConfirm(true)
+        vm.unpair()
+        settle()
+        assertEquals(Screen.Scan, vm.state.screen)
+        vm.submitQr(qr(relayOne, fingerprint))
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        val pending = sessions.saved?.token ?: error("missing rotated token")
+        assertNotEquals(oldToken, pending)
+        assertEquals(relayOne, sessions.saved?.endpoint)
+
+        // Promotion returned 500: old stays active and the pending token is kept.
+        assertEquals(1, pairing.devices.size)
+        assertEquals(oldToken, pairing.devices.single().active)
+        assertEquals(pending, pairing.devices.single().pending)
+
+        pairing.authError = null
+        assertEquals(FakeAuth.OK, pairing.authenticate(oldToken))
+        vm.refreshAction()
+        settle()
+        assertEquals(pending, pairing.devices.single().active)
+        assertNull(pairing.devices.single().pending)
+        assertEquals(1, pairing.devices.size)
+        assertEquals(FakeAuth.INVALID, pairing.authenticate(oldToken))
+        assertEquals(FakeAuth.OK, pairing.authenticate(pending))
+    }
+
+    @Test
+    fun lostPairingResponseKeepsOldAndRetryReplacesPendingWithoutExtraDevice() {
+        val old = SavedSession(relayOne, oldToken, fingerprint)
+        val sessions = FakeSessions(old)
+        val pairing = FakePairing(oldToken)
+        val transport = ServerTransport(pairing)
+        val vm = viewModel(sessions, pairing, transport)
+        vm.openConfirm(true)
+        vm.unpair()
+        settle()
+        pairing.loseNextResponse = true
+        vm.submitQr(qr(relayOne, fingerprint))
+        settle()
+        assertEquals(Screen.Failed, vm.state.screen)
+        assertEquals(old, sessions.saved)
+        assertEquals(1, pairing.devices.size)
+        val lostToken = pairing.devices.single().pending
+        assertNotNull(lostToken)
+        assertEquals(oldToken, pairing.devices.single().active)
+        assertEquals(oldToken, pairing.calls.single().sentProof)
+        assertEquals(FakeAuth.OK, pairing.authenticate(oldToken))
+
+        vm.openScan()
+        settle()
+        vm.submitQr(qr(relayOne, fingerprint))
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        val saved = sessions.saved?.token ?: error("missing rotated token")
+        assertNotEquals(oldToken, saved)
+        assertNotEquals(lostToken, saved)
+        assertEquals(1, pairing.devices.size)
+        assertEquals(saved, pairing.devices.single().active)
+        assertNull(pairing.devices.single().pending)
+        assertEquals(FakeAuth.INVALID, pairing.authenticate(oldToken))
+        assertEquals(FakeAuth.INVALID, pairing.authenticate(lostToken ?: error("missing pending token")))
+        assertEquals(FakeAuth.OK, pairing.authenticate(saved))
+    }
+
+    @Test
+    fun savedPendingProofSurvivesLostSecondResponse() {
+        val sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        val pairing = FakePairing(oldToken)
+        val vm = viewModel(sessions, pairing, OfflineTransport())
+        repeat(2) { attempt ->
+            vm.openConfirm(true)
+            vm.unpair()
+            settle()
+            pairing.loseNextResponse = attempt == 1
+            vm.submitQr(qr(relayOne, fingerprint))
+            settle()
+        }
+        val saved = requireNotNull(sessions.saved).token
+        assertNotEquals(oldToken, saved)
+        assertEquals(saved, pairing.calls.last().sentProof)
+        assertEquals(saved, pairing.devices.single().active)
+        assertEquals(FakeAuth.OK, pairing.authenticate(saved))
+        assertEquals(FakeAuth.INVALID, pairing.authenticate(oldToken))
+    }
+
+    @Test
+    fun savedPendingTokenPromotesAfterAppRestart() {
+        val sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        val pairing = FakePairing(oldToken)
+        val first = viewModel(sessions, pairing, OfflineTransport())
+        first.openConfirm(true)
+        first.unpair()
+        settle()
+        first.submitQr(qr(relayOne, fingerprint))
+        settle()
+        val pending = sessions.saved?.token ?: error("missing pending token")
+        assertNotEquals(oldToken, pending)
+        assertEquals(1, pairing.devices.size)
+        assertEquals(oldToken, pairing.devices.single().active)
+        assertEquals(pending, pairing.devices.single().pending)
+
+        val restarted = viewModel(sessions, pairing, ServerTransport(pairing))
+        settle()
+        assertEquals(Screen.Home, restarted.state.screen)
+        assertTrue(restarted.state.active)
+        assertEquals(pending, sessions.saved?.token)
+        assertEquals(1, pairing.devices.size)
+        assertEquals(pending, pairing.devices.single().active)
+        assertNull(pairing.devices.single().pending)
+        assertEquals(FakeAuth.INVALID, pairing.authenticate(oldToken))
+        assertEquals(FakeAuth.OK, pairing.authenticate(pending))
+    }
+
+    @Test
+    fun explicitUnpairForgetAndUnauthorizedClearCredentials() {
+        var sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        var vm = viewModel(sessions)
+        vm.openConfirm(false)
+        vm.unpair()
+        settle()
+        assertEquals(Screen.Connect, vm.state.screen)
+        assertNull(sessions.saved)
+        assertFalse(vm.state.pairedBefore)
+        assertEquals(1, remoteUnpairCalls)
+
+        sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        vm = viewModel(sessions, unpairRemote = { throw HttpFailure(503) })
+        vm.openConfirm(false)
+        vm.unpair()
+        settle()
+        assertTrue(vm.state.unpairFailed)
+        assertEquals(Screen.Home, vm.state.screen)
+        assertEquals(SavedSession(relayOne, oldToken, fingerprint), sessions.saved)
+
+        sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        vm = viewModel(sessions, unpairRemote = { throw HttpFailure(401) })
+        vm.openConfirm(false)
+        vm.unpair()
+        settle()
+        assertNull(sessions.saved)
+        assertEquals(Screen.Connect, vm.state.screen)
+
+        sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        vm = viewModel(sessions)
+        vm.forgetLocal()
+        settle()
+        assertNull(sessions.saved)
+        assertEquals(Screen.Connect, vm.state.screen)
+        assertFalse(vm.state.pairedBefore)
+
+        sessions = FakeSessions(SavedSession(relayOne, oldToken, fingerprint))
+        vm = viewModel(sessions, transport = UnauthorizedTransport())
+        settle()
+        assertNull(sessions.saved)
+        assertEquals(Screen.Connect, vm.state.screen)
+    }
+
+    private class FakeSessions(initial: SavedSession? = null) : SessionStore {
+        var saved: SavedSession? = initial
+        var saveResult = true
+        var saves = 0
+
+        override fun save(endpoint: String, token: String, tlsFingerprint: String?): Boolean {
+            saves++
+            if (!saveResult) return false
+            saved = SavedSession(endpoint, token, tlsFingerprint)
+            return true
+        }
+
+        override fun load(): SavedSession? = saved
+
+        override fun clear() {
+            saved = null
+        }
+    }
+
+    private enum class FakeAuth { OK, INVALID, ERROR }
+
+    private class FakePairing(seedToken: String? = null) : PairingOperations {
+        data class Device(var active: String, var pending: String? = null)
+
+        val calls = mutableListOf<PairCall>()
+        val devices = mutableListOf<Device>()
+        var failure: Throwable? = null
+        var loseNextResponse = false
+        var authError: Throwable? = null
+        private var issued = 0
+
+        init {
+            if (seedToken != null) devices += Device(seedToken)
+        }
+
+        private fun nextToken(): String = (++issued).toString(16).padStart(64, '0')
+
+        private fun complete(
+            kind: String,
+            endpoint: String,
+            fingerprint: String?,
+            proof: PairingProof?,
+        ): Bridge {
+            val sent = Bridge.matchingProofToken(proof, endpoint, fingerprint)
+            calls += PairCall(kind, endpoint, fingerprint, proof, sent)
+            failure?.let { throw it }
+            val token = nextToken()
+            val device = sent?.let { tokenSent ->
+                devices.firstOrNull { it.active == tokenSent || it.pending == tokenSent }
+            }
+            if (device != null) {
+                device.active = requireNotNull(sent)
+                device.pending = token
+            } else {
+                devices += Device(token)
+            }
+            if (loseNextResponse) {
+                loseNextResponse = false
+                throw IOException("pairing response lost")
+            }
+            return Bridge.restore(endpoint, token, fingerprint)
+        }
+
+        fun authenticate(token: String): FakeAuth {
+            authError?.let { return FakeAuth.ERROR }
+            if (devices.any { it.active == token }) return FakeAuth.OK
+            val device = devices.firstOrNull { it.pending == token } ?: return FakeAuth.INVALID
+            device.active = token
+            device.pending = null
+            return FakeAuth.OK
+        }
+
+        override fun pairQr(qr: String, proof: PairingProof?): Bridge {
+            val invite = Bridge.parseInvite(qr)
+            return complete("qr", invite.endpoint, invite.fingerprint, proof)
+        }
+
+        override fun pairManual(
+            relayInput: String,
+            deviceId: String,
+            code: String,
+            fingerprint: String,
+            proof: PairingProof?,
+        ): Bridge {
+            val invite = Bridge.manualInvite(relayInput, deviceId, code, fingerprint)
+            return complete("manual", invite.endpoint, invite.fingerprint, proof)
+        }
+
+        override fun pairLan(
+            endpoint: String,
+            password: String,
+            fingerprint: String,
+            proof: PairingProof?,
+        ): Bridge = complete("lan", endpoint, fingerprint, proof)
+    }
+
+    private data class PairCall(
+        val kind: String,
+        val endpoint: String,
+        val fingerprint: String?,
+        val proof: PairingProof?,
+        val sentProof: String?,
+    )
+
+    private class OfflineTransport : ChatTransport {
+        override suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue =
+            throw IOException("offline")
+    }
+
+    private class ServerTransport(private val pairing: FakePairing) : ChatTransport {
+        override suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue {
+            when (pairing.authenticate(bridge.credential().second)) {
+                FakeAuth.ERROR -> throw pairing.authError ?: HttpFailure(500)
+                FakeAuth.INVALID -> throw HttpFailure(401)
+                FakeAuth.OK -> throw IOException("offline after auth")
+            }
+        }
+    }
+
+    private class UnauthorizedTransport : ChatTransport {
+        override suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue =
+            throw HttpFailure(401)
+    }
+
+    private object FakeUpdateHttp : UpdateHttpClient {
+        override fun fetchText(url: String, connectTimeoutMs: Int, readTimeoutMs: Int): UpdateResponse =
+            UpdateResponse(404)
+
+        override fun downloadTo(
+            url: String,
+            destination: File,
+            connectTimeoutMs: Int,
+            readTimeoutMs: Int,
+            onProgress: (Long, Long) -> Unit,
+        ): UpdateResponse = UpdateResponse(404)
+    }
+
+    private class MemoryPrefs : SharedPreferences {
+        private val values = LinkedHashMap<String, Any>()
+
+        override fun getAll(): MutableMap<String, *> = HashMap(values)
+
+        override fun getString(key: String?, defValue: String?): String? =
+            values[key] as? String ?: defValue
+
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            @Suppress("UNCHECKED_CAST")
+            (values[key] as? MutableSet<String>) ?: defValues
+
+        override fun getInt(key: String?, defValue: Int): Int =
+            values[key] as? Int ?: defValue
+
+        override fun getLong(key: String?, defValue: Long): Long =
+            values[key] as? Long ?: defValue
+
+        override fun getFloat(key: String?, defValue: Float): Float =
+            values[key] as? Float ?: defValue
+
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            values[key] as? Boolean ?: defValue
+
+        override fun contains(key: String?): Boolean = values.containsKey(key)
+
+        override fun edit(): SharedPreferences.Editor = PrefsEditor()
+
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+
+        private inner class PrefsEditor : SharedPreferences.Editor {
+            private val updates = LinkedHashMap<String, Any>()
+            private val removals = HashSet<String>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply {
+                if (key != null && value != null) updates[key] = value
+            }
+
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply {
+                if (key != null && values != null) updates[key] = HashSet(values)
+            }
+
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply {
+                if (key != null) updates[key] = value
+            }
+
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply {
+                if (key != null) updates[key] = value
+            }
+
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply {
+                if (key != null) updates[key] = value
+            }
+
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply {
+                if (key != null) updates[key] = value
+            }
+
+            override fun remove(key: String?): SharedPreferences.Editor = apply {
+                if (key != null) {
+                    removals += key
+                    updates.remove(key)
+                }
+            }
+
+            override fun clear(): SharedPreferences.Editor = apply {
+                clearAll = true
+                updates.clear()
+                removals.clear()
+            }
+
+            override fun commit(): Boolean {
+                applyChanges()
+                return true
+            }
+
+            override fun apply() {
+                applyChanges()
+            }
+
+            private fun applyChanges() {
+                if (clearAll) values.clear()
+                for (key in removals) values.remove(key)
+                for ((key, value) in updates) values[key] = value
+            }
+        }
+    }
+}

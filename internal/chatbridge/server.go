@@ -31,6 +31,8 @@ const (
 	DefaultMaxBodyBytes = 64 << 10
 	// DefaultMaxSendBodyBytes bounds message sends that may carry images.
 	DefaultMaxSendBodyBytes = 4 << 20
+	// DefaultMaxMemberBodyBytes bounds member and profile mutation payloads.
+	DefaultMaxMemberBodyBytes = 1 << 20
 	// DefaultMaxTextBytes bounds message text.
 	DefaultMaxTextBytes = 16 << 10
 	// DefaultMaxTitleBytes bounds topic titles.
@@ -45,16 +47,17 @@ const (
 
 // Config holds the bridge handler dependencies and safety limits.
 type Config struct {
-	Backend          Backend
-	Tailscale        TailscaleClient
-	Token            string
-	Pairing          *Pairing
-	UpstreamTimeout  time.Duration
-	TailscaleTimeout time.Duration
-	MaxBodyBytes     int64
-	MaxSendBodyBytes int64
-	MaxTextBytes     int
-	MaxTitleBytes    int
+	Backend            Backend
+	Tailscale          TailscaleClient
+	Token              string
+	Pairing            *Pairing
+	UpstreamTimeout    time.Duration
+	TailscaleTimeout   time.Duration
+	MaxBodyBytes       int64
+	MaxSendBodyBytes   int64
+	MaxMemberBodyBytes int64
+	MaxTextBytes       int
+	MaxTitleBytes      int
 	// AllowLAN permits QR pairing and bearer sessions on private networks
 	// instead of the Tailscale peer check. Tailscale requests keep the peer
 	// check when both transports share a handler.
@@ -70,20 +73,21 @@ type Config struct {
 
 // Server is the channel-only HTTP bridge handler.
 type Server struct {
-	backend          Backend
-	tailscale        TailscaleClient
-	token            string
-	pairing          *Pairing
-	upstreamTimeout  time.Duration
-	tailscaleTimeout time.Duration
-	maxBodyBytes     int64
-	maxSendBodyBytes int64
-	maxTextBytes     int
-	maxTitleBytes    int
-	allowLAN         bool
-	lanAuth          *LANAuth
-	direct           *DirectDirectory
-	lanLimiter       lanPairLimiter
+	backend            Backend
+	tailscale          TailscaleClient
+	token              string
+	pairing            *Pairing
+	upstreamTimeout    time.Duration
+	tailscaleTimeout   time.Duration
+	maxBodyBytes       int64
+	maxSendBodyBytes   int64
+	maxMemberBodyBytes int64
+	maxTextBytes       int
+	maxTitleBytes      int
+	allowLAN           bool
+	lanAuth            *LANAuth
+	direct             *DirectDirectory
+	lanLimiter         lanPairLimiter
 }
 
 // NewServer validates configuration and applies safe defaults.
@@ -103,19 +107,20 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, errors.New("chatbridge: tailscale client is required")
 	}
 	s := &Server{
-		backend:          cfg.Backend,
-		tailscale:        cfg.Tailscale,
-		token:            cfg.Token,
-		pairing:          cfg.Pairing,
-		upstreamTimeout:  cfg.UpstreamTimeout,
-		tailscaleTimeout: cfg.TailscaleTimeout,
-		maxBodyBytes:     cfg.MaxBodyBytes,
-		maxSendBodyBytes: cfg.MaxSendBodyBytes,
-		maxTextBytes:     cfg.MaxTextBytes,
-		maxTitleBytes:    cfg.MaxTitleBytes,
-		allowLAN:         cfg.AllowLAN,
-		lanAuth:          cfg.LANAuth,
-		direct:           cfg.Direct,
+		backend:            cfg.Backend,
+		tailscale:          cfg.Tailscale,
+		token:              cfg.Token,
+		pairing:            cfg.Pairing,
+		upstreamTimeout:    cfg.UpstreamTimeout,
+		tailscaleTimeout:   cfg.TailscaleTimeout,
+		maxBodyBytes:       cfg.MaxBodyBytes,
+		maxSendBodyBytes:   cfg.MaxSendBodyBytes,
+		maxMemberBodyBytes: cfg.MaxMemberBodyBytes,
+		maxTextBytes:       cfg.MaxTextBytes,
+		maxTitleBytes:      cfg.MaxTitleBytes,
+		allowLAN:           cfg.AllowLAN,
+		lanAuth:            cfg.LANAuth,
+		direct:             cfg.Direct,
 	}
 	if s.upstreamTimeout <= 0 {
 		s.upstreamTimeout = DefaultUpstreamTimeout
@@ -131,6 +136,9 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	if s.maxSendBodyBytes < s.maxBodyBytes {
 		s.maxSendBodyBytes = s.maxBodyBytes
+	}
+	if s.maxMemberBodyBytes <= 0 {
+		s.maxMemberBodyBytes = DefaultMaxMemberBodyBytes
 	}
 	if s.maxTextBytes <= 0 {
 		s.maxTextBytes = DefaultMaxTextBytes
@@ -366,6 +374,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleFilePreview(w, r)
+	case "/v1/members":
+		s.handleListMembers(w, r)
+	case "/v1/members/add":
+		s.handleAddMember(w, r)
+	case "/v1/members/update":
+		s.handleUpdateMember(w, r)
+	case "/v1/members/delete":
+		s.handleDeleteMember(w, r)
+	case "/v1/members/enabled":
+		s.handleSetMemberEnabled(w, r)
+	case "/v1/members/reset":
+		s.handleResetMember(w, r)
+	case "/v1/members/copy":
+		s.handleCopyMember(w, r)
+	case "/v1/profiles":
+		s.handleListProfiles(w, r)
+	case "/v1/profiles/save":
+		s.handleSaveProfile(w, r)
+	case "/v1/profiles/delete":
+		s.handleDeleteProfile(w, r)
+	case "/v1/profiles/duplicate":
+		s.handleDuplicateProfile(w, r)
+	case "/v1/profiles/promote":
+		s.handlePromoteMember(w, r)
+	case "/v1/profiles/sync":
+		s.handleSyncProfile(w, r)
+	case "/v1/profiles/unlink":
+		s.handleUnlinkProfile(w, r)
+	case "/v1/member-options":
+		s.handleMemberOptions(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -1213,6 +1251,8 @@ func writeBackendError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, ErrHandleImmutable):
+		writeError(w, http.StatusBadRequest, "handle is immutable")
 	case errors.Is(err, ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid request")
 	case errors.Is(err, ErrTimeout):

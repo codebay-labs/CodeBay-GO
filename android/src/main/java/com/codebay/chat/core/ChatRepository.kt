@@ -423,6 +423,9 @@ class ChatRepository private constructor(
     private suspend fun call(action: String, args: Map<String, Any?> = emptyMap()): JValue =
         dispatch(action, args)
 
+    internal suspend fun callRaw(action: String, args: Map<String, Any?> = emptyMap()): JValue =
+        call(action, args)
+
     suspend fun loadChannels(): InboxDto = loadChannelsWithRaw().inbox
 
     suspend fun loadChannelsWithRaw(): ChannelLoad {
@@ -652,6 +655,7 @@ class ChatRepository private constructor(
     }
 
     private companion object {
-        val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair", "hide_channel", "topic_status")
+        val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair", "hide_channel", "topic_status") +
+            MemberBridgeActions.WRITE_ACTIONS
     }
 }

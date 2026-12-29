@@ -116,6 +116,7 @@ func serve(socket string, localPairing bool) {
 	daemonHandler.agents.SetContextEngine(acpservice.NewBuiltinContextEngine(contextEng))
 	if localPairing {
 		backend := chatbridge.NewIPCBackend(socket, chatbridge.DefaultUpstreamTimeout)
+		backend.CachePath = filepath.Join(paths.DataDir(), "remote-cache.sqlite")
 		backend.SelfAvatar = func() string {
 			doc, err := settingsStore.Load()
 			if err != nil {

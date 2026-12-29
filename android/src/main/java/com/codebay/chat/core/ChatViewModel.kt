@@ -636,7 +636,10 @@ class ChatViewModel internal constructor(
     }
 
     fun openContacts() {
-        if (!guardUnauthorized()) openScreen(Screen.Contacts)
+        if (!guardUnauthorized()) {
+            openScreen(Screen.Contacts)
+            memberActions.ensureDirectoryLoaded()
+        }
     }
 
     fun openMe() {
@@ -2012,6 +2015,7 @@ class ChatViewModel internal constructor(
     fun openOverlay(overlay: Overlay) {
         if (guardUnauthorized()) return
         state = state.copy(overlay = overlay)
+        if (overlay == Overlay.GroupInfo) memberActions.ensureDirectoryLoaded()
     }
 
     fun closeOverlay() {
@@ -2462,6 +2466,7 @@ class ChatViewModel internal constructor(
     fun goBack(): Boolean {
         val current = state
         if (current.unpairing || current.manualRelayBusy) return true
+        if (memberActions.handleBack()) return true
         if (current.overlay != Overlay.None) {
             state = current.copy(overlay = Overlay.None)
             return true
@@ -2513,11 +2518,85 @@ class ChatViewModel internal constructor(
         if (showing) {
             loadMessages()
         } else if ((state.variant == Variant.Offline || ++ticks % 6 == 0) &&
-            state.overlay == Overlay.None && state.screen != Screen.NewTopic &&
-            state.screen != Screen.FilePreview && focusedInputs.isEmpty()
+            state.overlay == Overlay.None &&
+            state.screen != Screen.NewTopic &&
+            state.screen != Screen.FilePreview &&
+            state.screen != Screen.MemberEditor &&
+            state.memberMgmt.sheet == MemberSheetState.None &&
+            focusedInputs.isEmpty()
         ) {
             refresh()
         }
+    }
+
+    val memberActions: MemberController by lazy { MemberController(this) }
+
+    internal fun currentMemberGeneration(): Int = generation
+
+    internal fun guardMemberUnauthorized(): Boolean = guardUnauthorized()
+
+    internal fun onMemberUnauthorized() = handleUnauthorized(ChatHelpers.showingMessages(state))
+
+    internal fun showMemberToast(text: String) = toast(text)
+
+    internal fun updateMemberState(transform: (ChatUiState) -> ChatUiState) {
+        state = transform(state)
+    }
+
+    internal fun launchMember(block: suspend () -> Unit) {
+        viewModelScope.launch { block() }
+    }
+
+    internal suspend fun callMemberRaw(action: String, args: Map<String, Any?>): JValue =
+        repository.callRaw(action, args)
+
+    internal fun refreshMemberInbox() = refresh(manual = true)
+
+    internal fun installAndOpenDmLookup(lookup: DmLookup) {
+        val group = lookup.group
+        val peerDto = group.members.first()
+        val key = ChatKeys.memberKey(group.id, peerDto)
+        val existing = state.members[key]
+        val peer = (existing ?: MemberView(
+            key = key,
+            profile = peerDto.profileId,
+            group = group.id,
+            id = peerDto.id,
+            avatar = peerDto.avatar,
+            agent = peerDto.agentKind,
+            name = peerDto.name.ifEmpty { peerDto.handle },
+            handle = peerDto.handle,
+            host = peerDto.remote.ifEmpty { Loc.t("本机", "Local") },
+            model = ChatFormat.modelDisplay(peerDto.model).ifEmpty { peerDto.agentKind.ifEmpty { "Agent" } },
+            color = "c${1 + (state.members.size % 5)}",
+            enabled = peerDto.enabled,
+        )).copy(dmId = group.id)
+        val members = state.members + (key to peer)
+        var convs = state.convs
+        if (convs.none { it.type == "dm" && it.ref == key }) {
+            val fallback = ChatHelpers.firstTimestamp(lookup.topic.createdAt, group.createdAt, group.updatedAt)
+            convs = listOf(
+                Conversation(
+                    type = "dm",
+                    ref = key,
+                    title = peer.name,
+                    host = peer.host,
+                    preview = peer.model,
+                    timestamp = fallback,
+                    time = ChatHelpers.stamp(fallback),
+                    channelId = group.id,
+                    status = "open",
+                    hiddenInAll = group.hiddenInAll,
+                ),
+            ) + convs
+        }
+        state = state.copy(
+            members = members,
+            memberList = ChatHelpers.rebuildDirectory(members),
+            routes = state.routes + ("dm:$key" to Route(group.id, lookup.topic.id)),
+            convs = sortConvs(convs),
+        )
+        openDmChat(key)
     }
 
     private companion object {

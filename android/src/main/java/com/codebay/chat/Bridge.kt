@@ -446,7 +446,7 @@ class Bridge private constructor(
             return token
         }
 
-        private fun encodeQuery(value: String): String {
+        internal fun encodeQuery(value: String): String {
             val bytes = value.toByteArray(Charsets.UTF_8)
             val out = StringBuilder(bytes.size)
             for (byte in bytes) {
@@ -590,7 +590,7 @@ class Bridge private constructor(
                     linkedMapOf("group_id" to group, "topic_id" to topic, "status" to status),
                 )
             }
-            else -> throw IllegalArgumentException("operation")
+            else -> com.codebay.chat.core.MemberBridgeActions.dispatch(action, args, ::request, ::encodeQuery)
         }
         return response
     }

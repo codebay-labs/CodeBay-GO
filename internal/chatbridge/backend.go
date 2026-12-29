@@ -21,6 +21,8 @@ var (
 	ErrNotFound = errors.New("upstream not found")
 	// ErrInvalid reports upstream request validation failure.
 	ErrInvalid = errors.New("upstream rejected request")
+	// ErrHandleImmutable reports an attempt to change an existing @handle.
+	ErrHandleImmutable = errors.New("handle is immutable")
 	// ErrUnavailable reports a missing or unreachable IPC upstream.
 	ErrUnavailable = errors.New("upstream unavailable")
 	// ErrTimeout reports an upstream call that exceeded its deadline.
@@ -44,6 +46,7 @@ type Backend interface {
 // IPCBackend talks to the desktop daemon over its local unix socket.
 type IPCBackend struct {
 	SelfAvatar func() string
+	CachePath  string
 	Socket     string
 	Timeout    time.Duration
 }
@@ -690,6 +693,13 @@ func classifyRPCError(rawCode json.RawMessage, message string) error {
 		// upstream message to the client.
 		if strings.TrimSpace(message) == "channels: not found" {
 			return ErrNotFound
+		}
+		if strings.TrimSpace(message) == "channels: handle cannot be modified after creation" {
+			return ErrHandleImmutable
+		}
+		if trimmed := strings.TrimSpace(message); strings.HasPrefix(trimmed, "channels: ") &&
+			(strings.Contains(trimmed, "is required") || strings.Contains(trimmed, "already exists")) {
+			return ErrInvalid
 		}
 		return ErrUpstream
 	case protocol.CodeInvalidParams, protocol.CodeInvalidRequest:

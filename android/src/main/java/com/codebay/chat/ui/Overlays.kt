@@ -24,7 +24,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -265,51 +264,7 @@ private fun GroupInfoSheet(state: ChatUiState, vm: ChatViewModel) {
             modifier = Modifier.padding(top = 3.dp),
         )
     }
-    Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)) {
-        group.memberKeys.chunked(4).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                row.forEach { key ->
-                    val member = ChatHelpers.memberOf(state, key)
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("group-member-${member.key}")
-                            .tap(enabled = member.enabled) { vm.openDmChat(key) }
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Avatar(
-                            "dm",
-                            key,
-                            44.dp,
-                            state,
-                            modelOverride = member,
-                            modifier = Modifier.alpha(if (member.enabled) 1f else 0.4f),
-                        )
-                        AppText(
-                            member.name,
-                            color = if (member.enabled) palette.text2 else palette.text3,
-                            size = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                        if (!member.enabled) {
-                            AppText(
-                                Loc.t("已停用", "Disabled"),
-                                color = palette.text3,
-                                size = 9.5.sp,
-                                maxLines = 1,
-                                modifier = Modifier.padding(top = 1.dp).testTag("member-disabled-${member.key}"),
-                            )
-                        }
-                    }
-                }
-                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-    }
+    GroupMembersManagementSection(state, group, vm)
     SheetDivider()
     SheetAction(Loc.t("群内话题", "Group topics"), { vm.openGroupTopics(state.groupId) }, icon = "hash")
     SheetAction(Loc.t("新建话题", "New topic"), { vm.goNewTopic() }, icon = "plus")

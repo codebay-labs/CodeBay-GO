@@ -1062,13 +1062,27 @@ fun ContactsScreen(state: ChatUiState, vm: ChatViewModel) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
         Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
-            AppText(
-                Loc.t("通讯录", "Contacts"),
-                size = 27.sp,
-                weight = FontWeight.Bold,
-                letterSpacing = (-0.4f).sp,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppText(
+                    Loc.t("通讯录", "Contacts"),
+                    size = 27.sp,
+                    weight = FontWeight.Bold,
+                    letterSpacing = (-0.4f).sp,
+                    modifier = Modifier.weight(1f),
+                )
+                RoundIconButton(
+                    icon = "plus",
+                    onClick = { vm.memberActions.openCreateProfile() },
+                    tint = palette.primary,
+                    background = palette.primarySoft,
+                    size = 34.dp,
+                    iconSize = 19.dp,
+                    modifier = Modifier.testTag("contacts-add-profile"),
+                )
+            }
             SearchBox(
                 value = state.contactQuery,
                 onValueChange = vm::setContactQuery,
@@ -1090,61 +1104,7 @@ fun ContactsScreen(state: ChatUiState, vm: ChatViewModel) {
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(bottom = 8.dp),
         ) {
-            item {
-                SectionLabel(Loc.t("群组", "Groups"), "${groups.size} ${Loc.t("个", "")}")
-                ListCard {
-                    if (groups.isEmpty()) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
-                            AppText(Loc.t("没有匹配的群组", "No matching groups"), color = palette.text3, size = 12.sp)
-                        }
-                    } else {
-                        groups.forEachIndexed { index, group ->
-                            if (index > 0) InsetDivider(start = 68.dp)
-                            Row(
-                                modifier = Modifier.fillMaxWidth().tap { vm.openGroup(group.id) }.padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(11.dp),
-                            ) {
-                                Avatar("group", group.id, 46.dp, state)
-                                Column(Modifier.weight(1f)) {
-                                    AppText(
-                                        group.name,
-                                        color = palette.text,
-                                        size = 15.sp,
-                                        weight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    AppText(
-                                        "${group.memberKeys.count { ChatHelpers.memberOf(state, it).enabled }} ${Loc.t("位成员 · 点击进入群聊", "members · Open group")}",
-                                        color = palette.text3,
-                                        size = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                }
-                                UiIcon("chevron-right", 17.dp, palette.text3.copy(alpha = 0.7f))
-                            }
-                        }
-                    }
-                }
-            }
-            item {
-                SectionLabel(Loc.t("Agent 成员", "Agent members"), "${members.size} ${Loc.t("位", "")}")
-                ListCard {
-                    if (members.isEmpty()) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
-                            AppText(Loc.t("没有匹配的成员", "No matching members"), color = palette.text3, size = 12.sp)
-                        }
-                    } else {
-                        members.forEachIndexed { index, member ->
-                            if (index > 0) InsetDivider(start = 68.dp)
-                            MemberRow(member, state, vm)
-                        }
-                    }
-                }
-            }
+            contactsManagementItems(state, groups, vm)
         }
     }
 }

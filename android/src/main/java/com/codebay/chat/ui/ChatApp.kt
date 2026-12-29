@@ -136,8 +136,11 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.FilePreview -> FilePreviewScreen(state, vm)
                 Screen.ManualRelay -> ManualRelayScreen(state, vm)
                 Screen.UpdateProxy -> UpdateProxyScreen(state, vm)
+                Screen.ProfileDetail -> ProfileDetailScreen(state, vm)
+                Screen.MemberEditor -> MemberEditorScreen(state, vm)
             }
             OverlayHost(state, vm)
+            MemberManagementOverlayHost(state, vm)
             ToastHost(state, vm)
         }
     }

@@ -35,10 +35,16 @@ func RestorePairing(cfg PairingConfig) (*Pairing, error) {
 	}
 	invalid := errors.New("invalid pairing data")
 	var file sessionFile
-	if len(data) > limit || json.Unmarshal(data, &file) != nil || file.Version != 1 {
+	if len(data) > limit || json.Unmarshal(data, &file) != nil || (file.Version != 1 && file.Version != 2) {
+		return nil, invalid
+	}
+	if file.Version == 1 && file.Endpoint == "" {
 		return nil, invalid
 	}
 	cfg.Endpoint = file.Endpoint
+	if file.Endpoint == "" {
+		cfg.Standalone = true
+	}
 	p, err := NewPairing(cfg)
 	if err != nil || len(file.Sessions) > p.maxSessions || len(file.Sessions) == 0 {
 		return nil, invalid
@@ -89,7 +95,11 @@ func (p *Pairing) saveLocked() error {
 		keys = append(keys, key)
 	}
 	sort.Slice(keys, func(i, j int) bool { return p.sessions[keys[i]].order < p.sessions[keys[j]].order })
-	file := sessionFile{Version: 1, Endpoint: p.endpoint}
+	version := 1
+	if p.endpoint == "" {
+		version = 2
+	}
+	file := sessionFile{Version: version, Endpoint: p.endpoint}
 	for _, key := range keys {
 		entry := p.sessions[key]
 		saved := savedSession{Digest: hex.EncodeToString(key[:]), Device: entry.device}

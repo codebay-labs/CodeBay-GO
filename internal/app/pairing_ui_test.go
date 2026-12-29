@@ -653,7 +653,7 @@ func TestPairingPopoverPortValidationAndApply(tst *testing.T) {
 	}
 
 	scrollToPort := func() {
-		tt.Scroll(ui.Point{X: 260, Y: 500}, 0, 600)
+		tt.Scroll(ui.Point{X: 260, Y: 620}, 0, 600)
 		tt.Frame()
 	}
 	for _, bad := range []string{"0", "70000"} {

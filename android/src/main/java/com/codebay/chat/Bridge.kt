@@ -12,7 +12,16 @@ import javax.net.ssl.HttpsURLConnection
 
 class HttpFailure(val status: Int) : Exception()
 
-data class PairingInvite(val endpoint: String, val code: String, val fingerprint: String? = null)
+enum class PairRouteKind { Tailscale, Relay, Lan }
+
+data class PairRoute(val kind: PairRouteKind, val endpoint: String)
+
+data class PairingInvite(
+    val endpoint: String,
+    val code: String,
+    val fingerprint: String? = null,
+    val routes: List<PairRoute> = emptyList(),
+)
 
 /** Previously held desktop authorization, sent only to the same verified desktop. */
 data class PairingProof(
@@ -32,6 +41,8 @@ class Bridge private constructor(
     companion object {
         private val pairFieldsV1 = setOf("type", "v", "endpoint", "code")
         private val pairFieldsV2 = setOf("type", "v", "endpoint", "code", "fingerprint")
+        private val pairFieldsV3 = setOf("type", "v", "code", "fingerprint", "routes")
+        private val routeFields = setOf("t", "r", "l")
         private val tokenPattern = Regex("[a-f0-9]{64}")
         private val fingerprintPattern = Regex("[a-f0-9]{64}")
         private val deviceIdPattern = Regex("[A-Za-z0-9_-]{8,64}")
@@ -188,6 +199,12 @@ class Bridge private constructor(
             require(isLanIPv4(ip) || isTailscale(ip))
         }
 
+        private fun validateLanRoute(endpoint: String) {
+            val (host, _) = splitHostPort(endpoint) ?: throw IllegalArgumentException("endpoint")
+            val ip = parseIPv4(host) ?: throw IllegalArgumentException("endpoint")
+            require(isLanIPv4(ip))
+        }
+
         fun parseInvite(qr: String): PairingInvite {
             require(qr.toByteArray(Charsets.UTF_8).size <= 512)
             val root = try {
@@ -198,21 +215,54 @@ class Bridge private constructor(
             val fields = root.fields.map { it.first }.toSet()
             require(root.string("type") == "codebay.chat.pair")
             val version = (root.get("v") as? JValue.Num)?.raw
-            val endpoint = root.string("endpoint")
             val code = root.string("code")
             validatePairingCode(code)
             return when (version) {
                 "1" -> {
                     require(root.fields.size == 4 && fields == pairFieldsV1)
+                    val endpoint = root.string("endpoint")
                     validateEndpoint(endpoint) // legacy plain QR is Tailscale-only
-                    PairingInvite(endpoint, code, null)
+                    PairingInvite(endpoint, code, null, listOf(PairRoute(PairRouteKind.Tailscale, endpoint)))
                 }
                 "2" -> {
                     require(root.fields.size == 5 && fields == pairFieldsV2)
+                    val endpoint = root.string("endpoint")
                     validateRelayUrl(endpoint)
                     val fingerprint = root.string("fingerprint")
                     require(fingerprint.matches(fingerprintPattern))
-                    PairingInvite(endpoint, code, fingerprint)
+                    PairingInvite(endpoint, code, fingerprint, listOf(PairRoute(PairRouteKind.Relay, endpoint)))
+                }
+                "3" -> {
+                    require(root.fields.size == 5 && fields == pairFieldsV3)
+                    val fingerprint = root.string("fingerprint")
+                    require(fingerprint.matches(fingerprintPattern))
+                    val routesObj = root.get("routes") as? JValue.Obj ?: throw IllegalArgumentException("invite")
+                    val routeNames = routesObj.fields.map { it.first }.toSet()
+                    require(routeNames.isNotEmpty() && routeNames.all { it in routeFields })
+                    val routes = ArrayList<PairRoute>()
+                    if ("t" in routeNames) {
+                        val endpoint = routesObj.string("t")
+                        validateEndpoint(endpoint)
+                        routes.add(PairRoute(PairRouteKind.Tailscale, endpoint))
+                    }
+                    if ("r" in routeNames) {
+                        val endpoint = routesObj.string("r")
+                        validateRelayUrl(endpoint)
+                        routes.add(PairRoute(PairRouteKind.Relay, endpoint))
+                    }
+                    if ("l" in routeNames) {
+                        val list = routesObj.get("l") as? JValue.Arr ?: throw IllegalArgumentException("invite")
+                        require(list.items.size in 1..8)
+                        val seen = HashSet<String>()
+                        for (item in list.items) {
+                            val endpoint = (item as? JValue.Str)?.value ?: throw IllegalArgumentException("invite")
+                            validateLanRoute(endpoint)
+                            require(seen.add(endpoint))
+                            routes.add(PairRoute(PairRouteKind.Lan, endpoint))
+                        }
+                    }
+                    require(routes.isNotEmpty())
+                    PairingInvite(routes.first().endpoint, code, fingerprint, routes)
                 }
                 else -> throw IllegalArgumentException("invite")
             }
@@ -220,29 +270,91 @@ class Bridge private constructor(
 
         fun pair(qr: String, proof: PairingProof? = null): Bridge {
             val invite = parseInvite(qr)
-            val client = Bridge(invite.endpoint, invite.code, invite.fingerprint)
-            val response = requestPair(
-                client,
-                "pair",
-                emptyMap(),
-                matchingProofToken(proof, invite.endpoint, invite.fingerprint),
-            )
-            val token = parsePairResponse(response)
-            return Bridge(invite.endpoint, token, invite.fingerprint)
+            val routes = if (invite.routes.isNotEmpty()) {
+                invite.routes
+            } else {
+                listOf(PairRoute(routeKind(invite.endpoint), invite.endpoint))
+            }
+            var lastFailure: Throwable = IllegalArgumentException("endpoint")
+            for (route in routes) {
+                val fp = if (requiresFingerprint(route.endpoint)) invite.fingerprint else null
+                val client = try {
+                    Bridge(route.endpoint, invite.code, fp, connectTimeoutMs = 4000, readTimeoutMs = 10000)
+                } catch (e: IllegalArgumentException) {
+                    lastFailure = e
+                    continue
+                }
+                if (!probeReachable(client)) {
+                    lastFailure = IllegalArgumentException("route unreachable")
+                    continue
+                }
+                val response = try {
+                    requestPair(
+                        client,
+                        "pair",
+                        emptyMap(),
+                        matchingProofToken(proof, route.endpoint, fp, invite.fingerprint),
+                    )
+                } catch (e: HttpFailure) {
+                    // Definitive rejection before the code is consumed: try the next route.
+                    if (e.status == 401 || e.status == 403 || e.status == 404 || e.status == 400) {
+                        lastFailure = e
+                        continue
+                    }
+                    throw e
+                } catch (e: java.io.IOException) {
+                    throw com.codebay.chat.core.RouteWriteUncertainException(e)
+                }
+                val token = parsePairResponse(response)
+                return Bridge(route.endpoint, token, fp)
+            }
+            throw lastFailure
+        }
+
+        fun routeKind(endpoint: String): PairRouteKind {
+            if (endpoint.startsWith("https://")) return PairRouteKind.Relay
+            val host = splitHostPort(endpoint)?.first ?: throw IllegalArgumentException("endpoint")
+            parseIPv4(host)?.let { ip ->
+                if (isTailscale(ip)) return PairRouteKind.Tailscale
+            }
+            return PairRouteKind.Lan
+        }
+
+        /**
+         * Read-only reachability probe that never presents a pairing code as a
+         * credential and never consumes it. Any authenticated-route rejection
+         * (401/403/404) proves that a server is listening at the endpoint.
+         */
+        private fun probeReachable(client: Bridge): Boolean {
+            val unauth = Bridge(client.address, "", client.tlsFingerprint, 2500, 3000)
+            return try {
+                unauth.call("direct", emptyMap())
+                true
+            } catch (e: HttpFailure) {
+                e.status in 200..499
+            } catch (_: Exception) {
+                false
+            }
         }
 
         internal fun matchingProofToken(
             proof: PairingProof?,
             endpoint: String,
             fingerprint: String?,
+            desktopFingerprint: String? = fingerprint,
         ): String? {
             if (proof == null || !proof.token.matches(tokenPattern)) return null
             if (fingerprint != null) {
-                return proof.token.takeIf { proof.tlsFingerprint == fingerprint }
+                val matches = proof.tlsFingerprint == fingerprint ||
+                    (desktopFingerprint != null && proof.tlsFingerprint == desktopFingerprint)
+                return proof.token.takeIf { matches }
             }
-            return proof.token.takeIf {
-                proof.tlsFingerprint == null && proof.endpoint == endpoint
-            }
+            // A Tailscale route is not TLS-pinned; only send a proof to the stored endpoint.
+            val matches = proof.endpoint == endpoint &&
+                (desktopFingerprint == null ||
+                    proof.tlsFingerprint == null ||
+                    proof.tlsFingerprint == desktopFingerprint)
+            return proof.token.takeIf { matches }
         }
 
         private fun requestPair(
@@ -282,13 +394,18 @@ class Bridge private constructor(
             proof: PairingProof? = null,
         ): Bridge {
             val invite = manualInvite(relayInput, deviceId, code, fingerprint)
-            val client = Bridge(invite.endpoint, invite.code, invite.fingerprint)
-            val response = requestPair(
-                client,
-                "pair",
-                emptyMap(),
-                matchingProofToken(proof, invite.endpoint, invite.fingerprint),
-            )
+            val client = Bridge(invite.endpoint, invite.code, invite.fingerprint, connectTimeoutMs = 4000, readTimeoutMs = 10000)
+            val response = try {
+                if (!probeReachable(client)) throw IllegalArgumentException("endpoint")
+                requestPair(
+                    client,
+                    "pair",
+                    emptyMap(),
+                    matchingProofToken(proof, invite.endpoint, invite.fingerprint),
+                )
+            } catch (e: java.io.IOException) {
+                throw com.codebay.chat.core.RouteWriteUncertainException(e)
+            }
             return Bridge(invite.endpoint, parsePairResponse(response), invite.fingerprint)
         }
 
@@ -303,12 +420,19 @@ class Bridge private constructor(
             val fp = fingerprint ?: throw IllegalArgumentException("fingerprint")
             require(fp.matches(fingerprintPattern))
             val client = pinned(endpoint, "", fp, connectTimeoutMs = 4000, readTimeoutMs = 10000)
-            val response = requestPair(
-                client,
-                "lan/pair",
-                mapOf("password" to password),
-                matchingProofToken(proof, endpoint, fp),
-            )
+            val response = try {
+                if (!probeReachable(client)) throw IllegalArgumentException("endpoint")
+                requestPair(
+                    client,
+                    "lan/pair",
+                    mapOf("password" to password),
+                    matchingProofToken(proof, endpoint, fp),
+                )
+            } catch (e: HttpFailure) {
+                throw e
+            } catch (e: java.io.IOException) {
+                throw com.codebay.chat.core.RouteWriteUncertainException(e)
+            }
             val token = parsePairResponse(response)
             return Bridge(endpoint, token, fp)
         }

@@ -24,13 +24,14 @@ class KeystoreSessionStore(context: Context) : SessionStore {
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun save(endpoint: String, token: String, tlsFingerprint: String?): Boolean =
+        saveSession(SavedSession(endpoint, token, tlsFingerprint))
+
+    override fun saveSession(session: SavedSession): Boolean =
         synchronized(this) {
             try {
                 val cipher = Cipher.getInstance(TRANSFORMATION)
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-                val payload = SessionCodec.encode(
-                    SavedSession(endpoint, token, tlsFingerprint),
-                ).toByteArray(Charsets.UTF_8)
+                val payload = SessionCodec.encode(session).toByteArray(Charsets.UTF_8)
                 val ciphertext = cipher.doFinal(payload)
                 val encoded = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
                     "." + Base64.encodeToString(ciphertext, Base64.NO_WRAP)

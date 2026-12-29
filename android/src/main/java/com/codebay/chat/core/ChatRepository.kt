@@ -2,6 +2,7 @@ package com.codebay.chat.core
 
 import com.codebay.chat.Bridge
 import com.codebay.chat.HttpFailure
+import com.codebay.chat.PairRoute
 import java.io.IOException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -35,6 +36,8 @@ class ChatRepository private constructor(
     private val probeMutex = Mutex()
     private var generation = 0L
     private var primary: Bridge? = null
+    private var candidates: List<Bridge> = emptyList()
+    private var preference = RoutePreference.Auto
     private var direct: Bridge? = null
     private var directInfo: DirectInfo? = null
     private var mode = RouteMode.None
@@ -43,24 +46,51 @@ class ChatRepository private constructor(
     private var nextProbeAt = 0L
 
     /** Atomically installs a new logical pairing and drops any direct route. */
-    fun updatePairing(bridge: Bridge) {
+    fun updatePairing(
+        bridge: Bridge,
+        routes: List<PairRoute> = emptyList(),
+        routePreference: RoutePreference = RoutePreference.Auto,
+        desktopFingerprint: String? = null,
+    ) {
         synchronized(lock) {
+            val token = bridge.credential().second
+            val fingerprint = desktopFingerprint ?: bridge.fingerprint()
+            val built = ArrayList<Bridge>()
+            val seen = HashSet<String>()
+            for (route in routes) {
+                if (!seen.add(route.endpoint)) continue
+                val fp = if (Bridge.requiresFingerprint(route.endpoint)) fingerprint else null
+                runCatching { Bridge.restore(route.endpoint, token, fp) }.getOrNull()?.let { built.add(it) }
+            }
+            if (built.none { it.address == bridge.address }) built.add(0, bridge)
             generation += 1
-            primary = bridge
+            candidates = built
+            preference = routePreference
             direct = null
             directInfo = null
             probeFailures = 0
             nextProbeAt = 0L
-            mode = classify(bridge.address)
-            reason = ""
+            primary = chooseInitialLocked(built, bridge)
+            mode = routeModeFor(primary!!.address)
+            reason = if (preference != RoutePreference.Auto &&
+                !matchesPreference(primary!!.address, preference)
+            ) {
+                "route_unavailable"
+            } else {
+                ""
+            }
             publishLocked()
         }
     }
+
+    fun routePreference(): RoutePreference = synchronized(lock) { preference }
 
     fun clearPairing() {
         synchronized(lock) {
             generation += 1
             primary = null
+            candidates = emptyList()
+            preference = RoutePreference.Auto
             direct = null
             directInfo = null
             probeFailures = 0
@@ -74,6 +104,8 @@ class ChatRepository private constructor(
     fun pairingGeneration(): Long = synchronized(lock) { generation }
 
     fun routeStatus(): RouteStatus = synchronized(lock) { RouteStatus(mode, reason) }
+
+    fun currentAddress(): String = synchronized(lock) { primary?.address ?: "" }
 
     fun currentDirectInfo(): DirectInfo? = synchronized(lock) { directInfo }
 
@@ -90,9 +122,16 @@ class ChatRepository private constructor(
             probeFailures = 0
             nextProbeAt = 0L
             direct = null
-            if (primary != null) {
-                mode = classify(primary!!.address)
-                reason = ""
+            if (candidates.isNotEmpty()) {
+                primary = chooseInitialLocked(candidates, candidates.first())
+                mode = routeModeFor(primary!!.address)
+                reason = if (preference != RoutePreference.Auto &&
+                    !matchesPreference(primary!!.address, preference)
+                ) {
+                    "route_unavailable"
+                } else {
+                    ""
+                }
             }
             publishLocked()
         }
@@ -102,13 +141,43 @@ class ChatRepository private constructor(
         maxOf(0L, nextProbeAt - System.currentTimeMillis())
     }
 
-    private fun classify(address: String): RouteMode {
+    private fun classify(address: String): RouteMode = routeModeFor(address)
+
+    private fun routeModeFor(address: String): RouteMode {
         if (address.startsWith("https://")) return RouteMode.Relay
         val host = address.substringBeforeLast(':')
         if (host.endsWith(".local")) return RouteMode.Lan
         val parts = host.split('.').mapNotNull { it.toIntOrNull() }
         if (parts.size == 4 && parts[0] == 100 && parts[1] in 64..127) return RouteMode.Tailscale
         return RouteMode.Lan
+    }
+
+    private fun matchesPreference(address: String, pref: RoutePreference): Boolean = when (pref) {
+        RoutePreference.Auto -> true
+        RoutePreference.Tailscale -> routeModeFor(address) == RouteMode.Tailscale
+        RoutePreference.Relay -> routeModeFor(address) == RouteMode.Relay
+        RoutePreference.Lan -> routeModeFor(address) == RouteMode.Lan
+    }
+
+    private fun chooseInitialLocked(list: List<Bridge>, fallback: Bridge): Bridge {
+        if (preference == RoutePreference.Auto) {
+            return list.firstOrNull { matchesPreference(it.address, RoutePreference.Tailscale) }
+                ?: list.firstOrNull { matchesPreference(it.address, RoutePreference.Relay) }
+                ?: list.firstOrNull { matchesPreference(it.address, RoutePreference.Lan) }
+                ?: fallback
+        }
+        return list.firstOrNull { matchesPreference(it.address, preference) } ?: list.firstOrNull() ?: fallback
+    }
+
+    private fun routeOrderLocked(): List<Bridge> {
+        if (candidates.isEmpty()) return primary?.let { listOf(it) } ?: emptyList()
+        if (preference != RoutePreference.Auto) {
+            return candidates.filter { matchesPreference(it.address, preference) }
+        }
+        val current = primary
+        if (current == null) return candidates
+        if (candidates.none { it.address == current.address }) return candidates
+        return listOf(current) + candidates.filter { it.address != current.address }
     }
 
     private fun publishLocked() {
@@ -142,10 +211,60 @@ class ChatRepository private constructor(
             } catch (io: IOException) {
                 clearDirectLocked(snapshot.generation, "disconnected")
                 if (write) throw RouteWriteUncertainException(io)
-                return client.call(primaryBridge, action, args)
+                return callCandidates(client, snapshot.generation, action, args, false, "disconnected")
             }
         }
-        return client.call(primaryBridge, action, args)
+        return callCandidates(client, snapshot.generation, action, args, write)
+    }
+
+    /**
+     * Calls the preferred route and fails over on read-only transport errors.
+     * Writes are never replayed on another route because their outcome may be
+     * unknown; a definitive HTTP error is surfaced without replaying too.
+     */
+    private suspend fun callCandidates(
+        client: ChatTransport,
+        expectedGeneration: Long,
+        action: String,
+        args: Map<String, Any?>,
+        write: Boolean,
+        successReason: String = "",
+    ): JValue {
+        val order = synchronized(lock) {
+            if (generation != expectedGeneration) {
+                throw HttpFailure(401)
+            }
+            routeOrderLocked()
+        }
+        if (order.isEmpty()) throw IOException("route unavailable")
+        var last: Exception? = null
+        for (bridge in order) {
+            try {
+                val result = client.call(bridge, action, args)
+                selectRoute(expectedGeneration, bridge, successReason)
+                return result
+            } catch (failure: HttpFailure) {
+                // 401/403 are deterministic auth rejections; never replay a write.
+                if (failure.status == 401 || write) throw failure
+                last = failure
+            } catch (io: IOException) {
+                if (write) throw RouteWriteUncertainException(io)
+                last = io
+            }
+        }
+        throw last ?: IOException("route unavailable")
+    }
+
+    private fun selectRoute(expectedGeneration: Long, bridge: Bridge, nextReason: String) {
+        synchronized(lock) {
+            if (generation != expectedGeneration || preference != RoutePreference.Auto) return
+            if (primary?.address == bridge.address && reason.isEmpty()) return
+            primary = bridge
+            direct = null
+            mode = routeModeFor(bridge.address)
+            reason = nextReason
+            publishLocked()
+        }
     }
 
     private suspend fun confirmRevokedViaRelay(client: ChatTransport, primaryBridge: Bridge): Boolean? {
@@ -178,11 +297,12 @@ class ChatRepository private constructor(
 
     /** Reads direct capability through the authenticated current route. */
     suspend fun resolveDirectInfo(): DirectInfo? {
-        val (gen, bridge) = synchronized(lock) {
-            generation to primary
+        val (gen, bridge, pref) = synchronized(lock) {
+            Triple(generation, primary, preference)
         }
         val current = bridge ?: return null
         if (!current.address.startsWith("https://")) return null
+        if (pref == RoutePreference.Relay || pref == RoutePreference.Tailscale) return null
         val client = transport ?: return null
         val info = try {
             ApiParsing.parseDirectInfo(client.call(current, "direct", emptyMap()))
@@ -217,6 +337,7 @@ class ChatRepository private constructor(
         val client = transport ?: return false
         probeMutex.withLock {
             val candidate = synchronized(lock) {
+                if (preference != RoutePreference.Auto) return false
                 val info = directInfo ?: return false
                 val currentPrimary = primary ?: return false
                 if (!DirectRouting.matches(service, info)) return false

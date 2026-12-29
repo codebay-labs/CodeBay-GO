@@ -56,7 +56,10 @@ type Config struct {
 	// instead of the Tailscale peer check. Tailscale requests keep the peer
 	// check when both transports share a handler.
 	AllowLAN bool
-	LANAuth  *LANAuth
+	// AllowNoTailscale permits a pairing server without a Tailscale client
+	// for LAN-only and relay-only operation.
+	AllowNoTailscale bool
+	LANAuth          *LANAuth
 	// Direct holds the LAN TLS direct connection info for GET /v1/direct.
 	// Nil keeps the route disabled (404).
 	Direct *DirectDirectory
@@ -93,7 +96,7 @@ func NewServer(cfg Config) (*Server, error) {
 	case cfg.Pairing == nil:
 		return nil, ErrWeakToken
 	}
-	if cfg.Tailscale == nil {
+	if cfg.Tailscale == nil && !(cfg.Pairing != nil && cfg.AllowNoTailscale) {
 		return nil, errors.New("chatbridge: tailscale client is required")
 	}
 	s := &Server{
@@ -227,6 +230,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, relayed := relay.TrustedPeer(r.Context()); !relayed {
 		peerIP, ok := tailscaleRemoteIP(r.RemoteAddr)
 		if ok {
+			if s.tailscale == nil {
+				writeError(w, http.StatusForbidden, "forbidden")
+				return
+			}
 			// The numeric range is only a precondition. Every request must also
 			// match this device's live Tailscale state before auth or IPC.
 			statusCtx, cancelStatus := context.WithTimeout(r.Context(), s.tailscaleTimeout)

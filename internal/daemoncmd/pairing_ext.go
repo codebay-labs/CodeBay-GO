@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/lanmdns"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/relay"
+	"github.com/gorilla/websocket"
 )
 
 const (
@@ -205,6 +207,137 @@ func (c *pairingController) desiredLANPortLocked() (int, error) {
 	return port, nil
 }
 
+// discoverLANIPv4 returns private non-Tailscale IPv4 addresses of local
+// interfaces that a phone on the same LAN can reach.
+func discoverLANIPv4() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, raw := range addrs {
+			var ip net.IP
+			switch v := raw.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			addr, ok := netip.AddrFromSlice(ip)
+			if !ok {
+				continue
+			}
+			addr = addr.Unmap()
+			if !addr.Is4() || addr.IsLoopback() || addr.IsUnspecified() || addr.IsMulticast() {
+				continue
+			}
+			b := addr.As4()
+			if b[0] == 100 && b[1]&0xc0 == 64 {
+				continue
+			}
+			if !addr.IsPrivate() && !addr.IsLinkLocalUnicast() {
+				continue
+			}
+			s := addr.String()
+			if !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func (c *pairingController) lanHostsLocked() []string {
+	if c.lanAddrs != nil {
+		return c.lanAddrs()
+	}
+	return discoverLANIPv4()
+}
+
+// syncRoutesLocked publishes every currently active route to the pairing
+// manager so the QR payload always reflects reachable paths. Existing sessions
+// and the active one-time code are preserved.
+func (c *pairingController) syncRoutesLocked(issueCode bool) {
+	if c.pairing == nil || !c.running {
+		return
+	}
+	routes := chatbridge.PairRoutes{}
+	if c.run != nil && c.endpoint != "" {
+		routes.Tailscale = c.endpoint
+	}
+	lanReady := c.lanActive && c.lanRun != nil && c.lanFingerprint != ""
+	if lanReady {
+		for _, host := range c.lanHostsLocked() {
+			entry, err := netip.ParseAddr(host)
+			if err == nil {
+				host = netip.AddrPortFrom(entry.Unmap(), uint16(c.lanRun.port)).String()
+			} else {
+				host = net.JoinHostPort(host, fmt.Sprintf("%d", c.lanRun.port))
+			}
+			routes.LAN = append(routes.LAN, host)
+		}
+		if len(routes.LAN) > 0 {
+			routes.Fingerprint = c.lanFingerprint
+		}
+	}
+	if c.relayConnected && c.relayFingerprint != "" && c.relay.URL != "" {
+		if routes.Fingerprint != "" && routes.Fingerprint != c.relayFingerprint {
+			// A certificate rotation invalidated the LAN pin; rely on relay.
+			routes.LAN = nil
+		}
+		routes.Fingerprint = c.relayFingerprint
+		routes.Relay = strings.TrimRight(c.relay.URL, "/") + "/r/" + c.relay.ID
+	}
+	if routes.Tailscale == "" && routes.Relay == "" && len(routes.LAN) == 0 {
+		_ = c.pairing.SetRoutes(chatbridge.PairRoutes{})
+		if c.pairing.Snapshot().State == chatbridge.PairStateActive {
+			c.pairing.Revoke()
+		}
+		return
+	}
+	apply := func(r chatbridge.PairRoutes) error { return c.pairing.SetRoutes(r) }
+	if err := apply(routes); err != nil {
+		// Trim LAN candidates until the QR fits or only pinned routes remain.
+		for n := len(routes.LAN) - 1; n >= 0; n-- {
+			r := routes
+			r.LAN = append([]string(nil), routes.LAN[:n]...)
+			if len(r.LAN) == 0 && r.Relay == "" {
+				r.Fingerprint = ""
+			}
+			if err = apply(r); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			// Fall back to the tailnet route alone when possible.
+			r := chatbridge.PairRoutes{Tailscale: routes.Tailscale}
+			if r.Tailscale != "" {
+				_ = apply(r)
+			}
+		}
+	}
+	if issueCode && c.hasPairingRouteLocked() && c.pairing.Snapshot().State != chatbridge.PairStateActive {
+		_, _ = c.pairing.Refresh()
+	}
+}
+
+func (c *pairingController) hasPairingRouteLocked() bool {
+	if c.pairing == nil || !c.running {
+		return false
+	}
+	return (c.run != nil && c.endpoint != "") || (c.lanActive && c.lanRun != nil && c.lanFingerprint != "") || (c.relayConnected && c.relayFingerprint != "")
+}
+
 // syncDirectLocked publishes LAN/TLS direct state without taking any lock that
 // can call back into the controller. DirectDirectory has its own lock.
 func (c *pairingController) syncDirectLocked() {
@@ -256,6 +389,7 @@ func (c *pairingController) startLANLocked(force bool) {
 		UpstreamTimeout:  c.upstreamTimeout,
 		TailscaleTimeout: c.tailscaleTimeout,
 		AllowLAN:         true,
+		AllowNoTailscale: true,
 		LANAuth:          c.lanAuth,
 		Direct:           c.direct,
 	})
@@ -336,6 +470,7 @@ func (c *pairingController) serveExitedLAN(run *lanRun) {
 		c.mdnsCancel = nil
 	}
 	c.syncDirectLocked()
+	c.syncRoutesLocked(false)
 }
 
 func (c *pairingController) startRelayLocked() {
@@ -343,8 +478,24 @@ func (c *pairingController) startRelayLocked() {
 	if !c.running || c.pairing == nil || c.relay.URL == "" || c.relay.Key == "" {
 		return
 	}
-	if c.run == nil || c.run.handler == nil {
-		return
+	handler := http.Handler(nil)
+	if c.run != nil {
+		handler = c.run.handler
+	}
+	if handler == nil {
+		standalone, err := chatbridge.NewServer(chatbridge.Config{
+			Backend:          c.backend,
+			Pairing:          c.pairing,
+			UpstreamTimeout:  c.upstreamTimeout,
+			TailscaleTimeout: c.tailscaleTimeout,
+			AllowNoTailscale: true,
+			Direct:           c.direct,
+		})
+		if err != nil {
+			c.relayErr = "relay server unavailable"
+			return
+		}
+		handler = standalone
 	}
 	material, err := c.ensurePairingTLS()
 	if err != nil {
@@ -352,16 +503,26 @@ func (c *pairingController) startRelayLocked() {
 		return
 	}
 	c.relayFingerprint = material.fingerprint
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{material.certificate},
+		MinVersion:   tls.VersionTLS13,
+		RootCAs:      c.relayRootCAs,
+	}
+	dialer := (*websocket.Dialer)(nil)
+	if c.relayRootCAs != nil {
+		dialer = &websocket.Dialer{
+			HandshakeTimeout: 10 * time.Second,
+			TLSClientConfig:  &tls.Config{RootCAs: c.relayRootCAs},
+		}
+	}
 	tunnel, err := relay.NewTunnel(relay.TunnelConfig{
-		URL:     c.relay.URL,
-		Key:     c.relay.Key,
-		Target:  c.relay.ID,
-		Name:    c.relay.Name,
-		Handler: c.run.handler,
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{material.certificate},
-			MinVersion:   tls.VersionTLS13,
-		},
+		URL:       c.relay.URL,
+		Key:       c.relay.Key,
+		Target:    c.relay.ID,
+		Name:      c.relay.Name,
+		Handler:   handler,
+		TLSConfig: tlsCfg,
+		Dialer:    dialer,
 	})
 	if err != nil {
 		c.relayErr = "invalid relay settings"
@@ -391,12 +552,17 @@ func (c *pairingController) watchRelay(ctx context.Context, gen int, base, finge
 			c.mu.Lock()
 			if c.relayGen == gen && c.pairing == pairing {
 				c.relayConnected = connected
+				c.relayFingerprint = fingerprint
 				if connected {
 					c.relayErr = ""
-					_ = pairing.SetPublicEndpoint(base, fingerprint)
 				} else {
 					c.relayErr = "reconnecting"
-					_ = pairing.SetPublicEndpoint("", "")
+				}
+				_ = base
+				issue := c.awaitInitialCode && connected
+				c.syncRoutesLocked(issue)
+				if issue && c.pairing.Snapshot().State == chatbridge.PairStateActive {
+					c.awaitInitialCode = false
 				}
 			}
 			c.mu.Unlock()
@@ -417,9 +583,6 @@ func (c *pairingController) stopRelayLocked() {
 	c.relayGen++
 	c.relayConnected = false
 	c.relayErr = ""
-	if c.pairing != nil {
-		_ = c.pairing.SetPublicEndpoint("", "")
-	}
 }
 
 func (c *pairingController) snapshotExtensionsLocked(out *pairingSnapshot) {
@@ -500,6 +663,8 @@ func (c *pairingController) configureLAN(enabled *bool, password *string, port *
 		} else {
 			c.stopLANLocked()
 		}
+		c.syncRoutesLocked(true)
+		c.awaitInitialCode = c.pairing.Snapshot().State != chatbridge.PairStateActive && !c.hasPairingRouteLocked()
 	}
 	return c.snapshotLocked(), nil
 }
@@ -558,6 +723,8 @@ func (c *pairingController) configureRelay(rawURL, key string) (pairingSnapshot,
 	if c.running {
 		c.stopRelayLocked()
 		c.startRelayLocked()
+		c.syncRoutesLocked(true)
+		c.awaitInitialCode = c.pairing.Snapshot().State != chatbridge.PairStateActive && !c.hasPairingRouteLocked()
 	}
 	return c.snapshotLocked(), nil
 }

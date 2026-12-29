@@ -3,6 +3,7 @@ package daemoncmd
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net"
@@ -59,6 +60,11 @@ type pairingDeps struct {
 	maxSessions      int
 	upstreamTimeout  time.Duration
 	tailscaleTimeout time.Duration
+	// lanAddrs optionally overrides LAN address discovery for deterministic
+	// multi-route QR payload tests.
+	lanAddrs func() []string
+	// relayRootCAs optionally verifies a test relay TLS server.
+	relayRootCAs *x509.CertPool
 }
 
 // pairingRun is one bound listener instance. Cleanup is keyed by this pointer
@@ -87,6 +93,7 @@ type pairingController struct {
 	maxSessions      int
 	upstreamTimeout  time.Duration
 	tailscaleTimeout time.Duration
+	lanAddrs         func() []string
 
 	mu       sync.Mutex
 	tlsMu    sync.Mutex
@@ -96,6 +103,9 @@ type pairingController struct {
 	endpoint string
 	pairing  *chatbridge.Pairing
 	run      *pairingRun
+	// awaitInitialCode is true when a requested code could not be issued yet
+	// because no route was reachable (e.g. relay still connecting).
+	awaitInitialCode bool
 
 	// LAN/mDNS and relay extensions (see pairing_ext.go).
 	extLoaded        bool
@@ -118,6 +128,7 @@ type pairingController struct {
 	lanErr           string
 	mdnsCancel       context.CancelFunc
 	direct           *chatbridge.DirectDirectory
+	relayRootCAs     *x509.CertPool
 }
 
 func newPairingController(deps pairingDeps) *pairingController {
@@ -137,6 +148,8 @@ func newPairingController(deps pairingDeps) *pairingController {
 		maxSessions:      deps.maxSessions,
 		upstreamTimeout:  deps.upstreamTimeout,
 		tailscaleTimeout: deps.tailscaleTimeout,
+		lanAddrs:         deps.lanAddrs,
+		relayRootCAs:     deps.relayRootCAs,
 		direct:           chatbridge.NewDirectDirectory(),
 	}
 	c.loadExtensionsLocked()
@@ -156,7 +169,10 @@ func pairingInternalError(reason string) error {
 }
 
 func (c *pairingController) config(endpoint string) chatbridge.PairingConfig {
-	return chatbridge.PairingConfig{SessionFile: c.sessionFile, Endpoint: endpoint, Now: c.now, Rand: c.rand, TTL: c.ttl, MaxSessions: c.maxSessions}
+	return chatbridge.PairingConfig{
+		SessionFile: c.sessionFile, Endpoint: endpoint, Now: c.now, Rand: c.rand,
+		TTL: c.ttl, MaxSessions: c.maxSessions, Standalone: endpoint == "",
+	}
 }
 
 // Builds using different IPC sockets can share a data directory. Only one
@@ -177,8 +193,13 @@ func (c *pairingController) loadLocked() error {
 	}
 	c.owner = owner
 	if p != nil {
-		addr, _ := chatbridge.ValidateListenAddr(p.Snapshot().Endpoint)
-		c.pairing, c.endpoint, c.port = p, addr.String(), int(addr.Port())
+		c.pairing = p
+		c.endpoint, c.port = "", defaultPairingPort
+		if raw := p.Snapshot().Endpoint; raw != "" {
+			if addr, err := chatbridge.ValidateListenAddr(raw); err == nil {
+				c.endpoint, c.port = addr.String(), int(addr.Port())
+			}
+		}
 	}
 	return nil
 }
@@ -188,7 +209,7 @@ func (c *pairingController) loadLocked() error {
 func (c *pairingController) Resume() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || !c.enabled || c.running || c.resume != nil || c.tailscale == nil || c.backend == nil {
+	if c.closed || !c.enabled || c.running || c.resume != nil || c.backend == nil {
 		return
 	}
 	if c.pairing == nil {
@@ -203,6 +224,19 @@ func (c *pairingController) Resume() {
 		}
 	}
 	if c.pairing != nil && c.pairing.Snapshot().PairedDevices > 0 {
+		if c.endpoint == "" {
+			// Standalone LAN/relay pairing does not need Tailscale to resume.
+			if c.canStandaloneLocked() {
+				_, _ = c.bindLocked(c.port, "", false)
+			}
+			return
+		}
+		if c.tailscale == nil {
+			if c.canStandaloneLocked() {
+				_, _ = c.bindLocked(c.port, "", false)
+			}
+			return
+		}
 		c.resumeLocked(0)
 	}
 }
@@ -244,18 +278,34 @@ func (c *pairingController) Start(port int) (pairingSnapshot, error) {
 	if c.closed {
 		return pairingSnapshot{}, pairingInternalError("stopped")
 	}
-	if !c.enabled || c.tailscale == nil || c.backend == nil {
+	if !c.enabled || c.backend == nil {
+		return pairingSnapshot{}, pairingUnavailableError()
+	}
+	if c.tailscale == nil && !c.canStandaloneLocked() {
 		return pairingSnapshot{}, pairingUnavailableError()
 	}
 
 	if err := c.loadLocked(); err != nil {
 		return pairingSnapshot{}, err
 	}
-	endpoint, err := c.localEndpoint(port)
-	if err != nil {
-		return pairingSnapshot{}, err
+	endpoint := ""
+	var tsErr error
+	if c.tailscale != nil {
+		endpoint, tsErr = c.localEndpoint(port)
+	}
+	if tsErr != nil && !c.canStandaloneLocked() {
+		return pairingSnapshot{}, tsErr
+	}
+	if tsErr != nil || endpoint == "" {
+		endpoint = ""
 	}
 	return c.bindLocked(port, endpoint, true)
+}
+
+// canStandaloneLocked reports whether a usable LAN or relay path is configured,
+// allowing pairing to run without a Tailscale endpoint.
+func (c *pairingController) canStandaloneLocked() bool {
+	return (c.lanEnabled && c.lanAuth != nil) || (c.relay.URL != "" && c.relay.Key != "")
 }
 
 func (c *pairingController) localEndpoint(port int) (string, error) {
@@ -281,11 +331,16 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 	c.cleanupExitedLocked()
 
 	if c.running && c.port == port && c.endpoint == endpoint {
-		snap := c.pairing.Snapshot()
-		if issueCode && snap.State != chatbridge.PairStateActive {
-			if _, err := c.pairing.Refresh(); err != nil {
-				return pairingSnapshot{}, pairingInternalError("code unavailable")
+		c.syncRoutesLocked(issueCode)
+		if issueCode {
+			if snap := c.pairing.Snapshot(); snap.State != chatbridge.PairStateActive && c.hasPairingRouteLocked() {
+				if _, err := c.pairing.Refresh(); err != nil {
+					return pairingSnapshot{}, pairingInternalError("code unavailable")
+				}
 			}
+			c.awaitInitialCode = c.pairing.Snapshot().State != chatbridge.PairStateActive
+		} else {
+			c.awaitInitialCode = false
 		}
 		return c.snapshotLocked(), nil
 	}
@@ -294,65 +349,82 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 	}
 
 	next := c.pairing
-	if next == nil || c.endpoint != endpoint {
+	// Changing between two explicit Tailscale endpoints starts a fresh pairing
+	// identity. Switching to a standalone (LAN/relay) view keeps existing
+	// device authorizations, since those are route-independent.
+	dropOld := false
+	if next == nil || (c.endpoint != "" && endpoint != "" && c.endpoint != endpoint) {
+		dropOld = next != nil
 		next, err = chatbridge.NewPairing(c.config(endpoint))
 		if err != nil {
 			return pairingSnapshot{}, pairingInternalError("endpoint")
 		}
 	}
 
-	ln, err := c.listen("tcp4", endpoint)
-	if err != nil {
-		return pairingSnapshot{}, pairingInternalError("listener")
-	}
-	if issueCode {
-		if _, err := next.Refresh(); err != nil {
+	var ln net.Listener
+	var srv *chatbridge.Server
+	if endpoint != "" {
+		ln, err = c.listen("tcp4", endpoint)
+		if err != nil {
+			return pairingSnapshot{}, pairingInternalError("listener")
+		}
+		srv, err = chatbridge.NewServer(chatbridge.Config{
+			Backend:          c.backend,
+			Tailscale:        c.tailscale,
+			Pairing:          next,
+			UpstreamTimeout:  c.upstreamTimeout,
+			TailscaleTimeout: c.tailscaleTimeout,
+			Direct:           c.direct,
+		})
+		if err != nil {
 			_ = ln.Close()
-			next.Revoke()
-			return pairingSnapshot{}, pairingInternalError("code unavailable")
+			return pairingSnapshot{}, pairingInternalError("server")
 		}
 	}
-	srv, err := chatbridge.NewServer(chatbridge.Config{
-		Backend:          c.backend,
-		Tailscale:        c.tailscale,
-		Pairing:          next,
-		UpstreamTimeout:  c.upstreamTimeout,
-		TailscaleTimeout: c.tailscaleTimeout,
-		Direct:           c.direct,
-	})
-	if err != nil {
-		_ = ln.Close()
-		next.Revoke()
-		return pairingSnapshot{}, pairingInternalError("server")
-	}
-	if c.pairing != nil && c.pairing != next {
+	if dropOld && c.pairing != nil {
 		if err := c.pairing.Retire(true); err != nil {
-			_ = ln.Close()
+			if ln != nil {
+				_ = ln.Close()
+			}
 			next.Revoke()
 			return pairingSnapshot{}, pairingInternalError("storage")
 		}
 	}
-	httpSrv := newPairingHTTPServer(srv, c.upstreamTimeout)
-	done := make(chan struct{})
-	run := &pairingRun{
-		pairing:  next,
-		listener: ln,
-		server:   httpSrv,
-		handler:  srv,
-		done:     done,
+	var run *pairingRun
+	if endpoint != "" {
+		httpSrv := newPairingHTTPServer(srv, c.upstreamTimeout)
+		done := make(chan struct{})
+		run = &pairingRun{
+			pairing:  next,
+			listener: ln,
+			server:   httpSrv,
+			handler:  srv,
+			done:     done,
+		}
+		go func() {
+			_ = httpSrv.Serve(ln)
+			close(done)
+			c.serveExited(run)
+		}()
 	}
 	c.pairing = next
 	c.port = port
 	c.endpoint = endpoint
 	c.running = true
 	c.run = run
-	go func() {
-		_ = httpSrv.Serve(ln)
-		close(done)
-		c.serveExited(run)
-	}()
 	c.startLANLocked(false)
 	c.startRelayLocked()
+	c.syncRoutesLocked(issueCode)
+	c.awaitInitialCode = false
+	if issueCode {
+		if snap := next.Snapshot(); snap.State != chatbridge.PairStateActive && c.hasPairingRouteLocked() {
+			if _, err := next.Refresh(); err != nil {
+				c.stopLocked()
+				return pairingSnapshot{}, pairingInternalError("code unavailable")
+			}
+		}
+		c.awaitInitialCode = next.Snapshot().State != chatbridge.PairStateActive
+	}
 	return c.snapshotLocked(), nil
 }
 
@@ -367,9 +439,15 @@ func (c *pairingController) Refresh() (pairingSnapshot, error) {
 	if c.closed || !c.running || c.pairing == nil {
 		return pairingSnapshot{}, pairingNotRunningError()
 	}
+	c.syncRoutesLocked(false)
+	if !c.hasPairingRouteLocked() {
+		c.awaitInitialCode = true
+		return pairingSnapshot{}, pairingInternalError("no pairing routes available")
+	}
 	if _, err := c.pairing.Refresh(); err != nil {
 		return pairingSnapshot{}, pairingInternalError("code unavailable")
 	}
+	c.awaitInitialCode = false
 	return c.snapshotLocked(), nil
 }
 
@@ -382,6 +460,7 @@ func (c *pairingController) ClosePanel() pairingSnapshot {
 	if c.pairing != nil {
 		c.pairing.Revoke()
 		if c.pairing.Snapshot().PairedDevices > 0 {
+			c.awaitInitialCode = false
 			return c.snapshotLocked()
 		}
 	}
@@ -421,6 +500,7 @@ func (c *pairingController) stopLocked() {
 	}
 	c.running = false
 	c.run = nil
+	c.awaitInitialCode = false
 }
 
 // cleanupExitedLocked reconciles a listener whose Serve loop already returned.
@@ -450,6 +530,7 @@ func (c *pairingController) cleanupRunLocked(run *pairingRun) {
 	_ = run.listener.Close()
 	c.running = false
 	c.run = nil
+	c.awaitInitialCode = false
 }
 
 // serveExited runs after Serve returns in the listener goroutine. A stale run
@@ -484,7 +565,7 @@ func (c *pairingController) snapshotLocked() pairingSnapshot {
 		out.Devices = snap.Devices
 		if c.running {
 			out.State = string(snap.State)
-			out.Endpoint = snap.Endpoint
+			out.Endpoint = c.endpoint
 			if snap.State == chatbridge.PairStateActive {
 				out.Payload = snap.Payload
 				out.Code = snap.Code

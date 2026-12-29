@@ -6,6 +6,7 @@ import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.JValue
 import com.codebay.chat.core.Overlay
 import com.codebay.chat.core.PairingOperations
+import com.codebay.chat.core.RoutePreference
 import com.codebay.chat.core.SavedSession
 import com.codebay.chat.core.Screen
 import com.codebay.chat.core.SessionStore
@@ -62,6 +63,10 @@ class PairingLifecycleTest {
 
     private fun qr(endpoint: String = relayOne, fp: String = fingerprint): String =
         """{"type":"codebay.chat.pair","v":2,"endpoint":"$endpoint","code":"$code","fingerprint":"$fp"}"""
+
+    private fun qrV3(fp: String = fingerprint, relay: String = relayOne): String =
+        """{"type":"codebay.chat.pair","v":3,"code":"$code","fingerprint":"$fp",""" +
+            """"routes":{"t":"100.64.0.10:8787","r":"$relay","l":["$lanEndpoint"]}}"""
 
     private fun viewModel(
         sessions: FakeSessions,
@@ -448,15 +453,74 @@ class PairingLifecycleTest {
         assertEquals(Screen.Connect, vm.state.screen)
     }
 
+    @Test
+    fun multiRouteQrKeepsDesktopFingerprintRoutesAndPreferenceAcrossRestartAndRepair() {
+        val sessions = FakeSessions()
+        val pairing = FakePairing()
+        val vm = viewModel(sessions, pairing)
+        vm.openScan()
+        settle()
+        vm.submitQr(qrV3())
+        settle()
+        assertEquals(Screen.Home, vm.state.screen)
+        assertTrue(vm.state.active)
+        val saved = sessions.saved ?: error("missing saved session")
+        assertEquals("100.64.0.10:8787", saved.endpoint)
+        assertNull(saved.tlsFingerprint)
+        assertEquals(fingerprint, saved.desktopFingerprintValue())
+        assertEquals(
+            listOf(PairRouteKind.Tailscale, PairRouteKind.Relay, PairRouteKind.Lan),
+            saved.routes.map { it.kind },
+        )
+        assertEquals(RoutePreference.Auto, saved.routePreference)
+
+        // Switching route preference persists without re-pairing or another device.
+        val pairCalls = pairing.calls.size
+        vm.setRoutePreference(RoutePreference.Lan)
+        settle()
+        assertEquals(pairCalls, pairing.calls.size)
+        val switched = sessions.saved ?: error("missing switched session")
+        assertEquals(RoutePreference.Lan, switched.routePreference)
+        assertEquals(fingerprint, switched.desktopFingerprintValue())
+        assertEquals(saved.token, switched.token)
+
+        // Restart restores the LAN route using the desktop fingerprint kept from the Tailscale pairing.
+        val transport = RecordingTransport()
+        val restored = viewModel(sessions, pairing, transport)
+        settle()
+        assertEquals(Screen.Home, restored.state.screen)
+        assertTrue(restored.state.active)
+        assertEquals(lanEndpoint, restored.state.computer)
+        assertTrue(transport.addresses.isNotEmpty())
+        assertTrue(transport.addresses.all { it == lanEndpoint })
+
+        // Re-pairing the same desktop through another v3 QR rotates the existing device.
+        val nextPairing = FakePairing(switched.token)
+        val repairVm = viewModel(sessions, nextPairing, RecordingTransport())
+        repairVm.openConfirm(true)
+        repairVm.unpair()
+        settle()
+        repairVm.submitQr(qrV3(relay = relayTwo))
+        settle()
+        assertEquals(Screen.Home, repairVm.state.screen)
+        assertEquals(switched.token, nextPairing.calls.single().sentProof)
+        assertEquals(1, nextPairing.devices.size)
+        assertEquals(switched.token, nextPairing.devices.single().active)
+        assertNotNull(nextPairing.devices.single().pending)
+    }
+
     private class FakeSessions(initial: SavedSession? = null) : SessionStore {
         var saved: SavedSession? = initial
         var saveResult = true
         var saves = 0
 
-        override fun save(endpoint: String, token: String, tlsFingerprint: String?): Boolean {
+        override fun save(endpoint: String, token: String, tlsFingerprint: String?): Boolean =
+            saveSession(SavedSession(endpoint, token, tlsFingerprint))
+
+        override fun saveSession(session: SavedSession): Boolean {
             saves++
             if (!saveResult) return false
-            saved = SavedSession(endpoint, token, tlsFingerprint)
+            saved = session
             return true
         }
 
@@ -490,8 +554,9 @@ class PairingLifecycleTest {
             endpoint: String,
             fingerprint: String?,
             proof: PairingProof?,
+            desktopFingerprint: String? = fingerprint,
         ): Bridge {
-            val sent = Bridge.matchingProofToken(proof, endpoint, fingerprint)
+            val sent = Bridge.matchingProofToken(proof, endpoint, fingerprint, desktopFingerprint)
             calls += PairCall(kind, endpoint, fingerprint, proof, sent)
             failure?.let { throw it }
             val token = nextToken()
@@ -522,7 +587,9 @@ class PairingLifecycleTest {
 
         override fun pairQr(qr: String, proof: PairingProof?): Bridge {
             val invite = Bridge.parseInvite(qr)
-            return complete("qr", invite.endpoint, invite.fingerprint, proof)
+            val route = invite.routes.first()
+            val routeFingerprint = if (Bridge.requiresFingerprint(route.endpoint)) invite.fingerprint else null
+            return complete("qr", route.endpoint, routeFingerprint, proof, invite.fingerprint)
         }
 
         override fun pairManual(
@@ -570,6 +637,15 @@ class PairingLifecycleTest {
     private class UnauthorizedTransport : ChatTransport {
         override suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue =
             throw HttpFailure(401)
+    }
+
+    private class RecordingTransport : ChatTransport {
+        val addresses = mutableListOf<String>()
+
+        override suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue {
+            addresses += bridge.address
+            throw IOException("offline")
+        }
     }
 
     private object FakeUpdateHttp : UpdateHttpClient {

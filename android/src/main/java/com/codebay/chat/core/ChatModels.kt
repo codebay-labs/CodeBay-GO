@@ -158,6 +158,7 @@ data class ChatUiState(
     val lanPairing: Boolean = false,
     val lanPairError: String = "",
     val route: RouteStatus = RouteStatus(),
+    val routePreference: RoutePreference = RoutePreference.Auto,
     val manualRelayBusy: Boolean = false,
     val manualRelayError: String = "",
     val update: UpdateUiState = UpdateUiState(),

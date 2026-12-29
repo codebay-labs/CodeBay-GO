@@ -17,6 +17,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -97,6 +98,7 @@ import com.codebay.chat.core.Loc
 import com.codebay.chat.core.MemberView
 import com.codebay.chat.core.Overlay
 import com.codebay.chat.core.RouteMode
+import com.codebay.chat.core.RoutePreference
 import com.codebay.chat.core.RouteStatus
 import com.codebay.chat.core.Screen
 import com.codebay.chat.core.ThemeMode
@@ -1204,6 +1206,40 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                     Loc.t("系统密钥库加密保存", "Encrypted in system keystore"),
                 )
             }
+            SectionLabel(Loc.t("线路选择", "Route"), Loc.t("无需重新配对即可切换", "Switch without pairing again"))
+            ListCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (pref in RoutePreference.entries) {
+                        val label = when (pref) {
+                            RoutePreference.Auto -> Loc.t("自动", "Auto")
+                            RoutePreference.Tailscale -> "Tailscale"
+                            RoutePreference.Relay -> Loc.t("中继", "Relay")
+                            RoutePreference.Lan -> Loc.t("局域网", "LAN")
+                        }
+                        val selected = state.routePreference == pref
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) palette.text else palette.surface2)
+                                .clickable { vm.setRoutePreference(pref) }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AppText(
+                                label,
+                                color = if (selected) palette.bg else palette.text2,
+                                size = 12.5.sp,
+                                weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
             SectionLabel(Loc.t("操作", "Actions"))
             ListCard {
                 ActionRow("shield", Loc.t("手动配置中继", "Set up relay manually"), false) { vm.openManualRelay() }
@@ -1695,6 +1731,10 @@ private fun routeReasonLabel(reason: String): String = when (reason) {
     "probe_failed" -> Loc.t(
         "局域网直连探测失败，稍后自动重试，已保留当前线路。",
         "Direct LAN probe failed. Retrying automatically; the current route stays active.",
+    )
+    "route_unavailable" -> Loc.t(
+        "所选线路当前不可用，请切换回自动或另一个线路。",
+        "The selected route is unavailable; switch back to Auto or another route.",
     )
     "disconnected" -> Loc.t(
         "局域网连接中断，已回退到中继或原线路。",

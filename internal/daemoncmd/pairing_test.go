@@ -217,10 +217,16 @@ func newTestController(t *testing.T, enabled bool, ts *fakePairingTailscale, ln 
 }
 
 type pairingQR struct {
-	Type     string `json:"type"`
-	Version  int    `json:"v"`
-	Endpoint string `json:"endpoint"`
-	Code     string `json:"code"`
+	Type        string `json:"type"`
+	Version     int    `json:"v"`
+	Endpoint    string `json:"endpoint"`
+	Code        string `json:"code"`
+	Fingerprint string `json:"fingerprint"`
+	Routes      struct {
+		Tailscale string   `json:"t"`
+		Relay     string   `json:"r"`
+		LAN       []string `json:"l"`
+	} `json:"routes"`
 }
 
 func decodePairingPayload(t *testing.T, payload string) pairingQR {
@@ -232,8 +238,11 @@ func decodePairingPayload(t *testing.T, payload string) pairingQR {
 	if err := json.Unmarshal([]byte(payload), &qr); err != nil {
 		t.Fatalf("decode payload failed: %s", safeErrorSummary(err))
 	}
-	if qr.Type != chatbridge.PairProtocolType || qr.Version != chatbridge.PairProtocolVersion {
+	if qr.Type != chatbridge.PairProtocolType || qr.Version < chatbridge.PairProtocolVersion || qr.Version > chatbridge.PairProtocolVersionRoutes {
 		t.Fatalf("unexpected payload type/version: type_len=%d version=%d", len(qr.Type), qr.Version)
+	}
+	if qr.Version != chatbridge.PairProtocolVersionRoutes && qr.Endpoint == "" {
+		t.Fatalf("legacy payload missing endpoint for version %d", qr.Version)
 	}
 	if err := chatbridge.ValidatePairCode(qr.Code); err != nil {
 		t.Fatalf("invalid pair code: %s", safeErrorSummary(err))

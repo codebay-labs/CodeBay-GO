@@ -13,6 +13,8 @@ import com.codebay.chat.Bridge
 import com.codebay.chat.BuildConfig
 import com.codebay.chat.HttpFailure
 import com.codebay.chat.PairingProof
+import com.codebay.chat.PairRoute
+import com.codebay.chat.PairRouteKind
 import com.codebay.chat.RelayE2ee
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +105,9 @@ class ChatViewModel internal constructor(
 
     @Volatile
     private var bridge: Bridge? = null
+    private var savedRoutes: List<PairRoute> = emptyList()
+    private var routePreference = RoutePreference.Auto
+    private var desktopFingerprint: String? = null
     private var generation = 0
     private var refreshing = false
     private var creating = false
@@ -184,6 +189,54 @@ class ChatViewModel internal constructor(
         }
     }
 
+    private fun routesForSaved(saved: SavedSession): List<PairRoute> {
+        if (saved.routes.isNotEmpty()) return saved.routes
+        val kind = runCatching { Bridge.routeKind(saved.endpoint) }.getOrNull() ?: return emptyList()
+        return listOf(PairRoute(kind, saved.endpoint))
+    }
+
+    private fun bridgeForSaved(saved: SavedSession, routes: List<PairRoute>): Bridge? {
+        val ordered = when (saved.routePreference) {
+            RoutePreference.Tailscale -> routes.filter { it.kind == PairRouteKind.Tailscale } + routes.filter { it.kind != PairRouteKind.Tailscale }
+            RoutePreference.Relay -> routes.filter { it.kind == PairRouteKind.Relay } + routes.filter { it.kind != PairRouteKind.Relay }
+            RoutePreference.Lan -> routes.filter { it.kind == PairRouteKind.Lan } + routes.filter { it.kind != PairRouteKind.Lan }
+            RoutePreference.Auto -> listOf(PairRouteKind.Tailscale, PairRouteKind.Relay, PairRouteKind.Lan)
+                .flatMap { kind -> routes.filter { it.kind == kind } }
+        }
+        val candidates = (ordered + routes + listOf(PairRoute(Bridge.routeKind(saved.endpoint), saved.endpoint))).distinct()
+        for (route in candidates) {
+            val fp = if (Bridge.requiresFingerprint(route.endpoint)) saved.desktopFingerprintValue() else null
+            runCatching { Bridge.restore(route.endpoint, saved.token, fp) }.getOrNull()?.let { return it }
+        }
+        return runCatching { Bridge.restore(saved.endpoint, saved.token, saved.tlsFingerprint) }.getOrNull()
+    }
+
+    private fun applyRestored(saved: SavedSession, restored: Bridge, routes: List<PairRoute>) {
+        bridge = restored
+        savedRoutes = routes
+        routePreference = saved.routePreference
+        desktopFingerprint = saved.desktopFingerprintValue()
+        repository.updatePairing(restored, routes, saved.routePreference, desktopFingerprint)
+        cacheEndpoint = restored.address
+        restoreCache(restored.address)
+        prefs.edit().putBoolean("pairedBefore", true).apply()
+        state = state.copy(
+            screen = Screen.Home,
+            overlay = Overlay.None,
+            variant = Variant.Normal,
+            active = true,
+            computer = repository.currentAddress().ifEmpty { restored.address },
+            pairedBefore = true,
+            restoreNotice = "",
+            repair = false,
+            unpairing = false,
+            unpairFailed = false,
+            route = repository.routeStatus(),
+            routePreference = saved.routePreference,
+        )
+        refresh()
+    }
+
     private fun restoreSession() {
         val saved = when (val loaded = sessions.loadForRestore()) {
             SessionLoadResult.Empty -> return
@@ -201,9 +254,8 @@ class ChatViewModel internal constructor(
             }
             is SessionLoadResult.Loaded -> loaded.session
         }
-        val restored = runCatching {
-            Bridge.restore(saved.endpoint, saved.token, saved.tlsFingerprint)
-        }.getOrNull()
+        val savedRoutesForRestore = routesForSaved(saved)
+        val restored = bridgeForSaved(saved, savedRoutesForRestore)
         if (restored == null) {
             val wasPinned = Bridge.requiresFingerprint(saved.endpoint)
             val wasRelay = Bridge.isRelayEndpoint(saved.endpoint)
@@ -232,21 +284,7 @@ class ChatViewModel internal constructor(
             )
             return
         }
-        bridge = restored
-        repository.updatePairing(restored)
-        cacheEndpoint = restored.address
-        restoreCache(restored.address)
-        prefs.edit().putBoolean("pairedBefore", true).apply()
-        state = state.copy(
-            screen = Screen.Home,
-            overlay = Overlay.None,
-            variant = Variant.Normal,
-            active = true,
-            computer = restored.address,
-            pairedBefore = true,
-            restoreNotice = "",
-        )
-        refresh()
+        applyRestored(saved, restored, savedRoutesForRestore)
     }
 
     private fun now(): Long = System.currentTimeMillis()
@@ -330,29 +368,11 @@ class ChatViewModel internal constructor(
 
     private fun resumeSavedPairing(): Boolean {
         val saved = runCatching { sessions.load() }.getOrNull() ?: return false
-        val restored = runCatching {
-            Bridge.restore(saved.endpoint, saved.token, saved.tlsFingerprint)
-        }.getOrNull() ?: return false
+        val routes = routesForSaved(saved)
+        val restored = bridgeForSaved(saved, routes) ?: return false
         generation++
         stopPairedDiscovery()
-        bridge = restored
-        repository.updatePairing(restored)
-        cacheEndpoint = restored.address
-        restoreCache(restored.address)
-        prefs.edit().putBoolean("pairedBefore", true).apply()
-        state = state.copy(
-            screen = Screen.Home,
-            overlay = Overlay.None,
-            variant = Variant.Normal,
-            active = true,
-            computer = restored.address,
-            pairedBefore = true,
-            restoreNotice = "",
-            repair = false,
-            unpairing = false,
-            unpairFailed = false,
-        )
-        refresh()
+        applyRestored(saved, restored, routes)
         return true
     }
 
@@ -410,7 +430,7 @@ class ChatViewModel internal constructor(
 
     private fun loadPairingProof(): PairingProof? {
         val saved = runCatching { sessions.load() }.getOrNull() ?: return null
-        return PairingProof(saved.token, saved.endpoint, saved.tlsFingerprint)
+        return PairingProof(saved.token, saved.endpoint, saved.desktopFingerprintValue())
     }
 
     fun submitManualRelay(relayInput: String, deviceId: String, code: String, fingerprint: String) {
@@ -457,12 +477,17 @@ class ChatViewModel internal constructor(
                         Loc.t("配对码无效或已过期，请在电脑上重新生成", "Pairing code is invalid or expired. Generate a new one on the computer.")
                     failure is HttpFailure && failure.status == 429 ->
                         Loc.t("尝试次数过多，请稍后再试", "Too many attempts. Try again later")
+                    failure is RouteWriteUncertainException ->
+                        Loc.t(
+                            "配对结果未确认，请先在电脑端查看已配对设备后再重试",
+                            "Pairing result unconfirmed; check the paired devices on your computer before retrying",
+                        )
                     else -> Loc.t("无法连接中继服务器，请检查地址和网络", "Cannot reach the relay server. Check the address and network.")
                 }
                 state = state.copy(manualRelayBusy = false, manualRelayError = message)
                 return@launch
             }
-            if (!adoptPaired(paired, clearOldCache = true)) {
+            if (!adoptPaired(paired, clearOldCache = true, routes = listOf(PairRoute(PairRouteKind.Relay, invite.endpoint)))) {
                 state = state.copy(
                     manualRelayBusy = false,
                     manualRelayError = Loc.t(
@@ -489,7 +514,8 @@ class ChatViewModel internal constructor(
     private fun startPairedDiscovery() {
         if (!foreground) return
         val current = bridge ?: return
-        if (!current.address.startsWith("https://")) return
+        val activeAddress = repository.currentAddress().ifEmpty { current.address }
+        if (!activeAddress.startsWith("https://")) return
         if (state.screen == Screen.Connect || state.screen == Screen.Scan ||
             state.screen == Screen.Pairing || state.screen == Screen.ManualRelay
         ) {
@@ -631,12 +657,17 @@ class ChatViewModel internal constructor(
                         Loc.t("局域网密码错误", "Wrong LAN password")
                     failure is HttpFailure && failure.status == 429 ->
                         Loc.t("尝试次数过多，请稍后再试", "Too many attempts. Try again later")
+                    failure is RouteWriteUncertainException ->
+                        Loc.t(
+                            "配对结果未确认，请先在电脑端查看已配对设备后再重试",
+                            "Pairing result unconfirmed; check the paired devices on your computer before retrying",
+                        )
                     else -> Loc.t("无法连接局域网电脑", "Cannot reach the computer on this network")
                 }
                 state = state.copy(lanPairing = false, lanPairError = message)
                 return@launch
             }
-            if (!adoptPaired(paired, clearOldCache = true)) {
+            if (!adoptPaired(paired, clearOldCache = true, routes = listOf(PairRoute(PairRouteKind.Lan, endpoint)))) {
                 state = state.copy(
                     lanPairing = false,
                     lanPairError = Loc.t("无法保存配对信息，请重试", "Could not save the pairing. Please try again."),
@@ -690,6 +721,8 @@ class ChatViewModel internal constructor(
 
     fun submitQr(qr: String) {
         if (state.screen != Screen.Scan) return
+        val invite = runCatching { Bridge.parseInvite(qr) }.getOrNull()
+        val parsedRoutes = invite?.routes.orEmpty()
         val gen = generation
         state = state.copy(screen = Screen.Pairing, overlay = Overlay.None)
         viewModelScope.launch {
@@ -712,7 +745,7 @@ class ChatViewModel internal constructor(
                 }
                 return@launch
             }
-            if (!adoptPaired(paired, clearOldCache = true)) {
+            if (!adoptPaired(paired, clearOldCache = true, routes = parsedRoutes, desktopFingerprint = invite?.fingerprint)) {
                 state = state.copy(screen = Screen.Scan, overlay = Overlay.None)
                 toast(Loc.t("无法保存配对信息，请重试", "Could not save the pairing. Please try again."))
                 return@launch
@@ -723,16 +756,63 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private fun adoptPaired(paired: Bridge, clearOldCache: Boolean = false): Boolean {
+    /** Switches the phone's transport preference without re-pairing or losing auth. */
+    fun setRoutePreference(preference: RoutePreference) {
+        val current = bridge ?: return
+        val routes = savedRoutes
+        val credential = current.credential()
+        val desktop = desktopFingerprint ?: current.fingerprint()
+        val session = SavedSession(
+            credential.first,
+            credential.second,
+            current.fingerprint(),
+            if (routes.size > 1) routes else emptyList(),
+            preference,
+            desktop?.takeIf { it != current.fingerprint() },
+        )
+        if (!sessions.saveSession(session)) {
+            toast(Loc.t("无法保存线路偏好，请重试", "Could not save the route preference. Please try again."))
+            return
+        }
+        routePreference = preference
+        desktopFingerprint = desktop
+        repository.updatePairing(current, routes, preference, desktop)
+        state = state.copy(
+            route = repository.routeStatus(),
+            routePreference = preference,
+            computer = repository.currentAddress().ifEmpty { current.address },
+        )
+        if (!foreground) return
+        stopPairedDiscovery()
+        startPairedDiscovery()
+    }
+
+    private fun adoptPaired(
+        paired: Bridge,
+        clearOldCache: Boolean = false,
+        routes: List<PairRoute> = emptyList(),
+        preference: RoutePreference = RoutePreference.Auto,
+        desktopFingerprint: String? = null,
+    ): Boolean {
         val oldEndpoint = cacheEndpoint.ifEmpty { bridge?.address ?: "" }
-        return PairingSession.commit(
+        val adoptedRoutes = routes.ifEmpty {
+            runCatching { listOf(PairRoute(Bridge.routeKind(paired.address), paired.address)) }.getOrDefault(emptyList())
+        }
+        val desktop = desktopFingerprint ?: paired.fingerprint()
+        return PairingSession.commitSession(
             paired = paired,
-            save = { endpoint, token, fingerprint -> sessions.save(endpoint, token, fingerprint) },
+            routes = adoptedRoutes,
+            preference = preference,
+            desktopFingerprint = desktop,
+            save = { session -> sessions.saveSession(session) },
             apply = {
                 generation++
                 stopPairedDiscovery()
                 bridge = paired
-                repository.updatePairing(paired)
+                savedRoutes = adoptedRoutes
+                routePreference = preference
+                this.desktopFingerprint = desktop
+                repository.updatePairing(paired, adoptedRoutes, preference, desktop)
                 prefs.edit().putBoolean("pairedBefore", true).apply()
                 val sameEndpoint = oldEndpoint == paired.address
                 if (!sameEndpoint) {
@@ -752,9 +832,10 @@ class ChatViewModel internal constructor(
                 }
                 state = state.copy(
                     pairedBefore = true,
-                    computer = paired.address,
+                    computer = repository.currentAddress().ifEmpty { paired.address },
                     active = true,
                     route = repository.routeStatus(),
+                    routePreference = preference,
                     restoreNotice = "",
                 )
             },

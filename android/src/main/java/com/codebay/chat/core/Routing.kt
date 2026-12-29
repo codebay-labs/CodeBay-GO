@@ -4,6 +4,19 @@ import com.codebay.chat.Bridge
 
 enum class RouteMode { None, Relay, Tailscale, Lan, LanDirect }
 
+/** User-selectable transport preference; Auto tries Tailscale, relay, then LAN. */
+enum class RoutePreference(val wire: String) {
+    Auto("auto"),
+    Tailscale("tailscale"),
+    Relay("relay"),
+    Lan("lan");
+
+    companion object {
+        fun fromWire(value: String?): RoutePreference =
+            entries.firstOrNull { it.wire == value } ?: Auto
+    }
+}
+
 /** reason is a stable code localized by the UI. */
 data class RouteStatus(val mode: RouteMode = RouteMode.None, val reason: String = "")
 

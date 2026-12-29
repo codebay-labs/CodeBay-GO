@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
+	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +29,8 @@ const (
 	PairProtocolVersion = 1
 	// PairProtocolVersionRelay adds the desktop TLS SPKI fingerprint pin.
 	PairProtocolVersionRelay = 2
+	// PairProtocolVersionRoutes carries multiple reachable routes in one QR.
+	PairProtocolVersionRoutes = 3
 	// PairCodeBytes is the raw entropy size of a one-time pairing code.
 	PairCodeBytes = 32
 	// PairCodeLength is the unpadded base64url length of a pairing code.
@@ -72,6 +77,17 @@ type PairingConfig struct {
 	Rand        io.Reader
 	TTL         time.Duration
 	MaxSessions int
+	// Standalone allows an empty Tailscale endpoint so LAN-only and relay-only
+	// daemons can pair without Tailscale.
+	Standalone bool
+}
+
+// PairRoutes describes every route currently reachable for this desktop.
+type PairRoutes struct {
+	Tailscale   string   `json:"tailscale,omitempty"`
+	Relay       string   `json:"relay,omitempty"`
+	LAN         []string `json:"lan,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
 }
 
 // PairingSnapshot is the safe view of pairing state for the local window.
@@ -106,8 +122,9 @@ type sessionEntry struct {
 type Pairing struct {
 	sessionFile       string
 	endpoint          string
-	publicEndpoint    string // Optional relay URL used in QR payloads instead of endpoint.
-	publicFingerprint string // Desktop TLS SPKI pin paired with publicEndpoint.
+	publicEndpoint    string      // Optional relay URL used in QR payloads instead of endpoint.
+	publicFingerprint string      // Desktop TLS SPKI pin paired with publicEndpoint.
+	routes            *PairRoutes // Unified multi-route QR payload when set.
 	now               func() time.Time
 	rand              io.Reader
 	ttl               time.Duration
@@ -124,9 +141,13 @@ type Pairing struct {
 // NewPairing validates the endpoint and creates an empty in-memory manager.
 // Call Refresh to generate the first active code.
 func NewPairing(cfg PairingConfig) (*Pairing, error) {
-	addr, err := ValidateListenAddr(cfg.Endpoint)
-	if err != nil {
-		return nil, err
+	var endpoint string
+	if cfg.Endpoint != "" || !cfg.Standalone {
+		addr, err := ValidateListenAddr(cfg.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		endpoint = addr.String()
 	}
 	now := cfg.Now
 	if now == nil {
@@ -146,7 +167,7 @@ func NewPairing(cfg PairingConfig) (*Pairing, error) {
 	}
 	return &Pairing{
 		sessionFile: cfg.SessionFile,
-		endpoint:    addr.String(),
+		endpoint:    endpoint,
 		now:         now,
 		rand:        r,
 		ttl:         ttl,
@@ -269,6 +290,157 @@ func buildPairPayload(endpoint, fingerprint, code string) (string, error) {
 	return string(payload), nil
 }
 
+func validateLANEndpoint(raw string) (string, error) {
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		return "", errors.New("invalid LAN pairing endpoint")
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !addr.Is4() || addr.IsLoopback() || addr.IsUnspecified() || addr.IsMulticast() {
+		return "", errors.New("invalid LAN pairing endpoint")
+	}
+	if addr.IsPrivate() != true && !addr.IsLinkLocalUnicast() {
+		return "", errors.New("invalid LAN pairing endpoint")
+	}
+	// Tailscale addresses (100.64/10) are not LAN routes.
+	if addr.As4()[0] == 100 && addr.As4()[1]&0xc0 == 64 {
+		return "", errors.New("invalid LAN pairing endpoint")
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return "", errors.New("invalid LAN pairing endpoint")
+	}
+	return netip.AddrPortFrom(addr, uint16(p)).String(), nil
+}
+
+func normalizePairRoutes(routes PairRoutes) (PairRoutes, error) {
+	var out PairRoutes
+	if strings.TrimSpace(routes.Tailscale) != "" {
+		addr, err := ValidateListenAddr(strings.TrimSpace(routes.Tailscale))
+		if err != nil {
+			return out, errors.New("invalid Tailscale pairing route")
+		}
+		out.Tailscale = addr.String()
+	}
+	if strings.TrimSpace(routes.Relay) != "" {
+		normalized, err := validatePublicEndpoint(strings.TrimSpace(routes.Relay))
+		if err != nil || !isRelayEndpoint(normalized) {
+			return out, errors.New("invalid relay pairing route")
+		}
+		out.Relay = normalized
+	}
+	seen := map[string]bool{}
+	for _, entry := range routes.LAN {
+		normalized, err := validateLANEndpoint(strings.TrimSpace(entry))
+		if err != nil {
+			return out, err
+		}
+		if !seen[normalized] {
+			seen[normalized] = true
+			out.LAN = append(out.LAN, normalized)
+		}
+	}
+	sort.Strings(out.LAN)
+	out.Fingerprint = strings.TrimSpace(routes.Fingerprint)
+	needsPin := out.Relay != "" || len(out.LAN) > 0
+	if needsPin {
+		if err := validatePairFingerprint(out.Fingerprint); err != nil {
+			return PairRoutes{}, err
+		}
+	} else if out.Fingerprint != "" {
+		return PairRoutes{}, errors.New("fingerprint requires a pinned route")
+	}
+	return out, nil
+}
+
+func buildRoutesPayload(routes PairRoutes, code string) (string, error) {
+	if err := ValidatePairCode(code); err != nil {
+		return "", err
+	}
+	normalized, err := normalizePairRoutes(routes)
+	if err != nil {
+		return "", err
+	}
+	if normalized.Tailscale == "" && normalized.Relay == "" && len(normalized.LAN) == 0 {
+		return "", errors.New("no pairing routes are available")
+	}
+	if len(normalized.LAN) == 0 && normalized.Relay == "" {
+		return buildPairPayload(normalized.Tailscale, "", code)
+	}
+	if len(normalized.LAN) == 0 && normalized.Tailscale == "" {
+		return buildPairPayload(normalized.Relay, normalized.Fingerprint, code)
+	}
+	payload, err := json.Marshal(struct {
+		Type        string `json:"type"`
+		Version     int    `json:"v"`
+		Code        string `json:"code"`
+		Fingerprint string `json:"fingerprint"`
+		Routes      struct {
+			Tailscale string   `json:"t,omitempty"`
+			Relay     string   `json:"r,omitempty"`
+			LAN       []string `json:"l,omitempty"`
+		} `json:"routes"`
+	}{
+		Type:        PairProtocolType,
+		Version:     PairProtocolVersionRoutes,
+		Code:        code,
+		Fingerprint: normalized.Fingerprint,
+		Routes: struct {
+			Tailscale string   `json:"t,omitempty"`
+			Relay     string   `json:"r,omitempty"`
+			LAN       []string `json:"l,omitempty"`
+		}{
+			Tailscale: normalized.Tailscale,
+			Relay:     normalized.Relay,
+			LAN:       normalized.LAN,
+		},
+	})
+	if err != nil {
+		return "", errors.New("encode pairing payload")
+	}
+	if len(payload) == 0 || len(payload) > MaxPairPayloadBytes {
+		return "", errors.New("pairing payload too large")
+	}
+	return string(payload), nil
+}
+
+// SetRoutes sets the multi-route QR payload. Existing sessions and the active
+// code are preserved. Passing an empty route set clears the routes.
+func (p *Pairing) SetRoutes(routes PairRoutes) error {
+	normalized, err := normalizePairRoutes(routes)
+	if err != nil {
+		return err
+	}
+	if normalized.Tailscale == "" && normalized.Relay == "" && len(normalized.LAN) == 0 {
+		p.mu.Lock()
+		p.routes = nil
+		p.mu.Unlock()
+		return nil
+	}
+	if _, err := buildRoutesPayload(normalized, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.routes = &normalized
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *Pairing) buildPayloadLocked(code string) (string, error) {
+	if p.routes != nil {
+		return buildRoutesPayload(*p.routes, code)
+	}
+	return buildPairPayload(p.effectiveEndpointLocked(), p.effectiveFingerprintLocked(), code)
+}
+
+func (p *Pairing) hasRoutesLocked() bool {
+	if p.routes != nil {
+		r := *p.routes
+		return r.Tailscale != "" || r.Relay != "" || len(r.LAN) > 0
+	}
+	return p.effectiveEndpointLocked() != ""
+}
+
 func generateSessionToken(r io.Reader) (string, error) {
 	buf := make([]byte, 32)
 	if _, err := io.ReadFull(r, buf); err != nil {
@@ -303,7 +475,7 @@ func (p *Pairing) Refresh() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	payload, err := buildPairPayload(p.effectiveEndpointLocked(), p.effectiveFingerprintLocked(), code)
+	payload, err := p.buildPayloadLocked(code)
 	if err != nil {
 		return "", err
 	}
@@ -341,6 +513,7 @@ func (p *Pairing) SetPublicEndpoint(endpoint, fingerprint string) error {
 	defer p.mu.Unlock()
 	p.publicEndpoint = endpoint
 	p.publicFingerprint = fingerprint
+	p.routes = nil
 	return nil
 }
 
@@ -400,7 +573,7 @@ func (p *Pairing) Snapshot() PairingSnapshot {
 		return a.PairedAt.After(b.PairedAt)
 	})
 	if p.state == PairStateActive {
-		payload, err := buildPairPayload(p.effectiveEndpointLocked(), p.effectiveFingerprintLocked(), p.code)
+		payload, err := p.buildPayloadLocked(p.code)
 		if err == nil {
 			snap.Payload = payload
 			snap.Code = p.code

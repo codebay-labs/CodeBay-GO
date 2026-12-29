@@ -79,15 +79,17 @@ type IsolationMode string
 const (
 	IsolationAuto     IsolationMode = ""         // Git repo -> worktree on conflict; non-git -> shared
 	IsolationWorktree IsolationMode = "worktree" // Always isolate writable turns with git worktrees
-	IsolationLease    IsolationMode = "lease"    // Serialize concurrent writable turns via fair dir lock
-	IsolationShared   IsolationMode = "shared"   // Legacy unrestricted shared directory
+	IsolationShared   IsolationMode = "shared"   // Unrestricted shared directory
 )
 
-// NormalizeIsolationMode coerces unknown values to IsolationAuto.
+// NormalizeIsolationMode coerces unknown values to IsolationAuto and maps the
+// retired directory-lock mode to shared.
 func NormalizeIsolationMode(m IsolationMode) IsolationMode {
 	switch m {
-	case IsolationWorktree, IsolationLease, IsolationShared:
+	case IsolationWorktree, IsolationShared:
 		return m
+	case "lease":
+		return IsolationShared
 	default:
 		return IsolationAuto
 	}

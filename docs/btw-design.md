@@ -15,7 +15,7 @@
 
 桌面端使用命令或「旁路提问」按钮。飞书对“看一下当前执行到什么进度了”“当前进度如何”等完整短句直接走本地进度查询。带其他任务要求的消息仍按普通消息处理，避免误吞“查一下进度并修复失败用例”等任务。每次提问独立，回答不会作为下一次的上下文。
 
-**硬约束**：查询不得创建话题、写入频道消息、启动或恢复 ACP 会话、修改成员队列、获取工作目录写锁、自动接力、触发审批或改变暂停状态。失败、取消、超时和旧版本不支持时均不得回退为普通发送。查询自身可保存短期去重标记和无正文的诊断计数。
+**硬约束**：查询不得创建话题、写入频道消息、启动或恢复 ACP 会话、修改成员队列、修改工作目录占用状态、自动接力、触发审批或改变暂停状态。失败、取消、超时和旧版本不支持时均不得回退为普通发送。查询自身可保存短期去重标记和无正文的诊断计数。
 
 ## 2. 交互细节
 
@@ -120,12 +120,11 @@ type Result struct {
 
 ### 3.2 快照一致性
 
-复用 Hub.MemberStatus 对应的 MemberRuntime 字段。仅拷贝 State、ActiveMsgID、StartedAt、Queued、ToolCount 和经映射的 ActiveTool 等必要值。禁止序列化整个运行对象，尤其是 Queue.Text、EffectiveWorkDir、LockHolder、LastError。实际工具名无法安全映射时显示“正在执行工具”。
+复用 Hub.MemberStatus 对应的 MemberRuntime 字段。仅拷贝 State、ActiveMsgID、StartedAt、Queued、ToolCount 和经映射的 ActiveTool 等必要值。禁止序列化整个运行对象，尤其是 Queue.Text、EffectiveWorkDir、LastError。实际工具名无法安全映射时显示“正在执行工具”。
 
 | 运行状态 | 展示规则 |
 | --- | --- |
 | running | 有开始时间才计算耗时，负值归零。无新事件只说明最近更新时间 |
-| waiting_lock | 等待工作目录可用，不暴露路径或占用者 |
 | needs_input | 等待审批或回答，引导返回原卡片，禁止在查询中代答 |
 | quota_exhausted / error | 额度不足或执行失败，展示安全分类，禁止触发接管 |
 | idle | 空闲，有历史则明确标记上一次结果 |

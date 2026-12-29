@@ -1715,9 +1715,6 @@ func (h *Hub) dispatchState(key string, id int64) string {
 				return "queued"
 			}
 		}
-		if m.waiting != nil && m.waiting.msg != nil && m.waiting.msg.ID == id {
-			return "waiting_lock"
-		}
 		if m.activeMsgID != 0 && m.work.Trigger == id {
 			return "started"
 		}

@@ -13,7 +13,7 @@ func managedLimitError() error {
 	return fmt.Errorf("%w: repo has 3 managed worktrees", gitwrite.ErrManagedWorktreeLimit)
 }
 
-func TestAutoModeManagedLimitUsesSafeLease(t *testing.T) {
+func TestAutoModeManagedLimitFallsBackToSharedWithoutQueue(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
 	shared := t.TempDir()
 	a.WorkDir = shared
@@ -30,16 +30,13 @@ func TestAutoModeManagedLimitUsesSafeLease(t *testing.T) {
 	if _, err := h.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "并行修改", []string{a.ID, b.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	first, ok := d.pop()
-	if !ok || first.EffectiveWorkDir != shared {
-		t.Fatalf("first turn = %+v (ok=%v)", first, ok)
+	first, ok1 := d.pop()
+	second, ok2 := d.pop()
+	if !ok1 || !ok2 || first.EffectiveWorkDir != shared || second.EffectiveWorkDir != shared || second.WorktreeBranch != "" {
+		t.Fatalf("fallback turns = %+v / %+v (ok=%v/%v), want both shared %q", first, second, ok1, ok2, shared)
 	}
-	if _, ok := d.pop(); ok {
-		t.Fatal("second member bypassed the directory lease after the managed limit")
-	}
-	rtB := h.MemberStatus(ch.ID, top.ID, b.ID)
-	if rtB.State != MemberWaitingLock || rtB.LockHolder != a.Label() {
-		t.Fatalf("member b runtime = %+v, want waiting_lock held by %s", rtB, a.Label())
+	if rtB := h.MemberStatus(ch.ID, top.ID, b.ID); rtB.State != MemberRunning {
+		t.Fatalf("member b runtime = %+v, want running without waiting lock", rtB)
 	}
 	if iso.calls != 1 {
 		t.Fatalf("EnsureWorktree calls = %d, want 1", iso.calls)
@@ -48,9 +45,12 @@ func TestAutoModeManagedLimitUsesSafeLease(t *testing.T) {
 		t.Fatalf("unexpected persisted worktrees: %+v (err=%v)", wts, err)
 	}
 	h.CancelMember(ch.ID, top.ID, a.ID)
-	woken, ok := d.pop()
-	if !ok || woken.Member.ID != b.ID || woken.EffectiveWorkDir != shared || woken.WorktreeBranch != "" {
-		t.Fatalf("woken turn = %+v (ok=%v), want safe base-dir lease", woken, ok)
+	h.CancelMember(ch.ID, top.ID, b.ID)
+	if _, ok := d.pop(); ok {
+		t.Fatal("cancel dispatched an unexpected queued turn")
+	}
+	if len(h.activeDirs) != 0 {
+		t.Fatalf("active directories not released: %+v", h.activeDirs)
 	}
 }
 
@@ -72,11 +72,11 @@ func TestForcedIsolationManagedLimitReturnsExplicitError(t *testing.T) {
 	if !errors.Is(claim.err, gitwrite.ErrManagedWorktreeLimit) {
 		t.Fatalf("claim err = %v, want ErrManagedWorktreeLimit", claim.err)
 	}
-	if claim.dir != "" || claim.leaseKey != "" || claim.waiting {
+	if claim.dir != "" {
 		t.Fatalf("forced failure must not fall back to a directory: %+v", claim)
 	}
-	if len(h.dirOwners) != 0 {
-		t.Fatalf("forced failure acquired directory lease: %+v", h.dirOwners)
+	if len(h.activeDirs) != 0 {
+		t.Fatalf("forced failure registered a directory lock: %+v", h.activeDirs)
 	}
 	if wts, err := h.store.ListTopicWorktrees(top.ID); err != nil || len(wts) != 0 {
 		t.Fatalf("forced failure persisted worktree: %+v (err=%v)", wts, err)
@@ -87,7 +87,7 @@ func TestForcedIsolationManagedLimitReturnsExplicitError(t *testing.T) {
 
 	h.SetWorkspaceIsolator(nil)
 	claim = h.acquireWorkspace(context.Background(), ch, top, a, "forced-no-iso", false)
-	if !errors.Is(claim.err, ErrWorktreeIsolationUnavailable) || claim.dir != "" || claim.leaseKey != "" {
+	if !errors.Is(claim.err, ErrWorktreeIsolationUnavailable) || claim.dir != "" {
 		t.Fatalf("forced mode without isolator claim = %+v", claim)
 	}
 }

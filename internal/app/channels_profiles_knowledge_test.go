@@ -12,7 +12,7 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	a, ch, vm, _ := policyTestApp(tst, nil)
 	ch.Description = "旧频道说明"
 	ch.Collaboration.Instructions = "先核实日志"
-	ch.IsolationMode = channels.IsolationLease
+	ch.IsolationMode = channels.IsolationMode("lease")
 	ch, err := a.channels.store.UpdateChannel(ch)
 	if err != nil {
 		tst.Fatal(err)
@@ -28,7 +28,7 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	}
 	a.channels.chModalOpen = false
 	updatedCh, err := a.channels.store.GetChannel(ch.ID)
-	if err != nil || updatedCh.Description != "" || updatedCh.Collaboration.Instructions != "旧频道说明\n先核实日志" || updatedCh.IsolationMode != channels.IsolationLease {
+	if err != nil || updatedCh.Description != "" || updatedCh.Collaboration.Instructions != "旧频道说明\n先核实日志" || updatedCh.IsolationMode != channels.IsolationShared {
 		tst.Fatalf("merged channel save wrong: %+v %v", updatedCh, err)
 	}
 

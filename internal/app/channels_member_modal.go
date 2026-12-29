@@ -1079,11 +1079,6 @@ func memberAgentEnvKey(remote string) string {
 	return "ssh:" + remote
 }
 
-// memberAgentLocalOnly reports engines that cannot run on a remote host.
-func memberAgentLocalOnly(kind launch.Kind) bool {
-	return kind == launch.Antigravity
-}
-
 // Remote agent detection is cached per host so reopening the member dialog
 // shows the last known engines at once while the host is re-checked.
 const memberAgentsCacheTable = "channel-agents"
@@ -1116,11 +1111,7 @@ func (a *App) cacheRemoteMemberAgents(key string, installs map[string]string) {
 
 func (a *App) memberModalAvailableKinds(st *channelsState) []launch.Kind {
 	out := make([]launch.Kind, 0, len(launch.BuiltinKinds()))
-	remote := strings.TrimSpace(st.memModalRemote) != ""
 	for _, kind := range launch.BuiltinKinds() {
-		if remote && memberAgentLocalOnly(kind) {
-			continue
-		}
 		if _, ok := st.memModalAgentInstalls[string(kind)]; ok {
 			out = append(out, kind)
 		}
@@ -1321,7 +1312,6 @@ func (a *App) memberModalAgentCard(st *channelsState, width float32) {
 					})
 				})
 			}
-			remote := strings.TrimSpace(st.memModalRemote) != ""
 			cols := 3
 			if width < 570 {
 				cols = 2
@@ -1337,13 +1327,10 @@ func (a *App) memberModalAgentCard(st *channelsState, width float32) {
 					}
 					kind := string(k)
 					_, installed := st.memModalAgentInstalls[kind]
-					blocked := remote && memberAgentLocalOnly(k)
-					enabled := installed && !blocked
+					enabled := installed
 					selected := st.memModalAgent == kind
 					desc := agentEngineDesc(kind)
-					if blocked {
-						desc = t("仅本地可用", "Local only")
-					} else if !installed {
+					if !installed {
 						desc = t("未检测到安装", "Not installed")
 					}
 					btn := ui.ButtonBase().Key("mem-ag:"+kind).Style(s.MinWidth(0), s.Width(s.Fill), s.Height(54), s.Padding(0, 10), s.Radius(9)).Label(ag.Name).Tooltip(ag.Name + " · " + desc)

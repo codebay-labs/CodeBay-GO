@@ -254,8 +254,6 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 			switch channels.NormalizeIsolationMode(mode) {
 			case channels.IsolationWorktree:
 				return t("强制 Worktree 隔离", "Always worktree")
-			case channels.IsolationLease:
-				return t("目录写锁排队", "Directory lock")
 			case channels.IsolationShared:
 				return t("共享目录（不隔离）", "Shared (no lock)")
 			default:
@@ -296,7 +294,7 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 				isoTitle := t("并发写入隔离", "Write isolation")
 				ui.Text(isoTitle).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 				memberOptionButtonWithLabel(p, isoTitle, isolationLabel(ch.IsolationMode), func(menu *ui.Menu) {
-					for _, mode := range []channels.IsolationMode{channels.IsolationAuto, channels.IsolationWorktree, channels.IsolationLease, channels.IsolationShared} {
+					for _, mode := range []channels.IsolationMode{channels.IsolationAuto, channels.IsolationWorktree, channels.IsolationShared} {
 						m := mode
 						menu.Item(isolationLabel(m)).Checked(channels.NormalizeIsolationMode(ch.IsolationMode) == m).OnClick(func() {
 							ch.IsolationMode = m

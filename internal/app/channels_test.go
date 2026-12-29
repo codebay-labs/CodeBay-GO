@@ -1063,8 +1063,8 @@ func TestMemberAgentSelectionFollowsEnvironment(t *testing.T) {
 		t.Fatalf("available selection changed to %q/%q", st.memModalAgent, st.memModalModel)
 	}
 
-	// A local-only engine is available locally but disabled on a remote host,
-	// where the selection falls back with a notice.
+	// Remote engines follow installation detection like local ones; a missing
+	// remote binary falls back with a notice.
 	st.memModalRemote = "vm121"
 	st.memModalAgent = string(launch.Antigravity)
 	st.memModalModel = "gemini"
@@ -1073,6 +1073,15 @@ func TestMemberAgentSelectionFollowsEnvironment(t *testing.T) {
 		string(launch.Antigravity): "/usr/bin/agy",
 		string(launch.OpenCode):    "/usr/bin/opencode",
 	}
+	if got := a.memberModalAvailableKinds(st); len(got) != 2 || got[0] != launch.OpenCode || got[1] != launch.Antigravity {
+		t.Fatalf("remote available kinds = %v, want [opencode antigravity]", got)
+	}
+	a.syncMemberAgentSelection(st)
+	if st.memModalAgent != string(launch.Antigravity) || st.memModalModel != "gemini" || st.memModalAgentNotice != "" {
+		t.Fatalf("installed remote agent changed to %q/%q notice=%q", st.memModalAgent, st.memModalModel, st.memModalAgentNotice)
+	}
+
+	delete(st.memModalAgentInstalls, string(launch.Antigravity))
 	if got := a.memberModalAvailableKinds(st); len(got) != 1 || got[0] != launch.OpenCode {
 		t.Fatalf("remote available kinds = %v, want [opencode]", got)
 	}
@@ -1085,7 +1094,7 @@ func TestMemberAgentSelectionFollowsEnvironment(t *testing.T) {
 	}
 }
 
-func TestRemoteMemberLocalOnlyEngineDisabled(tst *testing.T) {
+func TestRemoteMemberAntigravityFollowsInstallDetection(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
 	cache, err := remotecache.Open(filepath.Join(tst.TempDir(), "cache.sqlite"))
@@ -1119,26 +1128,52 @@ func TestRemoteMemberLocalOnlyEngineDisabled(tst *testing.T) {
 	tt := ui.NewTester(state.channelsModals, 1400, 860)
 	tt.Frame()
 	texts := strings.Join(tt.Texts(), " | ")
-	if state.channels.memModalAgent != string(launch.OpenCode) {
-		tst.Fatalf("agent = %q, want fallback %q", state.channels.memModalAgent, launch.OpenCode)
+	if state.channels.memModalAgent != string(launch.Antigravity) {
+		tst.Fatalf("agent = %q, want installed remote antigravity", state.channels.memModalAgent)
 	}
-	if state.channels.memModalAgentNotice == "" {
-		tst.Fatal("fallback notice not set")
+	if state.channels.memModalAgentNotice != "" {
+		tst.Fatalf("unexpected fallback notice: %q", state.channels.memModalAgentNotice)
 	}
-	for _, want := range []string{
-		t("仅本地可用", "Local only"),
-		"1 / 6",
-		state.channels.memModalAgentNotice,
-	} {
+	for _, want := range []string{"2 / 6"} {
 		if !strings.Contains(texts, want) {
 			tst.Fatalf("missing %q in remote member modal; texts = %s", want, texts)
 		}
 	}
-	if err := tt.Click("Antigravity"); err == nil {
-		tt.Frame()
-		if state.channels.memModalAgent != string(launch.OpenCode) {
-			tst.Fatalf("disabled local-only engine became selected: %q", state.channels.memModalAgent)
-		}
+	if bad := t("仅本地可用", "Local only"); strings.Contains(texts, bad) {
+		tst.Fatalf("remote Antigravity must not be marked local-only; texts = %s", texts)
+	}
+	if err := tt.Click("OpenCode"); err != nil {
+		tst.Fatalf("click OpenCode: %v; %v", err, tt.Texts())
+	}
+	tt.Frame()
+	if state.channels.memModalAgent != string(launch.OpenCode) {
+		tst.Fatalf("agent after OpenCode click = %q", state.channels.memModalAgent)
+	}
+	if err := tt.Click("Antigravity"); err != nil {
+		tst.Fatalf("click Antigravity: %v; %v", err, tt.Texts())
+	}
+	tt.Frame()
+	if state.channels.memModalAgent != string(launch.Antigravity) {
+		tst.Fatalf("agent after Antigravity click = %q", state.channels.memModalAgent)
+	}
+}
+
+func TestRemoteMemberAntigravityMissingFallsBack(tst *testing.T) {
+	state := &channelsState{
+		memModalRemote: "vm121",
+		memModalAgent:  string(launch.Antigravity),
+		memModalModel:  "gemini",
+		memModalAgentInstalls: map[string]string{
+			string(launch.OpenCode): "/usr/bin/opencode",
+		},
+	}
+	a := &App{channels: state}
+	a.syncMemberAgentSelection(state)
+	if state.memModalAgent != string(launch.OpenCode) || state.memModalModel != "" {
+		tst.Fatalf("missing remote agy fallback = %q/%q", state.memModalAgent, state.memModalModel)
+	}
+	if !strings.Contains(state.memModalAgentNotice, "Antigravity") {
+		tst.Fatalf("notice = %q, want Antigravity", state.memModalAgentNotice)
 	}
 }
 

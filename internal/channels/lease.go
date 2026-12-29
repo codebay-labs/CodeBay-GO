@@ -18,7 +18,7 @@ type WorkspaceIsolator interface {
 	RemoveWorktree(ctx context.Context, remote, repoRoot, worktreePath string, force bool) error
 }
 
-// WorkspaceProbe checks the execution host before reserving a write lease.
+// WorkspaceProbe checks the execution host before resolving a workspace.
 type WorkspaceProbe interface {
 	NonGitDirectory(ctx context.Context, remote, dir string) bool
 }
@@ -149,18 +149,12 @@ func (s *Store) DeleteTopicWorktree(topicID, memberID string) error {
 	return err
 }
 
-type dirLease struct {
-	restoring  bool
-	sessionKey string
-	holder     string
-}
-
-type dirWaiter struct {
-	channelID string
-	topicID   string
-	memberID  string
-	leaseKey  string
-	item      *queuedTrigger
+// dirActivity tracks which writable turns currently target a directory so auto
+// mode can detect conflicts and rollback can guard in-flight restores. It never
+// queues or blocks concurrent writers.
+type dirActivity struct {
+	restoring bool
+	owners    map[string]string // attempt token -> session key
 }
 
 func hostDirKey(remote, dir string) string {
@@ -213,71 +207,122 @@ func (h *Hub) RemoveTopicWorktree(ctx context.Context, topicID, memberID string,
 
 // workspaceClaim describes the directory resolved for a single turn.
 type workspaceClaim struct {
-	err      error
-	dir      string
-	branch   string
-	leaseKey string
-	waiting  bool
+	err    error
+	dir    string
+	branch string
+	owner  string // unique attempt token registered in activeDirs
 }
 
-func (h *Hub) restoreWait(remote, dir string) (workspaceClaim, bool) {
+func (h *Hub) workspaceRestoring(remote, dir string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.activeDirs[hostDirKey(remote, dir)].restoring
+}
+
+// claimWorkspaceDirLocked checks rollback state and registers one unique
+// attempt token against the actual directory. With conflict set, it declines
+// without registering when another session already writes to the directory.
+func (h *Hub) claimWorkspaceDirLocked(remote, dir, sessionKey, token string, conflict bool) (string, bool, error) {
 	key := hostDirKey(remote, dir)
-	return workspaceClaim{dir: dir, leaseKey: key, waiting: true}, h.dirOwners[key].restoring
+	if h.activeDirs == nil {
+		h.activeDirs = map[string]dirActivity{}
+	}
+	act := h.activeDirs[key]
+	if act.restoring {
+		return "", false, fmt.Errorf("工作区 %s 正在回滚，请稍后重试", dir)
+	}
+	if conflict {
+		for _, ownerSession := range act.owners {
+			if ownerSession != sessionKey {
+				return "", true, nil
+			}
+		}
+	}
+	if act.owners == nil {
+		act.owners = map[string]string{}
+	}
+	act.owners[token] = sessionKey
+	h.activeDirs[key] = act
+	return token, false, nil
+}
+
+// claimWorkspaceDir registers one attempt token on an actual execution
+// directory under h.mu and atomically rejects writes during rollback. With
+// conflict set it reports another session instead of registering.
+func (h *Hub) claimWorkspaceDir(remote, dir, sessionKey string, conflict bool) (string, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	token := newID("ws")
+	claimed, otherBusy, err := h.claimWorkspaceDirLocked(remote, dir, sessionKey, token, conflict)
+	return claimed, otherBusy, err
 }
 
 func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, member Member, sessionKey string, readOnly bool) workspaceClaim {
 	baseDir := topic.EffectiveWorkDir(member)
 	mode := effectiveIsolationMode(ch, topic)
-	if claim, ok := h.restoreWait(member.Remote, baseDir); ok {
-		return claim
-	}
-	// Read-only turns, judge/design members, or explicitly shared channels never
-	// take write locks or provision worktrees.
-	if !member.Executes() || readOnly || mode == IsolationShared || baseDir == "" {
+	if baseDir == "" {
 		return workspaceClaim{dir: baseDir}
+	}
+	if h.workspaceRestoring(member.Remote, baseDir) {
+		return workspaceClaim{err: fmt.Errorf("工作区 %s 正在回滚，请稍后重试", baseDir)}
+	}
+	// Read-only turns and non-executing members never write the workspace.
+	if !member.Executes() || readOnly {
+		return workspaceClaim{dir: baseDir}
+	}
+	// Explicitly shared channels (and legacy lease settings normalized to
+	// shared) still register the writer so rollback refuses to overwrite it.
+	if mode == IsolationShared {
+		owner, _, err := h.claimWorkspaceDir(member.Remote, baseDir, sessionKey, false)
+		if err != nil {
+			return workspaceClaim{err: err}
+		}
+		return workspaceClaim{dir: baseDir, owner: owner}
 	}
 
 	// A member may move to another host or checkout while retaining its ID.
 	// Preserve old files; only reuse an assignment for the same endpoint.
+	var existingWorktree *TopicWorktree
 	if wt, ok, err := h.store.GetTopicWorktree(topic.ID, member.ID); err == nil && ok && wt.WorktreePath != "" {
 		original := wt.BaseDir
 		if original == "" {
 			original = wt.RepoRoot // Legacy assignments did not record subdirectories.
 		}
 		if wt.Remote == member.Remote && sameDir(original, baseDir) {
-			if claim, ok := h.restoreWait(member.Remote, wt.WorktreePath); ok {
-				return claim
-			}
-			return workspaceClaim{dir: wt.WorktreePath, branch: wt.Branch}
-		}
-		if err := h.store.DeleteTopicWorktree(topic.ID, member.ID); err != nil {
+			existingWorktree = &wt
+		} else if err := h.store.DeleteTopicWorktree(topic.ID, member.ID); err != nil {
 			return workspaceClaim{err: err}
 		}
 	} else if err != nil {
 		return workspaceClaim{err: err}
 	}
+	if existingWorktree != nil {
+		owner, _, err := h.claimWorkspaceDir(member.Remote, existingWorktree.WorktreePath, sessionKey, false)
+		if err != nil {
+			return workspaceClaim{err: err}
+		}
+		return workspaceClaim{dir: existingWorktree.WorktreePath, branch: existingWorktree.Branch, owner: owner}
+	}
 
-	key := hostDirKey(member.Remote, baseDir)
 	h.mu.Lock()
 	iso := h.isolator
 	h.mu.Unlock()
 	if probe, ok := iso.(WorkspaceProbe); ok && mode != IsolationWorktree && probe.NonGitDirectory(ctx, member.Remote, baseDir) {
-		return workspaceClaim{dir: baseDir}
+		owner, _, err := h.claimWorkspaceDir(member.Remote, baseDir, sessionKey, false)
+		if err != nil {
+			return workspaceClaim{err: err}
+		}
+		return workspaceClaim{dir: baseDir, owner: owner}
 	}
-	h.mu.Lock()
-	if h.dirOwners == nil {
-		h.dirOwners = map[string]dirLease{}
+	if mode != IsolationWorktree {
+		owner, otherBusy, err := h.claimWorkspaceDir(member.Remote, baseDir, sessionKey, true)
+		if err != nil {
+			return workspaceClaim{err: err}
+		}
+		if !otherBusy {
+			return workspaceClaim{dir: baseDir, owner: owner}
+		}
 	}
-	owner, occupied := h.dirOwners[key]
-	otherBusy := occupied && owner.sessionKey != sessionKey
-	if !otherBusy && mode != IsolationWorktree {
-		h.dirOwners[key] = dirLease{sessionKey: sessionKey, holder: member.Label()}
-		h.mu.Unlock()
-		return workspaceClaim{dir: baseDir, leaseKey: key}
-	}
-	h.mu.Unlock()
 
 	// Try git worktree isolation when conflict occurs or IsolationWorktree is forced.
 	if mode == IsolationWorktree {
@@ -286,7 +331,11 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 		}
 		repoRoot, wtPath, branch, err := iso.EnsureWorktree(ctx, member.Remote, baseDir, topic.ID, member.Handle)
 		if errors.Is(err, ErrNotGitRepo) {
-			return workspaceClaim{dir: baseDir}
+			owner, _, claimErr := h.claimWorkspaceDir(member.Remote, baseDir, sessionKey, false)
+			if claimErr != nil {
+				return workspaceClaim{err: claimErr}
+			}
+			return workspaceClaim{dir: baseDir, owner: owner}
 		}
 		if err != nil {
 			return workspaceClaim{err: err}
@@ -306,12 +355,20 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 		}); err != nil {
 			return workspaceClaim{err: err}
 		}
-		return workspaceClaim{dir: wtPath, branch: branch}
+		owner, _, claimErr := h.claimWorkspaceDir(member.Remote, wtPath, sessionKey, false)
+		if claimErr != nil {
+			return workspaceClaim{err: claimErr}
+		}
+		return workspaceClaim{dir: wtPath, branch: branch, owner: owner}
 	}
-	if iso != nil && mode != IsolationLease {
+	if iso != nil {
 		repoRoot, wtPath, branch, err := iso.EnsureWorktree(ctx, member.Remote, baseDir, topic.ID, member.Handle)
 		if errors.Is(err, ErrNotGitRepo) {
-			return workspaceClaim{dir: baseDir}
+			owner, _, claimErr := h.claimWorkspaceDir(member.Remote, baseDir, sessionKey, false)
+			if claimErr != nil {
+				return workspaceClaim{err: claimErr}
+			}
+			return workspaceClaim{dir: baseDir, owner: owner}
 		}
 		if err == nil && wtPath != "" {
 			if err := h.store.UpsertTopicWorktree(TopicWorktree{
@@ -326,116 +383,48 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 			}); err != nil {
 				return workspaceClaim{err: err}
 			}
-			return workspaceClaim{dir: wtPath, branch: branch}
+			owner, _, claimErr := h.claimWorkspaceDir(member.Remote, wtPath, sessionKey, false)
+			if claimErr != nil {
+				return workspaceClaim{err: claimErr}
+			}
+			return workspaceClaim{dir: wtPath, branch: branch, owner: owner}
 		}
-		// Auto mode keeps isolation safe by falling back to the fair directory
-		// write lease below instead of writing the main checkout concurrently.
 	}
-
-	// Fair directory write lease fallback.
-	h.mu.Lock()
-	if h.dirOwners == nil {
-		h.dirOwners = map[string]dirLease{}
+	// Auto mode falls back to the shared checkout when worktree provisioning
+	// fails; turns run concurrently without queueing behind a directory lock.
+	owner, _, err := h.claimWorkspaceDir(member.Remote, baseDir, sessionKey, false)
+	if err != nil {
+		return workspaceClaim{err: err}
 	}
-	owner, occupied = h.dirOwners[key]
-	if !occupied || owner.sessionKey == sessionKey {
-		h.dirOwners[key] = dirLease{sessionKey: sessionKey, holder: member.Label()}
-		h.mu.Unlock()
-		return workspaceClaim{dir: baseDir, leaseKey: key}
-	}
-	h.mu.Unlock()
-	return workspaceClaim{dir: baseDir, leaseKey: key, waiting: true}
+	return workspaceClaim{dir: baseDir, owner: owner}
 }
 
-func (h *Hub) releaseWorkspaceLocked(sessionKey string) []dirWaiter {
-	if len(h.dirOwners) == 0 {
-		return nil
+// releaseWorkspaceOwnerLocked removes only this attempt token so a stale or
+// cancelled turn cannot clear occupancy registered by a newer attempt.
+func (h *Hub) releaseWorkspaceOwnerLocked(token string) {
+	if token == "" || len(h.activeDirs) == 0 {
+		return
 	}
-	var wake []dirWaiter
-	for key, owner := range h.dirOwners {
-		if owner.sessionKey != sessionKey {
+	for key, act := range h.activeDirs {
+		if _, ok := act.owners[token]; !ok {
 			continue
 		}
-		delete(h.dirOwners, key)
-		wake = append(wake, h.popWaiterLocked(key)...)
-	}
-	return wake
-}
-
-func (h *Hub) popWaiterLocked(key string) []dirWaiter {
-	q := h.dirWaiters[key]
-	if len(q) == 0 {
-		return nil
-	}
-	if len(q) == 1 {
-		delete(h.dirWaiters, key)
-	} else {
-		h.dirWaiters[key] = q[1:]
-	}
-	return q[:1:1]
-}
-
-func (h *Hub) removeWaitersLocked(match func(dirWaiter) bool) {
-	for key, q := range h.dirWaiters {
-		kept := q[:0]
-		for _, w := range q {
-			if !match(w) {
-				kept = append(kept, w)
-			}
-		}
-		if len(kept) == 0 {
-			delete(h.dirWaiters, key)
+		delete(act.owners, token)
+		if len(act.owners) == 0 {
+			delete(h.activeDirs, key)
 		} else {
-			h.dirWaiters[key] = kept
+			h.activeDirs[key] = act
 		}
 	}
 }
 
-func (h *Hub) enqueueDirWaiterLocked(leaseKey string, w dirWaiter) {
-	if h.dirWaiters == nil {
-		h.dirWaiters = map[string][]dirWaiter{}
+// releaseMemberWorkspaceLocked is called with h.mu held.
+func (h *Hub) releaseMemberWorkspaceLocked(m *memberLive) {
+	if m == nil || m.workspaceOwner == "" {
+		return
 	}
-	h.dirWaiters[leaseKey] = append(h.dirWaiters[leaseKey], w)
-}
-
-func (h *Hub) wakeDirWaiters(waiters []dirWaiter) {
-	for len(waiters) > 0 {
-		w := waiters[0]
-		waiters = waiters[1:]
-		key := SessionKey(w.channelID, w.topicID, w.memberID)
-		ch, chErr := h.store.GetChannel(w.channelID)
-		workspace, workErr := h.store.Workspace(w.topicID)
-		var next *queuedTrigger
-		h.mu.Lock()
-		if live := h.live[key]; live != nil && live.state == MemberWaitingLock && live.waiting == w.item {
-			live.state = MemberIdle
-			live.lockHolder = ""
-			live.waiting = nil
-			live.queue = append([]queuedTrigger{*w.item}, live.queue...)
-			if chErr == nil && workErr == nil {
-				next = live.nextQueued(ch, w.topicID, w.memberID, workspace, h.paused[w.topicID], WorkTurn{})
-				if next != nil {
-					defer h.holdRunLocked(next.msg.scheduledRun())()
-				}
-			} else {
-				live.state = MemberError
-				live.lastError = "无法读取话题，队列未发送"
-			}
-		}
-		h.mu.Unlock()
-		if next != nil {
-			h.runQueued(context.Background(), w.channelID, w.topicID, w.memberID, *next)
-		} else {
-			h.notify(w.channelID, w.topicID)
-		}
-		// A cancelled or suppressed waiter never acquires the lease. Pass
-		// the wakeup on, including when the member moved to another checkout.
-		h.mu.Lock()
-		if _, busy := h.dirOwners[w.leaseKey]; !busy {
-			waiters = append(waiters, h.popWaiterLocked(w.leaseKey)...)
-		}
-		h.mu.Unlock()
-	}
+	h.releaseWorkspaceOwnerLocked(m.workspaceOwner)
+	m.workspaceOwner = ""
 }
 
 // SanitizeWorktreeToken keeps generated worktree paths and branch names safe.

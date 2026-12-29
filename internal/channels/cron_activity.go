@@ -43,9 +43,6 @@ func (h *Hub) ActiveCronRuns() map[string]int {
 		if m.state == MemberRunning || m.state == MemberNeedsInput {
 			seen[m.cronRun] = true
 		}
-		if m.waiting != nil {
-			seen[m.waiting.msg.scheduledRun()] = true
-		}
 		for _, q := range m.queue {
 			seen[q.msg.scheduledRun()] = true
 		}

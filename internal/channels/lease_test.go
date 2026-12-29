@@ -105,7 +105,7 @@ func TestWorktreeIsolationAcrossTopicsSameMember(t *testing.T) {
 	}
 }
 
-func TestLeaseFallbackQueuesAndWakesOnRelease(t *testing.T) {
+func TestAutoFallbackRunsConcurrentlyWithoutDirQueue(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
 	shared := t.TempDir()
 	a.WorkDir = shared
@@ -122,22 +122,24 @@ func TestLeaseFallbackQueuesAndWakesOnRelease(t *testing.T) {
 	if _, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "并行写入仓库", []string{a.ID, b.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := d.pop(); !ok {
-		t.Fatal("expected first member to start")
+	first, ok1 := d.pop()
+	second, ok2 := d.pop()
+	if !ok1 || !ok2 {
+		t.Fatalf("auto fallback queued instead of running concurrently: ok=%v/%v", ok1, ok2)
 	}
+	if first.EffectiveWorkDir != shared || second.EffectiveWorkDir != shared || second.WorktreeBranch != "" {
+		t.Fatalf("fallback turns = first %q, second %q/%q; want both shared %q", first.EffectiveWorkDir, second.EffectiveWorkDir, second.WorktreeBranch, shared)
+	}
+	if rt := h.MemberStatus(ch.ID, top.ID, b.ID); rt.State != MemberRunning {
+		t.Fatalf("member b state = %s, want running without waiting lock", rt.State)
+	}
+	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "done")
 	if _, ok := d.pop(); ok {
-		t.Fatal("expected second member to wait on directory lease")
+		t.Fatal("directory lock fallback dispatched an extra queued turn")
 	}
-	rtB := h.MemberStatus(ch.ID, top.ID, b.ID)
-	if rtB.State != MemberWaitingLock || rtB.LockHolder != a.Label() {
-		t.Fatalf("member b runtime = %+v, want waiting_lock held by %s", rtB, a.Label())
-	}
-
-	// Cancel member a; member b should wake immediately.
-	h.CancelMember(ch.ID, top.ID, a.ID)
-	woken, ok := d.pop()
-	if !ok || woken.Member.ID != b.ID {
-		t.Fatalf("expected member b to wake after release, got ok=%v member=%s", ok, woken.Member.ID)
+	h.OnTurnDone(ctx, ch.ID, top.ID, b.ID, "done")
+	if len(h.activeDirs) != 0 {
+		t.Fatalf("active directories not released: %+v", h.activeDirs)
 	}
 }
 
@@ -204,14 +206,29 @@ func TestNonGitSameMemberParallelTopics(t *testing.T) {
 			t.Fatalf("unexpected turn: %+v", req)
 		}
 	}
-	if len(h.dirOwners) != 0 || len(h.dirWaiters) != 0 || iso.calls != 0 {
-		t.Fatal("non-Git turns acquired a lease or created a worktree")
+	h.mu.Lock()
+	owners := len(h.activeDirs[hostDirKey(member.Remote, member.WorkDir)].owners)
+	h.mu.Unlock()
+	if owners != 2 || iso.calls != 0 {
+		t.Fatalf("non-Git writers = %d active tokens, worktree calls = %d; want 2 active writers and no worktree", owners, iso.calls)
 	}
-	for _, mode := range []IsolationMode{IsolationLease, IsolationWorktree} {
+	for _, topic := range []Topic{first, second} {
+		h.OnTurnDone(context.Background(), ch.ID, topic.ID, member.ID, "done")
+	}
+	if len(h.activeDirs) != 0 {
+		t.Fatalf("non-Git writers not released: %+v", h.activeDirs)
+	}
+	for _, mode := range []IsolationMode{IsolationMode("lease"), IsolationShared} {
 		first.IsolationMode = mode
-		if claim := h.acquireWorkspace(context.Background(), ch, first, member, "test", false); claim.leaseKey != "" || claim.waiting || claim.dir != member.WorkDir {
+		if claim := h.acquireWorkspace(context.Background(), ch, first, member, "test", false); claim.err != nil || claim.dir != member.WorkDir {
 			t.Fatalf("%s claim: %+v", mode, claim)
 		}
+	}
+	if got := NormalizeIsolationMode(IsolationMode("lease")); got != IsolationShared {
+		t.Fatalf("legacy lease normalized to %q, want shared", got)
+	}
+	if got := NormalizeIsolationMode(IsolationWorktree); got != IsolationWorktree {
+		t.Fatalf("worktree mode normalized to %q", got)
 	}
 	if WorktreeListError(errors.New("SSH disconnected")) == ErrNotGitRepo {
 		t.Fatal("transport error treated as a non-repository")

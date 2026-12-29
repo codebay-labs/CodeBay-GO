@@ -958,12 +958,6 @@ func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m
 		case rt.State == channels.MemberRunning:
 			sv.Task = channelStatusLayer{Label: t("执行中", "Running"), Color: p.Brand}
 			sv.IsRunning = true
-		case rt.State == channels.MemberWaitingLock:
-			det := ""
-			if rt.LockHolder != "" {
-				det = fmt.Sprintf(t("由 @%s 占用", "held by @%s"), rt.LockHolder)
-			}
-			sv.Task = channelStatusLayer{Label: t("等待目录锁", "Waiting lock"), Detail: det, Color: p.Amber}
 		case rt.Queued > 0:
 			sv.Task = channelStatusLayer{
 				Label:  t("排队", "Queued"),
@@ -1028,8 +1022,6 @@ func (a *App) channelMemberStatusView(ch channels.Channel, top channels.Topic, m
 		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Amber
 	case sv.Task.Label == t("执行中", "Running"):
 		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Brand
-	case sv.Task.Label == t("等待目录锁", "Waiting lock"):
-		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Amber
 	case sv.Task.Label == t("排队", "Queued"):
 		sv.PrimaryLabel, sv.PrimaryColor = sv.Task.Label, p.Amber
 	case remoteFailed || remotePassword || remoteConnecting:

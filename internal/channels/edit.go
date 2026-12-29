@@ -79,11 +79,10 @@ func (h *Hub) EditAndRerun(ctx context.Context, p EditRequest) (Message, error) 
 			msg.Mentions = append(msg.Mentions, target.Handle)
 		}
 	}
-	var wake []dirWaiter
 	if p.RevertWorkspace {
-		wake, err = h.restoreAndRewind(ctx, ch, msg, p)
+		err = h.restoreAndRewind(ctx, ch, msg, p)
 	} else {
-		wake, err = h.rewindTopic(ch, msg, p)
+		err = h.rewindTopic(ch, msg, p)
 	}
 	if err != nil {
 		return Message{}, err
@@ -93,7 +92,6 @@ func (h *Hub) EditAndRerun(ctx context.Context, p EditRequest) (Message, error) 
 			h.driver.CloseMember(ch.ID, msg.TopicID, m.ID)
 		}
 	}
-	h.wakeDirWaiters(wake)
 	for _, target := range targets {
 		h.triggerMemberWith(ctx, ch.ID, msg.TopicID, target.ID, 0, &msg, false)
 	}
@@ -103,51 +101,58 @@ func (h *Hub) EditAndRerun(ctx context.Context, p EditRequest) (Message, error) 
 
 // Keep the original history and snapshots until every restore succeeds.
 // Git and SSH operations must run outside the hub and database locks.
-func (h *Hub) restoreAndRewind(ctx context.Context, ch Channel, msg Message, p EditRequest) ([]dirWaiter, error) {
+func (h *Hub) restoreAndRewind(ctx context.Context, ch Channel, msg Message, p EditRequest) error {
 	snapper := h.getSnapshotter()
 	if snapper == nil {
-		return nil, errors.New("工作区快照服务不可用，未重新运行")
+		return errors.New("工作区快照服务不可用，未重新运行")
 	}
 	targets, err := h.store.earliestSnapshotsAfter(msg.TopicID, msg.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(targets) == 0 {
-		return nil, errors.New("没有可用的工作区快照，未重新运行")
+		return errors.New("没有可用的工作区快照，未重新运行")
 	}
 	if p.ConfirmedThrough > 0 {
 		var newer bool
 		err = h.store.db.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id>? AND sender_type IN ('user','external'))", msg.TopicID, p.ConfirmedThrough).Scan(&newer)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if newer {
-			return nil, errors.New("话题收到新消息，请核对后重新确认")
+			return errors.New("话题收到新消息，请核对后重新确认")
 		}
 	}
-	// Transfer the topic's leases before cancellation so queued writers
-	// cannot start in a directory being restored.
+	// Mark restored directories as restoring so concurrent turns cannot write
+	// into a checkout mid-revert; new turns fail fast instead of queueing.
 	token := newID("revert")
 	h.mu.Lock()
-	if h.dirOwners == nil {
-		h.dirOwners = map[string]dirLease{}
+	if h.activeDirs == nil {
+		h.activeDirs = map[string]dirActivity{}
 	}
 	for _, snap := range targets {
 		key := hostDirKey(snap.Remote, snap.WorkDir)
-		if owner, ok := h.dirOwners[key]; ok && !strings.HasPrefix(owner.sessionKey, "chan:"+ch.ID+":"+msg.TopicID+":") {
-			h.mu.Unlock()
-			return nil, fmt.Errorf("工作区 %s 正在使用，未重新运行", snap.WorkDir)
+		if act, ok := h.activeDirs[key]; ok {
+			if act.restoring {
+				h.mu.Unlock()
+				return fmt.Errorf("工作区 %s 正在回滚，未重新运行", snap.WorkDir)
+			}
+			for _, owner := range act.owners {
+				if !strings.HasPrefix(owner, "chan:"+ch.ID+":"+msg.TopicID+":") {
+					h.mu.Unlock()
+					return fmt.Errorf("工作区 %s 正在使用，未重新运行", snap.WorkDir)
+				}
+			}
 		}
 	}
 	for _, snap := range targets {
-		h.dirOwners[hostDirKey(snap.Remote, snap.WorkDir)] = dirLease{sessionKey: token, holder: "工作区回滚", restoring: true}
+		h.activeDirs[hostDirKey(snap.Remote, snap.WorkDir)] = dirActivity{restoring: true, owners: map[string]string{token: token}}
 	}
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
-		wake := h.releaseWorkspaceLocked(token)
+		h.releaseWorkspaceOwnerLocked(token)
 		h.mu.Unlock()
-		h.wakeDirWaiters(wake)
 	}()
 	h.CancelTopic(ch.ID, msg.TopicID)
 	for _, m := range ch.Members {
@@ -170,21 +175,20 @@ func (h *Hub) restoreAndRewind(ctx context.Context, ch Channel, msg Message, p E
 	for _, snap := range targets {
 		tree, err := snapper.Revert(ctx, snap.Remote, snap.WorkDir, snap.BeforeTree)
 		if err != nil {
-			return nil, undo(fmt.Errorf("工作区 %s 回滚失败，未重新运行: %w", snap.WorkDir, err))
+			return undo(fmt.Errorf("工作区 %s 回滚失败，未重新运行: %w", snap.WorkDir, err))
 		}
 		snap.AfterTree = tree
 		restored = append(restored, snap)
 	}
-	wake, err := h.rewindTopic(ch, msg, p)
-	if err != nil {
-		return nil, undo(err)
+	if err := h.rewindTopic(ch, msg, p); err != nil {
+		return undo(err)
 	}
-	return wake, nil
+	return nil
 }
 
 // Serialize with ACP completion and MCP publication. Invalidate live attempts
 // only after commit, before any driver close callback can run.
-func (h *Hub) rewindTopic(ch Channel, msg Message, edit EditRequest) ([]dirWaiter, error) {
+func (h *Hub) rewindTopic(ch Channel, msg Message, edit EditRequest) error {
 	h.finishMu.Lock()
 	defer h.finishMu.Unlock()
 	h.mu.Lock()
@@ -192,32 +196,32 @@ func (h *Hub) rewindTopic(ch Channel, msg Message, edit EditRequest) ([]dirWaite
 	topic := msg.TopicID
 	tx, err := h.store.db.Begin()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer tx.Rollback()
 	handles, err := json.Marshal(msg.Mentions)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	images, err := json.Marshal(msg.Images)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	res, err := tx.Exec(`UPDATE channel_messages SET text=?,mentions_json=?,images_json=? WHERE id=? AND channel_id=? AND topic_id=? AND sender_type='user' AND source=? AND status='done' AND text=?`, msg.Text, string(handles), string(images), msg.ID, ch.ID, topic, SourceCodeBayUI, edit.Original)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return nil, ErrNotFound
+		return ErrNotFound
 	}
 	// Never erase a new human request received after the confirmation opened.
 	if edit.ConfirmedThrough > 0 {
 		var newer bool
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_messages WHERE topic_id=? AND id>? AND sender_type IN ('user','external'))`, topic, edit.ConfirmedThrough).Scan(&newer); err != nil {
-			return nil, err
+			return err
 		}
 		if newer {
-			return nil, errors.New("话题收到新消息，请核对后重新确认")
+			return errors.New("话题收到新消息，请核对后重新确认")
 		}
 	}
 	// A queued user message can be newer than a still-running placeholder.
@@ -230,37 +234,37 @@ func (h *Hub) rewindTopic(ch Channel, msg Message, edit EditRequest) ([]dirWaite
 		if text, tools, dirty := snapshotCancelPayloadLocked(live); dirty {
 			raw, err := json.Marshal(tools)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if _, err = tx.Exec("UPDATE channel_messages SET text=?,tools_json=? WHERE topic_id=? AND id=? AND status='streaming'", text, string(raw), topic, live.activeMsgID); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	now := time.Now().UnixMilli()
 	if _, err = tx.Exec(cancelStreamingSQL+"topic_id=? AND id<?", MessageCancelled, now, MessageStreaming, topic, msg.ID); err != nil {
-		return nil, err
+		return err
 	}
 	// Artifact versions have a cascading foreign key to their original post.
 	// Keep only an invisible parent row, with no message payload or publication.
 	if _, err = tx.Exec(`DELETE FROM channel_publications WHERE topic=? AND message>?`, topic, msg.ID); err != nil {
-		return nil, err
+		return err
 	}
 	if _, err = tx.Exec(`UPDATE channel_messages SET status='archived',sender_type='system',text='',work_json='',tools_json='[]',images_json='[]',mentions_json='[]',error='',trigger_id=0 WHERE topic_id=? AND id>? AND id IN (SELECT message FROM channel_artifacts WHERE topic=?)`, topic, msg.ID, topic); err != nil {
-		return nil, err
+		return err
 	}
 	if _, err = tx.Exec(`DELETE FROM channel_messages WHERE topic_id=? AND id>? AND status!='archived'`, topic, msg.ID); err != nil {
-		return nil, err
+		return err
 	}
 	if _, err = tx.Exec(`DELETE FROM channel_turn_snapshots WHERE topic_id=? AND message_id>?`, topic, msg.ID); err != nil {
-		return nil, err
+		return err
 	}
 	if _, err = tx.Exec("DELETE FROM channel_topic_member_state WHERE topic_id=?", topic); err != nil {
-		return nil, err
+		return err
 	}
 	var verification string
 	if err = tx.QueryRow("SELECT verify_json FROM channel_topics WHERE id=?", topic).Scan(&verification); err != nil {
-		return nil, err
+		return err
 	}
 	var old Topic
 	decodeVerify(&old, verification)
@@ -268,20 +272,19 @@ func (h *Hub) rewindTopic(ch Channel, msg Message, edit EditRequest) ([]dirWaite
 		verification = ""
 	}
 	if _, err = tx.Exec("UPDATE channel_topics SET next_hint='',verify_json=?,status=?,updated_at=? WHERE id=?", verification, TopicOpen, now, topic); err != nil {
-		return nil, err
+		return err
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, err
+		return err
 	}
 	delete(h.paused, topic)
 	delete(h.autoTitles, topic)
-	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topic })
-	var wake []dirWaiter
 	for _, m := range ch.Members {
 		key := SessionKey(ch.ID, topic, m.ID)
-		stopStreamFlushLocked(h.live[key])
-		wake = append(wake, h.releaseWorkspaceLocked(key)...)
+		live := h.live[key]
+		stopStreamFlushLocked(live)
+		h.releaseMemberWorkspaceLocked(live)
 		h.live[key] = &memberLive{state: MemberIdle, mcpAttached: true, rewound: true}
 	}
-	return wake, nil
+	return nil
 }

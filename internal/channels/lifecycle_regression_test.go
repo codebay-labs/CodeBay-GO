@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,35 +41,89 @@ func TestSnapshotCancelDuringCapture(t *testing.T) {
 	}
 }
 
-func TestSnapshotCapturedBeforeLeaseRelease(t *testing.T) {
+func TestSnapshotCapturedBeforeWorkspaceMarkerRelease(t *testing.T) {
 	h, d, c, top, a, b := team(t)
 	ctx := context.Background()
 	b.WorkDir = a.WorkDir
 	if _, _, err := h.store.UpdateMember(b); err != nil {
 		t.Fatal(err)
 	}
+	h.SetWorkspaceIsolator(&fakeIsolator{})
 	snap := &lifecycleSnapshotter{}
 	h.SetSnapshotter(snap)
 	if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "start"); err != nil {
 		t.Fatal(err)
 	}
 	first, _ := d.pop()
+	var next TurnRequest
+	var popped bool
 	snap.onCapture = func() {
 		snap.onCapture = nil
 		if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "@qa next"); err != nil {
 			t.Fatal(err)
 		}
-		if rt := h.MemberStatus(c.ID, top.ID, b.ID); rt.State != MemberWaitingLock {
-			t.Errorf("writer during capture: %v", rt.State)
-		}
+		next, popped = d.pop()
 	}
 	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
 	s, err := h.store.GetTurnSnapshot(first.MessageID)
-	if err != nil || s.AfterTree != "tree-2" {
+	if err != nil || s.AfterTree == "" || s.AfterTree == s.BeforeTree {
 		t.Fatal(s, err)
 	}
-	if r, ok := d.pop(); !ok || r.Member.ID != b.ID {
-		t.Fatal("waiting writer not woken")
+	if !popped || next.Member.ID != b.ID || next.WorktreeBranch == "" || next.EffectiveWorkDir == a.WorkDir {
+		t.Fatalf("turn started during snapshot capture = %+v (ok=%v), want isolated worktree", next, popped)
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "done")
+	if len(h.activeDirs) != 0 {
+		t.Fatalf("active directories not released: %+v", h.activeDirs)
+	}
+}
+
+func TestRestoreRejectsActiveWriterInOtherTopic(t *testing.T) {
+	h, d, c, top, a, _ := team(t)
+	ctx := context.Background()
+	a.WorkDir = t.TempDir()
+	if _, _, err := h.store.UpdateMember(a); err != nil {
+		t.Fatal(err)
+	}
+	h.SetSnapshotter(&fakeSnapshotter{})
+	msg, err := h.SendUserMessage(ctx, c.ID, top.ID, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.pop()
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
+
+	other, err := h.store.CreateTopic(Topic{ChannelID: c.ID, Title: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.SendUserMessage(ctx, c.ID, other.ID, "active elsewhere"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.pop(); !ok {
+		t.Fatal("other topic turn not dispatched")
+	}
+	req := EditRequest{ChannelID: c.ID, TopicID: top.ID, MessageID: msg.ID, Original: msg.Text, Text: "@" + a.Handle + " retry", RevertWorkspace: true}
+	if _, err := h.EditAndRerun(ctx, req); err == nil || !strings.Contains(err.Error(), "正在使用") {
+		t.Fatalf("restore during active writer in other topic = %v, want workspace in use error", err)
+	}
+	if _, ok := d.pop(); ok {
+		t.Fatal("rejected edit dispatched a rerun")
+	}
+	h.OnTurnDone(ctx, c.ID, other.ID, a.ID, "done")
+	if _, err := h.EditAndRerun(ctx, req); err != nil {
+		t.Fatalf("restore after writer finished: %v", err)
+	}
+	if r, ok := d.pop(); !ok || r.Member.ID != a.ID {
+		t.Fatalf("rerun after restore = %+v (ok=%v)", r, ok)
+	}
+	if len(h.activeDirs) == 0 {
+		// The dispatched rerun must register its directory until it finishes.
+		t.Fatal("rerun did not track active directory")
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
+	if len(h.activeDirs) != 0 {
+		t.Fatalf("active directories not released: %+v", h.activeDirs)
 	}
 }
 
@@ -239,5 +294,186 @@ func TestSnapshotPartialFailureCompensates(t *testing.T) {
 	}
 	if _, ok := d.pop(); !ok {
 		t.Fatal("failed restore leaked lease")
+	}
+}
+
+func TestRestoreRejectsLegacyLeaseAndSharedWriterInOtherTopic(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode IsolationMode
+	}{
+		{name: "legacy-lease", mode: IsolationMode("lease")},
+		{name: "shared", mode: IsolationShared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, d, c, top, a, _ := team(t)
+			ctx := context.Background()
+			a.WorkDir = t.TempDir()
+			if _, _, err := h.store.UpdateMember(a); err != nil {
+				t.Fatal(err)
+			}
+			c.IsolationMode = tc.mode
+			updated, err := h.store.UpdateChannel(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if updated.IsolationMode != IsolationShared {
+				t.Fatalf("stored mode = %q, want normalized shared", updated.IsolationMode)
+			}
+			h.SetSnapshotter(&fakeSnapshotter{})
+			msg, err := h.SendUserMessage(ctx, c.ID, top.ID, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := d.pop(); !ok {
+				t.Fatal("first turn not dispatched")
+			}
+			h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
+
+			other, err := h.store.CreateTopic(Topic{ChannelID: c.ID, Title: "other"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.SendUserMessage(ctx, c.ID, other.ID, "active elsewhere"); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := d.pop(); !ok {
+				t.Fatal("other topic turn not dispatched")
+			}
+			req := EditRequest{ChannelID: c.ID, TopicID: top.ID, MessageID: msg.ID, Original: msg.Text, Text: "@" + a.Handle + " retry", RevertWorkspace: true}
+			if _, err := h.EditAndRerun(ctx, req); err == nil || !strings.Contains(err.Error(), "正在使用") {
+				t.Fatalf("restore with %s writer = %v, want workspace in use error", tc.name, err)
+			}
+			if _, ok := d.pop(); ok {
+				t.Fatal("rejected edit dispatched a rerun")
+			}
+			h.OnTurnDone(ctx, c.ID, other.ID, a.ID, "done")
+			if _, err := h.EditAndRerun(ctx, req); err != nil {
+				t.Fatalf("restore after writer finished: %v", err)
+			}
+			if r, ok := d.pop(); !ok || r.Member.ID != a.ID {
+				t.Fatalf("rerun after restore = %+v (ok=%v)", r, ok)
+			}
+			h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
+			if len(h.activeDirs) != 0 {
+				t.Fatalf("active directories not released: %+v", h.activeDirs)
+			}
+		})
+	}
+}
+
+type blockingRevertSnapshotter struct {
+	fakeSnapshotter
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingRevertSnapshotter) Revert(ctx context.Context, remote, dir, treeHash string) (string, error) {
+	s.once.Do(func() {
+		close(s.started)
+		<-s.release
+	})
+	return s.fakeSnapshotter.Revert(ctx, remote, dir, treeHash)
+}
+
+func TestRestoreInProgressRejectsNewSharedWrite(t *testing.T) {
+	h, d, c, top, a, _ := team(t)
+	ctx := context.Background()
+	a.WorkDir = t.TempDir()
+	if _, _, err := h.store.UpdateMember(a); err != nil {
+		t.Fatal(err)
+	}
+	c.IsolationMode = IsolationShared
+	if _, err := h.store.UpdateChannel(c); err != nil {
+		t.Fatal(err)
+	}
+	snap := &blockingRevertSnapshotter{started: make(chan struct{}), release: make(chan struct{})}
+	h.SetSnapshotter(snap)
+	msg, err := h.SendUserMessage(ctx, c.ID, top.ID, "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.pop(); !ok {
+		t.Fatal("original turn not dispatched")
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
+	other, err := h.store.CreateTopic(Topic{ChannelID: c.ID, Title: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.EditAndRerun(ctx, EditRequest{ChannelID: c.ID, TopicID: top.ID, MessageID: msg.ID, Original: msg.Text, Text: "@" + a.Handle + " retry", RevertWorkspace: true})
+		done <- err
+	}()
+	select {
+	case <-snap.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restore did not start")
+	}
+
+	if _, err := h.SendUserMessage(ctx, c.ID, other.ID, "during rollback"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.pop(); ok {
+		t.Fatal("write dispatched while workspace was restoring")
+	}
+	if rt := h.MemberStatus(c.ID, other.ID, a.ID); rt.State != MemberError || !strings.Contains(rt.LastError, "正在回滚") {
+		t.Fatalf("runtime during rollback = %+v, want rollback rejection", rt)
+	}
+	close(snap.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("restore after releasing snapshot: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("restore did not finish")
+	}
+	if r, ok := d.pop(); !ok || r.Member.ID != a.ID {
+		t.Fatalf("rerun after restore = %+v (ok=%v)", r, ok)
+	}
+	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
+	if len(h.activeDirs) != 0 {
+		t.Fatalf("active directories not released: %+v", h.activeDirs)
+	}
+}
+
+func TestStaleWorkspaceOwnerDoesNotClearNewClaim(t *testing.T) {
+	h, _, ch, top, a, _ := team(t)
+	ctx := context.Background()
+	a.WorkDir = t.TempDir()
+	if _, _, err := h.store.UpdateMember(a); err != nil {
+		t.Fatal(err)
+	}
+	ch.IsolationMode = IsolationShared
+	if _, err := h.store.UpdateChannel(ch); err != nil {
+		t.Fatal(err)
+	}
+	key := SessionKey(ch.ID, top.ID, a.ID)
+	oldClaim := h.acquireWorkspace(ctx, ch, top, a, key, false)
+	newClaim := h.acquireWorkspace(ctx, ch, top, a, key, false)
+	if oldClaim.err != nil || newClaim.err != nil || oldClaim.owner == "" || newClaim.owner == "" || oldClaim.owner == newClaim.owner {
+		t.Fatalf("claims = %+v / %+v, want distinct owners", oldClaim, newClaim)
+	}
+	h.mu.Lock()
+	h.releaseWorkspaceOwnerLocked(oldClaim.owner)
+	h.mu.Unlock()
+	dirKey := hostDirKey(a.Remote, a.WorkDir)
+	h.mu.Lock()
+	owners := h.activeDirs[dirKey].owners
+	_, hasOld := owners[oldClaim.owner]
+	_, hasNew := owners[newClaim.owner]
+	h.mu.Unlock()
+	if hasOld || !hasNew {
+		t.Fatalf("owners after stale release = %+v, want only new claim", owners)
+	}
+	h.mu.Lock()
+	h.releaseWorkspaceOwnerLocked(newClaim.owner)
+	h.mu.Unlock()
+	if len(h.activeDirs) != 0 {
+		t.Fatalf("active directories not released: %+v", h.activeDirs)
 	}
 }

@@ -151,7 +151,7 @@ func FromCommand(id, cid, tid string, c channels.SideCommand) Request {
 }
 func auth(p Principal) bool { return p.Key != "" && (p.Authorize == nil || p.Authorize()) }
 func active(r channels.SideRuntime) bool {
-	return r.State == channels.MemberRunning || r.State == channels.MemberNeedsInput || r.State == channels.MemberWaitingLock
+	return r.State == channels.MemberRunning || r.State == channels.MemberNeedsInput
 }
 func (e *Engine) members(ch channels.Channel, r Request, p Principal) ([]channels.Member, error) {
 	var matches, live, attention []channels.Member
@@ -279,8 +279,6 @@ func (e *Engine) snapshot(r Request, top channels.Topic, m channels.Member, p Pr
 		switch rt.State {
 		case channels.MemberNeedsInput:
 			out.Phase = "等待用户批准或输入"
-		case channels.MemberWaitingLock:
-			out.Phase = "等待工作目录锁"
 		case channels.MemberRunning:
 			var running *ToolStep
 			for i := len(out.Steps) - 1; i >= 0; i-- {

@@ -17,12 +17,11 @@ import (
 type MemberState string
 
 const (
-	MemberIdle        MemberState = "idle"
-	MemberRunning     MemberState = "running"
-	MemberNeedsInput  MemberState = "needs_input"
-	MemberWaitingLock MemberState = "waiting_lock"
-	MemberError       MemberState = "error"
-	MemberQuota       MemberState = "quota_exhausted"
+	MemberIdle       MemberState = "idle"
+	MemberRunning    MemberState = "running"
+	MemberNeedsInput MemberState = "needs_input"
+	MemberError      MemberState = "error"
+	MemberQuota      MemberState = "quota_exhausted"
 )
 
 // Label names a runtime state for the roster, so a member can tell whether the
@@ -33,8 +32,6 @@ func (s MemberState) Label() string {
 		return "执行中"
 	case MemberNeedsInput:
 		return "等待用户批准"
-	case MemberWaitingLock:
-		return "等待目录锁"
 	case MemberError:
 		return "上次出错"
 	case MemberQuota:
@@ -57,7 +54,6 @@ type MemberRuntime struct {
 	ToolCount        int
 	EffectiveWorkDir string
 	WorktreeBranch   string
-	LockHolder       string
 }
 
 // QueuedMemberMessage is one follow-up waiting behind a busy member.
@@ -132,7 +128,6 @@ type memberLive struct {
 	lastEventAt      time.Time
 	lastError        string
 	queue            []queuedTrigger
-	waiting          *queuedTrigger
 	deferred         []deferredDispatch
 	injectedRoster   int
 	injectedMember   int
@@ -148,7 +143,7 @@ type memberLive struct {
 	skippedMsgIDs    map[int64]bool
 	effectiveWorkDir string
 	worktreeBranch   string
-	lockHolder       string
+	workspaceOwner   string
 }
 
 // Hub coordinates channel persistence, per-topic member state machines,
@@ -168,8 +163,7 @@ type Hub struct {
 	finishMu   sync.Mutex
 	mu         sync.Mutex
 	live       map[string]*memberLive // SessionKey(chID, topicID, memID) -> runtime
-	dirOwners  map[string]dirLease    // hostDirKey -> active write lease
-	dirWaiters map[string][]dirWaiter // hostDirKey -> queued write turns
+	activeDirs map[string]dirActivity // hostDirKey -> active writer or rollback guard
 	paused     map[string]bool        // topicID -> auto-relay paused
 	autoTitles map[string]string      // topicID -> provisional title awaiting agent [[topic:...]] refinement
 	adapters   []ChannelAdapter
@@ -287,7 +281,6 @@ func (h *Hub) MemberStatus(channelID, topicID, memberID string) MemberRuntime {
 		Queue:            queue,
 		EffectiveWorkDir: m.effectiveWorkDir,
 		WorktreeBranch:   m.worktreeBranch,
-		LockHolder:       m.lockHolder,
 	}
 	if m.state == MemberRunning || m.state == MemberNeedsInput {
 		rt.StartedAt = m.started
@@ -346,7 +339,7 @@ func (h *Hub) topicMemberStates(channelID, topicID string, members []Member) map
 		if live := h.live[SessionKey(channelID, topicID, m.ID)]; live != nil {
 			out[m.ID] = live.state
 		}
-		if !h.store.quotaCooldown(m.ID).until.IsZero() && out[m.ID] != MemberRunning && out[m.ID] != MemberNeedsInput && out[m.ID] != MemberWaitingLock {
+		if !h.store.quotaCooldown(m.ID).until.IsZero() && out[m.ID] != MemberRunning && out[m.ID] != MemberNeedsInput {
 			out[m.ID] = MemberQuota
 		}
 	}
@@ -360,7 +353,7 @@ func (h *Hub) RunningCount() int {
 	defer h.mu.Unlock()
 	n := 0
 	for _, m := range h.live {
-		if m.state == MemberRunning || m.state == MemberNeedsInput || m.state == MemberWaitingLock {
+		if m.state == MemberRunning || m.state == MemberNeedsInput {
 			n++
 		}
 	}
@@ -374,7 +367,7 @@ func (h *Hub) TopicRunningCount(channelID, topicID string) int {
 	prefix := "chan:" + channelID + ":" + topicID + ":"
 	n := 0
 	for k, m := range h.live {
-		if strings.HasPrefix(k, prefix) && (m.state == MemberRunning || m.state == MemberNeedsInput || m.state == MemberWaitingLock) {
+		if strings.HasPrefix(k, prefix) && (m.state == MemberRunning || m.state == MemberNeedsInput) {
 			n++
 		}
 	}
@@ -389,7 +382,7 @@ func (h *Hub) ChannelRunningCount(channelID string) int {
 	prefix := "chan:" + channelID + ":"
 	n := 0
 	for k, m := range h.live {
-		if strings.HasPrefix(k, prefix) && (m.state == MemberRunning || m.state == MemberNeedsInput || m.state == MemberWaitingLock) {
+		if strings.HasPrefix(k, prefix) && (m.state == MemberRunning || m.state == MemberNeedsInput) {
 			n++
 		}
 	}
@@ -571,17 +564,15 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 	var cancelledMsgs []cancelledMsg
 	prefix := "chan:" + channelID + ":" + topicID + ":"
 
-	var wake []dirWaiter
 	h.mu.Lock()
 	h.paused[topicID] = true
-	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID })
 	for key, m := range h.live {
 		if !strings.HasPrefix(key, prefix) {
 			continue
 		}
 		text, tools, dirty := snapshotCancelPayloadLocked(m)
 		msgID, running := cancelLiveLocked(m)
-		wake = append(wake, h.releaseWorkspaceLocked(key)...)
+		h.releaseMemberWorkspaceLocked(m)
 		if !running {
 			continue
 		}
@@ -605,7 +596,6 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 		}
 		h.finalizeCancelledMessage(topicID, cm.id)
 	}
-	h.wakeDirWaiters(wake)
 	h.notifyReason(channelID, topicID, protocol.ReasonTurnCancelled)
 }
 
@@ -617,19 +607,6 @@ func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
 	m.queue = nil
 	m.deferred = nil
 	m.interrupting = false
-	if m.waiting != nil {
-		markQueuedSkippedLocked(m, []queuedTrigger{*m.waiting})
-		m.waiting = nil
-	}
-	if m.state == MemberWaitingLock {
-		m.state = MemberIdle
-		m.lockHolder = ""
-		m.attempt = ""
-		m.plan = nil
-		m.lastThought = ""
-		m.lastEventAt = time.Time{}
-		return 0, false
-	}
 	if m.state == MemberRunning || m.state == MemberNeedsInput {
 		msgID, running = m.activeMsgID, true
 		m.state = MemberIdle
@@ -723,22 +700,17 @@ func markQueuedSkippedLocked(m *memberLive, items []queuedTrigger) {
 // late events early-return on activeMsgID==0, so no relay continues from it.
 func (h *Hub) CancelMember(channelID, topicID, memberID string) {
 	key := SessionKey(channelID, topicID, memberID)
-	var wake []dirWaiter
 	h.mu.Lock()
-	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID && w.memberID == memberID })
 	var msgID int64
 	var running, dirty bool
 	var text string
 	var tools []ToolSummary
-	if m := h.live[key]; m != nil {
+	m := h.live[key]
+	if m != nil {
 		text, tools, dirty = snapshotCancelPayloadLocked(m)
 		msgID, running = cancelLiveLocked(m)
-		if m.state == MemberWaitingLock {
-			m.state = MemberIdle
-			m.lockHolder = ""
-		}
 	}
-	wake = h.releaseWorkspaceLocked(key)
+	h.releaseMemberWorkspaceLocked(m)
 	h.mu.Unlock()
 
 	if running && h.driver != nil {
@@ -750,7 +722,6 @@ func (h *Hub) CancelMember(channelID, topicID, memberID string) {
 		}
 		h.finalizeCancelledMessage(topicID, msgID)
 	}
-	h.wakeDirWaiters(wake)
 	h.notifyReason(channelID, topicID, protocol.ReasonTurnCancelled)
 }
 
@@ -770,9 +741,7 @@ func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
 	var items []cancelled
 	changed := false
 
-	var wake []dirWaiter
 	h.mu.Lock()
-	h.removeWaitersLocked(func(w dirWaiter) bool { return w.channelID == channelID && w.memberID == memberID })
 	for key, m := range h.live {
 		if !strings.HasPrefix(key, prefix) || !strings.HasSuffix(key, suffix) {
 			continue
@@ -784,7 +753,7 @@ func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
 		hadQueue := len(m.queue) > 0
 		text, tools, dirty := snapshotCancelPayloadLocked(m)
 		msgID, running := cancelLiveLocked(m)
-		wake = append(wake, h.releaseWorkspaceLocked(key)...)
+		h.releaseMemberWorkspaceLocked(m)
 		if hadQueue || running || msgID > 0 {
 			changed = true
 			items = append(items, cancelled{topicID: tid, msgID: msgID, running: running, dirty: dirty, text: text, tools: tools})
@@ -803,7 +772,6 @@ func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
 			h.finalizeCancelledMessage(it.topicID, it.msgID)
 		}
 	}
-	h.wakeDirWaiters(wake)
 	if changed {
 		h.notifyReason(channelID, "", protocol.ReasonTurnCancelled)
 	}
@@ -926,9 +894,9 @@ func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	h.store.clearQuotaCooldown(memberID)
-	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID && w.memberID == memberID })
-	wake := h.releaseWorkspaceLocked(key)
-	if m := h.live[key]; m != nil {
+	m := h.live[key]
+	h.releaseMemberWorkspaceLocked(m)
+	if m != nil {
 		text, tools, dirty := snapshotCancelPayloadLocked(m)
 		if m.activeMsgID != 0 {
 			if dirty {
@@ -946,26 +914,24 @@ func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 		h.driver.CloseMember(channelID, topicID, memberID)
 	}
 	err := h.store.ResetTopicMemberSession(topicID, memberID)
-	h.wakeDirWaiters(wake)
 	h.notifyReason(channelID, topicID, protocol.ReasonReset)
 	return err
 }
 
-// teardownTopicForClear stops live sessions, queued waiters, and workspace
-// leases belonging to topicID before its messages are cleared or archived.
-func (h *Hub) teardownTopicForClear(channelID, topicID string) ([]dirWaiter, error) {
+// teardownTopicForClear stops live sessions belonging to topicID before its
+// messages are cleared or archived.
+func (h *Hub) teardownTopicForClear(channelID, topicID string) error {
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var wake []dirWaiter
 	h.mu.Lock()
 	h.paused[topicID] = false
-	h.removeWaitersLocked(func(w dirWaiter) bool { return w.topicID == topicID })
 	for _, m := range ch.Members {
 		key := SessionKey(channelID, topicID, m.ID)
-		stopStreamFlushLocked(h.live[key])
-		wake = append(wake, h.releaseWorkspaceLocked(key)...)
+		live := h.live[key]
+		stopStreamFlushLocked(live)
+		h.releaseMemberWorkspaceLocked(live)
 		delete(h.live, key)
 	}
 	h.mu.Unlock()
@@ -974,21 +940,18 @@ func (h *Hub) teardownTopicForClear(channelID, topicID string) ([]dirWaiter, err
 			h.driver.CloseMember(channelID, topicID, m.ID)
 		}
 	}
-	return wake, nil
+	return nil
 }
 
 // ClearTopic clears all messages in topicID and resets every member's live ACP
 // session for this topic only (other topics in the channel remain untouched).
 func (h *Hub) ClearTopic(channelID, topicID string) error {
-	wake, err := h.teardownTopicForClear(channelID, topicID)
-	if err != nil {
+	if err := h.teardownTopicForClear(channelID, topicID); err != nil {
 		return err
 	}
 	if err := h.store.ClearTopicMessages(topicID); err != nil {
-		h.wakeDirWaiters(wake)
 		return err
 	}
-	h.wakeDirWaiters(wake)
 	h.notifyReason(channelID, topicID, protocol.ReasonReset)
 	return nil
 }
@@ -996,12 +959,10 @@ func (h *Hub) ClearTopic(channelID, topicID string) error {
 // ArchiveAndClearTopic snapshots topicID's messages into an archive and clears
 // the topic and its member sessions in one store transaction.
 func (h *Hub) ArchiveAndClearTopic(channelID, topicID, title string) (TopicArchive, error) {
-	wake, err := h.teardownTopicForClear(channelID, topicID)
-	if err != nil {
+	if err := h.teardownTopicForClear(channelID, topicID); err != nil {
 		return TopicArchive{}, err
 	}
 	arc, err := h.store.ArchiveAndClearTopic(channelID, topicID, title)
-	h.wakeDirWaiters(wake)
 	if err != nil {
 		return arc, err
 	}
@@ -1015,7 +976,7 @@ func (h *Hub) NotifyTopicDeleted(channelID, topicID string) {
 	h.closeTopicSessions(channelID, []string{topicID}, "chan:"+channelID+":"+topicID+":")
 }
 
-// NotifyChannelDeleted removes all sibling waiters before releasing any lease.
+// NotifyChannelDeleted closes all sibling sessions for a deleted channel.
 func (h *Hub) NotifyChannelDeleted(ch Channel) {
 	ids := make([]string, 0, len(ch.Topics))
 	for _, top := range ch.Topics {
@@ -1026,19 +987,16 @@ func (h *Hub) NotifyChannelDeleted(ch Channel) {
 
 func (h *Hub) closeTopicSessions(channelID string, topics []string, prefix string) {
 	var toClose []string
-	var wake []dirWaiter
 	h.mu.Lock()
 	for _, id := range topics {
 		delete(h.paused, id)
 		delete(h.autoTitles, id)
 	}
-	h.removeWaitersLocked(func(w dirWaiter) bool {
-		return strings.HasPrefix(SessionKey(w.channelID, w.topicID, w.memberID), prefix)
-	})
 	for key := range h.live {
 		if strings.HasPrefix(key, prefix) {
-			stopStreamFlushLocked(h.live[key])
-			wake = append(wake, h.releaseWorkspaceLocked(key)...)
+			live := h.live[key]
+			stopStreamFlushLocked(live)
+			h.releaseMemberWorkspaceLocked(live)
 			toClose = append(toClose, key)
 			delete(h.live, key)
 		}
@@ -1049,7 +1007,6 @@ func (h *Hub) closeTopicSessions(channelID string, topics []string, prefix strin
 			h.driver.CloseMember(channelID, topicID, memID)
 		}
 	}
-	h.wakeDirWaiters(wake)
 	h.notifyReason(channelID, "", protocol.ReasonReset)
 }
 
@@ -1060,14 +1017,13 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 	prefix := "chan:" + channelID + ":"
 	suffix := ":" + memberID
 	var topicIDs []string
-	var wake []dirWaiter
 	h.mu.Lock()
 	h.store.clearQuotaCooldown(memberID)
-	h.removeWaitersLocked(func(w dirWaiter) bool { return w.channelID == channelID && w.memberID == memberID })
 	for key := range h.live {
 		if strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix) {
-			text, tools, dirty := snapshotCancelPayloadLocked(h.live[key])
-			wake = append(wake, h.releaseWorkspaceLocked(key)...)
+			live := h.live[key]
+			text, tools, dirty := snapshotCancelPayloadLocked(live)
+			h.releaseMemberWorkspaceLocked(live)
 			if _, tid, _, ok := ParseSessionKey(key); ok {
 				topicIDs = append(topicIDs, tid)
 				if id := h.live[key].activeMsgID; id != 0 {
@@ -1086,7 +1042,6 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 			h.driver.CloseMember(channelID, tid, memberID)
 		}
 	}
-	h.wakeDirWaiters(wake)
 	h.notifyReason(channelID, "", protocol.ReasonReset)
 }
 
@@ -1184,7 +1139,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		live = &memberLive{state: MemberIdle, mcpAttached: true}
 		h.live[key] = live
 	}
-	if live.state == MemberRunning || live.state == MemberNeedsInput || live.state == MemberWaitingLock {
+	if live.state == MemberRunning || live.state == MemberNeedsInput {
 		if reuseMsgID > 0 {
 			h.mu.Unlock()
 			return fmt.Errorf("channels: member %s is still running", memberID)
@@ -1244,6 +1199,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	live.lastThought = ""
 	live.lastEventAt = time.Time{}
 	live.lastError = ""
+	live.workspaceOwner = ""
 	h.mu.Unlock()
 
 	resumeSessionID, lastSeen, err := h.store.GetTopicMemberState(topicID, memberID)
@@ -1393,40 +1349,20 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		extra += "\n[查阅结果，仅供参考，继续处理用户任务]\n" + found
 	}
 	var placeholder Message
-	claimTopic := topic
-	if queuedMsg != nil && queuedMsg.quotaHandoff != nil && effectiveIsolationMode(ch, topic) != IsolationShared {
-		claimTopic.IsolationMode = IsolationLease
-	}
-	claim := h.acquireWorkspace(ctx, ch, claimTopic, member, key, work.ReadOnly)
+	claim := h.acquireWorkspace(ctx, ch, topic, member, key, work.ReadOnly)
 	if claim.err != nil {
 		h.FailAttempt(channelID, topicID, memberID, attempt, claim.err.Error())
 		return claim.err
 	}
-	// Validate ownership and register the waiter under the same lock. The
-	// previous writer may have finished during worktree provisioning.
+	// Validate ownership under the same lock. The turn may have been
+	// cancelled while the workspace was being resolved.
 	h.mu.Lock()
 	if h.live[key] != live || live.attempt != attempt {
+		h.releaseWorkspaceOwnerLocked(claim.owner)
 		h.mu.Unlock()
 		return nil
 	}
-	if claim.waiting {
-		if owner, ok := h.dirOwners[claim.leaseKey]; ok && owner.sessionKey != key {
-			live.state = MemberWaitingLock
-			live.attempt = ""
-			live.lockHolder = owner.holder
-			live.effectiveWorkDir = claim.dir
-			live.worktreeBranch = ""
-			item := h.newTriggerLocked(hop, queuedMsg, reuseMsgID)
-			live.waiting = &item
-			h.enqueueDirWaiterLocked(claim.leaseKey, dirWaiter{
-				channelID: channelID, topicID: topicID, memberID: memberID, leaseKey: claim.leaseKey, item: live.waiting,
-			})
-			h.mu.Unlock()
-			h.emitEvent(ChangeEvent{Kind: ChangeMemberState, ChannelID: channelID, TopicID: topicID, MemberID: memberID})
-			return nil
-		}
-		h.dirOwners[claim.leaseKey] = dirLease{sessionKey: key, holder: member.Label()}
-	}
+	live.workspaceOwner = claim.owner
 	if reuseMsgID > 0 {
 		placeholder = Message{ID: reuseMsgID, Status: MessageStreaming}
 		// A retry keeps its card but may now run on a different agent.
@@ -1482,6 +1418,10 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 
 	h.mu.Lock()
 	if cur := h.live[key]; cur != live || cur.attempt != attempt || cur.state != MemberRunning {
+		h.releaseWorkspaceOwnerLocked(claim.owner)
+		if cur == live && live.workspaceOwner == claim.owner {
+			live.workspaceOwner = ""
+		}
 		h.mu.Unlock()
 		h.finalizeCancelledMessage(topicID, placeholder.ID)
 		return nil
@@ -1503,7 +1443,6 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		cur.hasActiveSession = true
 		cur.effectiveWorkDir = claim.dir
 		cur.worktreeBranch = claim.branch
-		cur.lockHolder = ""
 	}
 	h.mu.Unlock()
 
@@ -1591,20 +1530,13 @@ func (h *Hub) newTriggerLocked(hop int, msg *Message, reuseMsgID int64) queuedTr
 	return queuedTrigger{id: fmt.Sprintf("q%d", h.queueSeq), hop: hop, msg: msg, reuseMsgID: reuseMsgID}
 }
 
-// enqueue returns whether a live driver turn must be interrupted. A lease
-// waiter has no driver turn yet: change its payload without losing its place.
+// enqueue returns whether a live driver turn must be interrupted.
 func (m *memberLive) enqueue(item queuedTrigger, immediate bool) bool {
 	if !immediate {
 		m.queue = append(m.queue, item)
 		return false
 	}
-	if m.waiting != nil {
-		item, *m.waiting = *m.waiting, item
-	}
 	m.queue = append([]queuedTrigger{item}, m.queue...)
-	if m.state == MemberWaitingLock {
-		return false
-	}
 	m.interrupting = true
 	return true
 }
@@ -1632,7 +1564,7 @@ func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
 			}
 			item = q
 			live.queue = append(live.queue[:i], live.queue[i+1:]...)
-			if live.state == MemberRunning || live.state == MemberNeedsInput || live.state == MemberWaitingLock {
+			if live.state == MemberRunning || live.state == MemberNeedsInput {
 				interrupt = live.enqueue(item, true)
 			} else {
 				defer h.holdRunLocked(item.msg.scheduledRun())()
@@ -1934,7 +1866,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 		h.FailAttempt(channelID, topicID, memberID, attempt, "member removed")
 		return
 	}
-	// Capture while the turn still owns its write lease. Never hold the
+	// Capture before releasing the active directory marker. Never hold the
 	// hub or publication mutex during local Git or remote I/O.
 	var afterTree string
 	if snapper != nil && strings.TrimSpace(snapDir) != "" {
@@ -2022,7 +1954,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	m.plan = nil
 	m.lastThought = ""
 	m.lastEventAt = time.Time{}
-	wake := h.releaseWorkspaceLocked(key)
+	h.releaseMemberWorkspaceLocked(m)
 	adapters := append([]ChannelAdapter(nil), h.adapters...)
 	nextQueued := m.nextQueued(ch, topicID, memberID, w, paused, work)
 	if nextQueued != nil {
@@ -2057,7 +1989,6 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 			h.triggerMemberWith(ctx, d.channelID, d.topicID, d.targetID, msgCopy.Hop+1, &msgCopy, false)
 		}
 	}
-	h.wakeDirWaiters(wake)
 	reason := protocol.ReasonTurnComplete
 	if interrupted {
 		reason = protocol.ReasonTurnCancelled
@@ -2065,7 +1996,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	h.notifyEvent(ChangeEvent{Kind: ChangeMessage, ChannelID: channelID, TopicID: topicID, MemberID: memberID, MessageID: msgID, Reason: reason})
 }
 
-// Recheck autonomous requests on both member and directory queue exits.
+// Recheck autonomous requests when a member turn exits its queue.
 // Manual sends and explicit retries remain available while relay is paused.
 func (m *memberLive) nextQueued(ch Channel, topicID, memberID string, w Workspace, paused bool, completed WorkTurn) *queuedTrigger {
 	mode := ch.RelayMode(w.Mode)
@@ -2201,7 +2132,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	}
 	m.deferred = nil
 	m.interrupting = false
-	wake := h.releaseWorkspaceLocked(key)
+	h.releaseMemberWorkspaceLocked(m)
 	h.mu.Unlock()
 
 	// A startup failure can precede creation of the normal reply card.
@@ -2233,7 +2164,6 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 			CreatedAt:  time.Now(),
 		})
 	}
-	h.wakeDirWaiters(wake)
 	if next != nil {
 		h.runQueued(context.Background(), channelID, topicID, memberID, *next)
 	}

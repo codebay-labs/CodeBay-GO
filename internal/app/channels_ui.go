@@ -4708,7 +4708,7 @@ func memberStateColor(state channels.MemberState, enabled bool, p Palette) style
 	switch state {
 	case channels.MemberRunning:
 		return p.Brand
-	case channels.MemberNeedsInput, channels.MemberWaitingLock, channels.MemberQuota:
+	case channels.MemberNeedsInput, channels.MemberQuota:
 		return p.Amber
 	case channels.MemberError:
 		return p.Red
@@ -4738,8 +4738,6 @@ func memberRowTooltip(m channels.Member, rt channels.MemberRuntime, p Palette) s
 	stateLabel, _ := memberStateBadge(rt.State, p)
 	if !m.Enabled {
 		stateLabel = t("已停用", "Disabled")
-	} else if rt.State == channels.MemberWaitingLock && rt.LockHolder != "" {
-		stateLabel = fmt.Sprintf(t("等待目录锁 · %s", "Waiting lock · %s"), rt.LockHolder)
 	}
 	if rt.WorktreeBranch != "" {
 		lines = append(lines, t("隔离分支：", "Worktree: ")+rt.WorktreeBranch)
@@ -4760,8 +4758,6 @@ func memberStateBadge(state channels.MemberState, p Palette) (string, style.Colo
 		return t("执行中", "Running"), p.Brand
 	case channels.MemberNeedsInput:
 		return t("待审批", "Approval"), p.Amber
-	case channels.MemberWaitingLock:
-		return t("等待目录锁", "Waiting lock"), p.Amber
 	case channels.MemberQuota:
 		return t("额度不足", "Quota exhausted"), p.Amber
 	case channels.MemberError:

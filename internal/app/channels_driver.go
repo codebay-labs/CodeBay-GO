@@ -505,7 +505,7 @@ func (a *App) refreshDaemonRuntime() {
 }
 
 func isChannelStateActive(s channels.MemberState) bool {
-	return s == channels.MemberRunning || s == channels.MemberNeedsInput || s == channels.MemberWaitingLock
+	return s == channels.MemberRunning || s == channels.MemberNeedsInput
 }
 
 func (a *App) channelTopicRunningCount(channelID, topicID string) int {

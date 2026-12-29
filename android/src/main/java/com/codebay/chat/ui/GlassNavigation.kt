@@ -184,14 +184,17 @@ internal fun TabBar(state: ChatUiState, vm: ChatViewModel) {
                         Box {
                             UiIcon(if (selected) "${tab.icon}-filled" else tab.icon, 24.dp, tint, strokeWidth = 1.65f)
                             if (tab.screen == Screen.Home && total > 0) {
-                                Box(
-                                    Modifier.align(Alignment.TopEnd).offset(x = 11.dp, y = (-3).dp)
-                                        .heightIn(min = 16.dp).widthIn(min = 16.dp)
-                                        .background(palette.red, CircleShape).padding(horizontal = 4.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AppText("$total", color = Color.White, size = 10.sp, weight = FontWeight.SemiBold)
-                                }
+                                UnreadBadge(
+                                    count = total,
+                                    size = 16.dp,
+                                    fontSize = 10.sp,
+                                    background = palette.red,
+                                    contentColor = Color.White,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 10.dp, y = (-3).dp)
+                                        .testTag("unread-badge-tab"),
+                                )
                             }
                         }
                         AppText(tab.label, color = tint, size = 11.sp, weight = FontWeight.Medium, maxLines = 1)

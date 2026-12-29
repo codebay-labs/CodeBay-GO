@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -70,10 +71,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -87,6 +90,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -164,6 +168,56 @@ fun AppText(
         fontFamily = fontFamily,
         letterSpacing = letterSpacing,
     )
+}
+
+@Composable
+fun UnreadBadge(
+    count: Int,
+    size: Dp,
+    fontSize: TextUnit,
+    background: Color,
+    contentColor: Color,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+    modifier: Modifier = Modifier,
+) {
+    val label = ChatHelpers.unreadBadgeText(count)
+    val horizontalPadding = if (label.length > 1) 5.dp else 0.dp
+    val textStyle = TextStyle(
+        fontSize = fontSize,
+        lineHeight = fontSize,
+        fontWeight = fontWeight,
+        color = contentColor,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both,
+        ),
+    )
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = size, minHeight = size)
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val w = maxOf(placeable.width, placeable.height)
+                if (w == placeable.width) {
+                    layout(w, placeable.height) { placeable.place(0, 0) }
+                } else {
+                    val expanded = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                    layout(w, expanded.height) { expanded.place(0, 0) }
+                }
+            }
+            .clip(CircleShape)
+            .background(background)
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = textStyle,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 @Composable

@@ -712,17 +712,15 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AppText(Loc.t("消息", "Chats"), size = 27.sp, weight = FontWeight.Bold, letterSpacing = (-0.4f).sp)
                     if (unread > 0) {
-                        Box(
-                            Modifier
-                                .height(20.dp)
-                                .widthIn(min = 22.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.primarySoft)
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AppText("$unread", color = palette.primary, size = 12.sp, weight = FontWeight.Bold)
-                        }
+                        UnreadBadge(
+                            count = unread,
+                            size = 20.dp,
+                            fontSize = 12.sp,
+                            background = palette.primarySoft,
+                            contentColor = palette.primary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("unread-badge-total"),
+                        )
                     }
                     Row(
                         modifier = Modifier
@@ -924,12 +922,14 @@ private fun ConversationRow(conv: Conversation, state: ChatUiState, vm: ChatView
                 AppText(conv.time, color = palette.text3, size = 11.sp, maxLines = 1)
             }
             when {
-                conv.unread > 0 -> Box(
-                    Modifier.heightIn(min = 18.dp).widthIn(min = 18.dp).background(palette.red, CircleShape).padding(horizontal = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AppText("${conv.unread}", color = Color.White, size = 10.5.sp, weight = FontWeight.SemiBold)
-                }
+                conv.unread > 0 -> UnreadBadge(
+                    count = conv.unread,
+                    size = 18.dp,
+                    fontSize = 11.sp,
+                    background = palette.red,
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("unread-badge-conv-${conv.ref}"),
+                )
                 conv.verify.isNotEmpty() -> VerifyBadge(conv.verify)
                 conv.pinned -> AppText(Loc.t("置顶", "Pinned"), color = palette.text3, size = 10.5.sp)
             }
@@ -1474,12 +1474,14 @@ private fun TopicCard(topic: TopicView, state: ChatUiState, palette: Palette, vm
                 AppText(topic.time, color = palette.text3, size = 11.sp)
             }
             when {
-                topic.unread > 0 -> Box(
-                    Modifier.heightIn(min = 18.dp).widthIn(min = 18.dp).background(palette.red, CircleShape).padding(horizontal = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AppText("${topic.unread}", color = Color.White, size = 10.5.sp, weight = FontWeight.SemiBold)
-                }
+                topic.unread > 0 -> UnreadBadge(
+                    count = topic.unread,
+                    size = 18.dp,
+                    fontSize = 11.sp,
+                    background = palette.red,
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("unread-badge-topic-${topic.id}"),
+                )
                 topic.verify.isNotEmpty() -> VerifyBadge(topic.verify)
             }
         }

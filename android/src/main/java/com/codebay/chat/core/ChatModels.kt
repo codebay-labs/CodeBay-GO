@@ -260,6 +260,12 @@ object ChatHelpers {
 
     fun unreadTotal(state: ChatUiState): Int = state.convs.sumOf { it.unread }
 
+    fun unreadBadgeText(count: Int): String = when {
+        count > 99 -> "99+"
+        count > 0 -> count.toString()
+        else -> "0"
+    }
+
     fun rebuildDirectory(members: Map<String, MemberView>): List<MemberView> {
         data class Entry(var member: MemberView, val aliases: LinkedHashSet<String>)
         val entries = LinkedHashMap<String, Entry>()

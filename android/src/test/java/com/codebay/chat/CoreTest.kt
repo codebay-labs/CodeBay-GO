@@ -46,6 +46,17 @@ class CoreTest {
     }
 
     @Test
+    fun unreadBadgeTextBoundaries() {
+        assertEquals("0", ChatHelpers.unreadBadgeText(0))
+        assertEquals("1", ChatHelpers.unreadBadgeText(1))
+        assertEquals("9", ChatHelpers.unreadBadgeText(9))
+        assertEquals("10", ChatHelpers.unreadBadgeText(10))
+        assertEquals("99", ChatHelpers.unreadBadgeText(99))
+        assertEquals("99+", ChatHelpers.unreadBadgeText(100))
+        assertEquals("99+", ChatHelpers.unreadBadgeText(12345))
+    }
+
+    @Test
     fun parsesStrictInvite() {
         val parsed = Bridge.parseInvite(invite)
         assertEquals("100.64.0.1:8787", parsed.endpoint)

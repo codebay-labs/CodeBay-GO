@@ -74,6 +74,7 @@ private object FakeServer {
     @Volatile var holdSend: CountDownLatch? = null
     @Volatile var emptyChat = false
     @Volatile var status = 200
+    @Volatile var previewId = 1L
     val mainThreadRequests = AtomicInteger(0)
     val inboxFailures = AtomicInteger(0)
     val messagesFailures = AtomicInteger(0)
@@ -101,6 +102,7 @@ private object FakeServer {
         holdSend = null
         emptyChat = false
         status = 200
+        previewId = 1L
         mainThreadRequests.set(0)
         inboxFailures.set(0)
         messagesFailures.set(0)
@@ -148,7 +150,7 @@ private object FakeServer {
                     check(payload == "{}" && requestMethod == "POST")
                     """{"ok":true}"""
                 }
-                "inbox" -> """{"self_avatar":"portrait:14","groups":[$group,$second],"topics":{"g":[{"id":"a","kind":"feature","is_main":true},{"id":"t0","title":"Feature topic","kind":"feature","status":"open"}]},"previews":{"a":{"id":1,"text":"hello","created_at":1700000000000}}}"""
+                "inbox" -> """{"self_avatar":"portrait:14","groups":[$group,$second],"topics":{"g":[{"id":"a","kind":"feature","is_main":true},{"id":"t0","title":"Feature topic","kind":"feature","status":"open"}]},"previews":{"a":{"id":$previewId,"text":"hello","created_at":1700000000000}}}"""
                 "messages" -> if (requestMethod == "POST") {
                     val json = com.codebay.chat.core.Json.parse(payload) as com.codebay.chat.core.JValue.Obj
                     sent = json.string("text")
@@ -302,6 +304,40 @@ class ChatCheck {
         }
         waitTag("screen-home")
         rule.onNodeWithTag("tab-messages").assertIsSelected()
+    }
+
+    @Test
+    fun unreadBadgesKeepRoundGeometry() {
+        try {
+            rule.runOnIdle {
+                vm.openScan()
+                vm.submitQr(FakeServer.QR)
+            }
+            waitTag("screen-home")
+            waitText("hello")
+            FakeServer.previewId = 2L
+            rule.runOnIdle { vm.refreshAction() }
+            val tags = listOf("unread-badge-conv-g", "unread-badge-tab", "unread-badge-total")
+            for (tag in tags) {
+                rule.waitUntil(8000) {
+                    rule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            rule.waitForIdle()
+            val d = rule.activity.resources.displayMetrics.density
+            for (tag in tags) {
+                val badge = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                check(badge.width >= badge.height - 0.5f) {
+                    "$tag stretched vertically: ${badge.width / d}x${badge.height / d}dp"
+                }
+                check(kotlin.math.abs(badge.width - badge.height) <= 1f) {
+                    "$tag not circular: ${badge.width / d}x${badge.height / d}dp"
+                }
+            }
+        } finally {
+            FakeServer.previewId = 1L
+            FakeServer.reset()
+        }
     }
 
     @Test

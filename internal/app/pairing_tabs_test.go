@@ -64,10 +64,16 @@ func TestPairingPanelTabsKeepQRWrapLongValuesAndCopyRaw(tst *testing.T) {
 		tst.Fatal("switching tabs must not reset or rebuild the QR code")
 	}
 	// Long values wrap within the panel instead of pushing controls outside it.
-	if rect, ok := tt.Find(longRelay); ok {
+	displayRelay := wrapPairingDisplay(longRelay, 34)
+	if strings.Count(displayRelay, "\n") == 0 {
+		tst.Fatal("long relay address should wrap across lines")
+	}
+	if rect, ok := tt.Find(displayRelay); ok {
 		if rect.X+rect.W > 484 {
 			tst.Fatalf("long relay value overflows panel: %+v", rect)
 		}
+	} else {
+		tst.Fatalf("wrapped long relay value not shown: %q", displayRelay)
 	}
 	if err := tt.Click(t("复制", "Copy")); err != nil {
 		tst.Fatalf("copy long relay: %v", err)
@@ -76,12 +82,23 @@ func TestPairingPanelTabsKeepQRWrapLongValuesAndCopyRaw(tst *testing.T) {
 		tst.Fatalf("relay clipboard = %q, want raw %q", got, longRelay)
 	}
 	// Copy raw fingerprint remains intact even though displayed across lines.
-	fpRect, ok := tt.Find(fingerprint)
+	displayFP := wrapPairingDisplay(fingerprint, 28)
+	if strings.Count(displayFP, "\n") < 2 {
+		tst.Fatalf("fingerprint should wrap to multiple lines: %q", displayFP)
+	}
+	fpRect, ok := tt.Find(displayFP)
 	if !ok {
-		tst.Fatal("fingerprint value not shown")
+		tst.Fatal("wrapped fingerprint value not shown")
 	}
 	if fpRect.X+fpRect.W > 484 {
 		tst.Fatalf("fingerprint overflows panel: %+v", fpRect)
+	}
+	labelRect, ok := tt.Find(t("证书指纹（SHA-256）", "Certificate fingerprint (SHA-256)"))
+	if !ok {
+		tst.Fatal("fingerprint label not shown")
+	}
+	if fpRect.H <= labelRect.H*2 {
+		tst.Fatalf("fingerprint text height %v should span multiple lines (label height %v)", fpRect.H, labelRect.H)
 	}
 	clip := ui.Point{X: fpRect.X + fpRect.W + 32, Y: fpRect.Y + fpRect.H/2}
 	tt.ClickAt(clip)

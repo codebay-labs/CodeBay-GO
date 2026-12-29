@@ -30,6 +30,7 @@ class ChatRepository private constructor(
         val primary: Bridge?,
         val direct: Bridge?,
         val mode: RouteMode,
+        val preference: RoutePreference,
     )
 
     private val lock = Any()
@@ -189,7 +190,7 @@ class ChatRepository private constructor(
         if (legacyCall != null) return legacyCall(action, args)
         val client = transport ?: throw HttpFailure(401)
         val snapshot = synchronized(lock) {
-            Snapshot(generation, primary, direct, mode)
+            Snapshot(generation, primary, direct, mode, preference)
         }
         val primaryBridge = snapshot.primary ?: throw HttpFailure(401)
         val write = action in WRITE_ACTIONS
@@ -212,6 +213,51 @@ class ChatRepository private constructor(
                 clearDirectLocked(snapshot.generation, "disconnected")
                 if (write) throw RouteWriteUncertainException(io)
                 return callCandidates(client, snapshot.generation, action, args, false, "disconnected")
+            }
+        }
+        if (!write && snapshot.preference == RoutePreference.Auto && directBridge != null) {
+            val primaryFailure = try {
+                return callCandidates(client, snapshot.generation, action, args, false)
+            } catch (failure: Exception) {
+                if (failure is HttpFailure && failure.status == 401) throw failure
+                failure
+            }
+            val stillEligible = synchronized(lock) {
+                generation == snapshot.generation &&
+                    preference == RoutePreference.Auto &&
+                    primary == primaryBridge &&
+                    direct == directBridge
+            }
+            if (!stillEligible) throw primaryFailure
+            try {
+                val result = client.call(directBridge, action, args)
+                synchronized(lock) {
+                    if (generation == snapshot.generation &&
+                        preference == RoutePreference.Auto &&
+                        direct == directBridge
+                    ) {
+                        mode = RouteMode.LanDirect
+                        reason = ""
+                        probeFailures = 0
+                        nextProbeAt = 0L
+                        publishLocked()
+                    }
+                }
+                return result
+            } catch (directFailure: HttpFailure) {
+                if (directFailure.status == 401) {
+                    val revoked = confirmRevokedViaRelay(client, primaryBridge)
+                    if (revoked == true) {
+                        clearDirectLocked(snapshot.generation, "auth_rejected")
+                        throw directFailure
+                    }
+                    clearDirectLocked(snapshot.generation, "auth_rejected")
+                    return client.call(primaryBridge, action, args)
+                }
+                throw directFailure
+            } catch (directFailure: IOException) {
+                clearDirectLocked(snapshot.generation, "disconnected")
+                throw directFailure
             }
         }
         return callCandidates(client, snapshot.generation, action, args, write)
@@ -338,6 +384,7 @@ class ChatRepository private constructor(
         probeMutex.withLock {
             val candidate = synchronized(lock) {
                 if (preference != RoutePreference.Auto) return false
+                if (direct?.address == service.endpoint) return true
                 val info = directInfo ?: return false
                 val currentPrimary = primary ?: return false
                 if (!DirectRouting.matches(service, info)) return false
@@ -363,10 +410,14 @@ class ChatRepository private constructor(
                 if (generation != gen) return false
                 if (ok) {
                     direct = pinned
-                    mode = RouteMode.LanDirect
-                    reason = ""
                     probeFailures = 0
                     nextProbeAt = 0L
+                    if (mode == RouteMode.Lan || mode == RouteMode.LanDirect) {
+                        mode = RouteMode.LanDirect
+                        reason = ""
+                    } else if (mode == RouteMode.Relay && reason == "probe_failed") {
+                        reason = ""
+                    }
                     publishLocked()
                     return true
                 }

@@ -866,9 +866,24 @@ func (a *App) pairingQRCard(st *pairingUIState) {
 }
 
 func wrapPairingDisplay(value string, width int) string {
-	// Layout wrapping is constrained by the caller's fill width and MinWidth(0);
-	// the raw value stays intact so copy actions and accessibility text match it.
-	return value
+	// Insert hard breaks for long unbroken values (addresses, fingerprints and
+	// codes) so they never overflow the card; copy actions keep the raw value.
+	if width <= 0 {
+		return value
+	}
+	runes := []rune(value)
+	if len(runes) <= width {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value) + len(runes)/width)
+	for i, r := range runes {
+		if i > 0 && i%width == 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func (a *App) pairingCopyValueRow(label, value, display string, width int) {

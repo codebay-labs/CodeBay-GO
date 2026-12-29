@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -70,7 +71,7 @@ func TestKotlinAndroidClientInterop(t *testing.T) {
 	server := httptest.NewTLSServer(NewServer("shared-key"))
 	defer server.Close()
 	cert, fingerprint := testDesktopCert(t)
-	var gotProbe, gotPair, gotDenied int
+	var gotProbe, gotPair, gotInbox, gotDirect, gotMessagesRead, gotMessagesWrite, gotDenied int
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, readErr := io.ReadAll(r.Body)
 		if readErr != nil {
@@ -95,6 +96,51 @@ func TestKotlinAndroidClientInterop(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/v1/inbox":
+			gotInbox++
+			if r.Method != http.MethodGet || len(body) != 0 || r.URL.RawQuery != "" {
+				t.Errorf("unexpected inbox request: %s query=%q len=%d", r.Method, r.URL.RawQuery, len(body))
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"inbox":true}`))
+		case "/v1/direct":
+			gotDirect++
+			if r.Method != http.MethodGet || len(body) != 0 || r.URL.RawQuery != "" {
+				t.Errorf("unexpected direct request: %s query=%q len=%d", r.Method, r.URL.RawQuery, len(body))
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"direct":true}`))
+		case "/v1/messages":
+			switch r.Method {
+			case http.MethodGet:
+				gotMessagesRead++
+				if len(body) != 0 || r.URL.Query().Get("group_id") != "g1" ||
+					r.URL.Query().Get("topic_id") != "t1" || r.URL.Query().Get("before") != "9" {
+					t.Errorf("unexpected messages GET: query=%q len=%d", r.URL.RawQuery, len(body))
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"messages":[],"has_more":false}`))
+			case http.MethodPost:
+				gotMessagesWrite++
+				var payload map[string]any
+				if json.Unmarshal(body, &payload) != nil || payload["group_id"] != "g1" ||
+					payload["topic_id"] != "t1" || payload["text"] != "hello" || len(payload) != 3 {
+					t.Errorf("unexpected messages POST body %q", string(body))
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"written":true}`))
+			default:
+				t.Errorf("unexpected messages method %s", r.Method)
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
 		case "/v1/denied":
 			gotDenied++
 			w.WriteHeader(http.StatusUnauthorized)
@@ -127,7 +173,9 @@ func TestKotlinAndroidClientInterop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Kotlin relay probe failed: %v\n%s", err, out)
 	}
-	if gotProbe == 0 || gotPair < 2 || gotDenied < 2 {
-		t.Fatalf("probe did not exercise all endpoints: probe=%d pair=%d denied=%d", gotProbe, gotPair, gotDenied)
+	if gotProbe == 0 || gotPair < 2 || gotInbox < 2 || gotDirect != 1 ||
+		gotMessagesRead != 1 || gotMessagesWrite != 1 || gotDenied < 2 {
+		t.Fatalf("probe did not exercise all endpoints: probe=%d pair=%d inbox=%d direct=%d read=%d write=%d denied=%d",
+			gotProbe, gotPair, gotInbox, gotDirect, gotMessagesRead, gotMessagesWrite, gotDenied)
 	}
 }

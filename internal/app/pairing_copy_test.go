@@ -32,11 +32,11 @@ func TestPairingPopoverCopiesRelayAddressAndShowsCode(tst *testing.T) {
 	fullRelay := "https://relay.example.com/r/relay123"
 	joined := strings.Join(tt.Texts(), "\n")
 	for _, want := range []string{
-		fullRelay,
-		code,
+		wrapPairingDisplay(fullRelay, 34),
+		wrapPairingDisplay(code, 28),
 		t("中继地址", "Relay address"),
 		t("证书指纹（SHA-256）", "Certificate fingerprint (SHA-256)"),
-		snap.RelayFingerprint,
+		wrapPairingDisplay(snap.RelayFingerprint, 28),
 		t("一次性配对码", "One-time pairing code"),
 		t("手动复制连接信息", "Copy connection details"),
 	} {
@@ -138,7 +138,7 @@ func TestPairingPopoverHidesCodeWhenNotActive(tst *testing.T) {
 			tst.Fatalf("pairing UI rendered code label while inactive; texts = %q", joined)
 		}
 	}
-	if !strings.Contains(joined, "https://relay.example.com/r/relay123") {
+	if !strings.Contains(joined, wrapPairingDisplay("https://relay.example.com/r/relay123", 34)) {
 		tst.Fatalf("pairing UI missing relay address; texts = %q", joined)
 	}
 	tt.Key(0, ui.KeyEscape)

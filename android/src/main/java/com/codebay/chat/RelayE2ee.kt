@@ -568,16 +568,15 @@ internal object RelayE2ee {
         try {
             channel = RelayTlsChannel(ws, host, port, fingerprint)
             val body = payload?.let { Json.stringify(it).toByteArray(Charsets.UTF_8) }
+            val method = if (body != null) "POST" else "GET"
             val head = buildString {
-                append("POST /v1/").append(path).append(" HTTP/1.1\r\n")
+                append(method).append(" /v1/").append(path).append(" HTTP/1.1\r\n")
                 append("Host: codebay.local\r\n")
                 append("Authorization: Bearer ").append(token).append("\r\n")
                 append("Accept: application/json\r\n")
                 if (body != null) {
                     append("Content-Type: application/json\r\n")
                     append("Content-Length: ").append(body.size).append("\r\n")
-                } else {
-                    append("Content-Length: 0\r\n")
                 }
                 append("Connection: close\r\n\r\n")
             }

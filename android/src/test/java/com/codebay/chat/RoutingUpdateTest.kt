@@ -13,6 +13,7 @@ import com.codebay.chat.core.Json
 import com.codebay.chat.core.LanService
 import com.codebay.chat.core.Route
 import com.codebay.chat.core.RouteMode
+import com.codebay.chat.core.RoutePreference
 import com.codebay.chat.core.RouteStatus
 import com.codebay.chat.core.RouteWriteUncertainException
 import com.codebay.chat.core.UpdateClient
@@ -481,7 +482,7 @@ class RoutingUpdateTest {
     }
 
     @Test
-    fun repositoryResolvesDirectInfoSwitchesAndFallsBackSafely() = runBlocking {
+    fun repositoryResolvesDirectInfoKeepsRelayPriorityAndFallsBackSafely() = runBlocking {
         val transport = FakeTransport()
         val routes = mutableListOf<RouteStatus>()
         val repo = directReadyRepository(transport, routes)
@@ -496,10 +497,43 @@ class RoutingUpdateTest {
         assertEquals(RouteMode.Relay, repo.routeStatus().mode)
         assertEquals(info, repo.resolveDirectInfo())
         assertTrue(repo.probeDirect(service()))
+        // Auto priority is Tailscale -> Relay -> LAN: a working relay is not preempted.
+        assertEquals(RouteMode.Relay, repo.routeStatus().mode)
+        assertEquals("", repo.routeStatus().reason)
+        assertFalse(routes.contains(RouteStatus(RouteMode.LanDirect, "")))
+        assertEquals(0L, repo.nextProbeWaitMs())
+
+        transport.calls.clear()
+        transport.handler = { bridge, action, _ ->
+            when {
+                bridge.address == relay && action == "messages" ->
+                    Json.parse("""{"messages":[{"id":6,"sender":"Dev","text":"relay"}],"has_more":false}""")
+                else -> throw AssertionError("unexpected $action ${bridge.address}")
+            }
+        }
+        val relayPage = repo.fetchPage(Route("g", "t"), 0, { true })
+        assertEquals(listOf(6L), relayPage!!.messages.map { it.id })
+        assertEquals(listOf(relay to "messages"), transport.calls)
+        assertEquals(RouteMode.Relay, repo.routeStatus().mode)
+
+        // When the relay fails, the verified LAN direct route is used as fallback.
+        transport.calls.clear()
+        transport.handler = { bridge, action, _ ->
+            when {
+                bridge.address == relay && action == "messages" -> throw IOException("relay down")
+                bridge.address == directEndpoint && action == "messages" ->
+                    Json.parse("""{"messages":[{"id":7,"sender":"Dev","text":"hi"}],"has_more":false}""")
+                else -> throw AssertionError("unexpected $action ${bridge.address}")
+            }
+        }
+        val page = repo.fetchPage(Route("g", "t"), 0, { true })
+        assertEquals(listOf(7L), page!!.messages.map { it.id })
+        assertEquals(
+            listOf(relay to "messages", directEndpoint to "messages"),
+            transport.calls,
+        )
         assertEquals(RouteMode.LanDirect, repo.routeStatus().mode)
         assertEquals("", repo.routeStatus().reason)
-        assertTrue(routes.contains(RouteStatus(RouteMode.LanDirect, "")))
-        assertEquals(0L, repo.nextProbeWaitMs())
 
         // Direct read failure falls back to the relay once and schedules a reprobe.
         transport.calls.clear()
@@ -507,12 +541,12 @@ class RoutingUpdateTest {
             when {
                 bridge.address == directEndpoint && action == "messages" -> throw IOException("direct down")
                 bridge.address == relay && action == "messages" ->
-                    Json.parse("""{"messages":[{"id":7,"sender":"Dev","text":"hi"}],"has_more":false}""")
+                    Json.parse("""{"messages":[{"id":8,"sender":"Dev","text":"relay"}],"has_more":false}""")
                 else -> throw AssertionError("unexpected $action ${bridge.address}")
             }
         }
-        val page = repo.fetchPage(Route("g", "t"), 0, { true })
-        assertEquals(listOf(7L), page!!.messages.map { it.id })
+        val fallbackPage = repo.fetchPage(Route("g", "t"), 0, { true })
+        assertEquals(listOf(8L), fallbackPage!!.messages.map { it.id })
         assertEquals(
             listOf(directEndpoint to "messages", relay to "messages"),
             transport.calls,
@@ -540,6 +574,19 @@ class RoutingUpdateTest {
         }
         repo.resolveDirectInfo()
         assertTrue(repo.probeDirect(service()))
+        assertEquals(RouteMode.Relay, repo.routeStatus().mode)
+
+        // A relay read failure switches to the verified direct route.
+        transport.calls.clear()
+        transport.handler = { bridge, action, _ ->
+            when {
+                bridge.address == relay && action == "messages" -> throw IOException("relay down")
+                bridge.address == directEndpoint && action == "messages" ->
+                    Json.parse("""{"messages":[],"has_more":false}""")
+                else -> throw AssertionError("unexpected $action ${bridge.address}")
+            }
+        }
+        repo.fetchPage(Route("g", "t"), 0, { true })
         assertEquals(RouteMode.LanDirect, repo.routeStatus().mode)
 
         transport.calls.clear()
@@ -564,11 +611,16 @@ class RoutingUpdateTest {
             when {
                 bridge.address == relay && action == "direct" -> Json.parse(directJson())
                 bridge.address == directEndpoint && action == "inbox" -> Json.parse("{}")
+                bridge.address == relay && action == "messages" -> throw IOException("relay down")
+                bridge.address == directEndpoint && action == "messages" ->
+                    Json.parse("""{"messages":[],"has_more":false}""")
                 else -> throw AssertionError("unexpected $action ${bridge.address}")
             }
         }
         repo.resolveDirectInfo()
         assertTrue(repo.probeDirect(service()))
+        repo.fetchPage(Route("g", "t"), 0, { true })
+        assertEquals(RouteMode.LanDirect, repo.routeStatus().mode)
 
         transport.calls.clear()
         transport.handler = { bridge, action, _ ->
@@ -594,12 +646,17 @@ class RoutingUpdateTest {
             when {
                 bridge.address == relay && action == "direct" -> Json.parse(directJson())
                 bridge.address == directEndpoint && action == "inbox" -> Json.parse("{}")
+                bridge.address == relay && action == "messages" -> throw IOException("relay down")
+                bridge.address == directEndpoint && action == "messages" ->
+                    Json.parse("""{"messages":[],"has_more":false}""")
                 else -> throw AssertionError("unexpected $action ${bridge.address}")
             }
         }
         repo.updatePairing(Bridge.restore(relay, token, fingerprint))
         repo.resolveDirectInfo()
         assertTrue(repo.probeDirect(service()))
+        repo.fetchPage(Route("g", "t"), 0, { true })
+        assertEquals(RouteMode.LanDirect, repo.routeStatus().mode)
         transport.calls.clear()
         transport.handler = { bridge, action, _ ->
             when {
@@ -622,6 +679,75 @@ class RoutingUpdateTest {
         )
         assertEquals(RouteMode.Relay, repo.routeStatus().mode)
         assertEquals("auth_rejected", repo.routeStatus().reason)
+    }
+
+    @Test
+    fun repositoryAutoPriorityAndExplicitPreferenceAreNotHijackedByDirectProbe() = runBlocking {
+        val transport = FakeTransport()
+        val repo = ChatRepository(transport) { }
+        val tailscale = "100.101.102.103:9443"
+        val candidates = listOf(
+            PairRoute(PairRouteKind.Lan, directEndpoint),
+            PairRoute(PairRouteKind.Relay, relay),
+            PairRoute(PairRouteKind.Tailscale, tailscale),
+        )
+
+        // Auto with Tailscale and Relay present starts on Tailscale and never probes LAN.
+        repo.updatePairing(Bridge.restore(tailscale, token), candidates, RoutePreference.Auto, fingerprint)
+        assertEquals(RouteMode.Tailscale, repo.routeStatus().mode)
+        assertNull(repo.resolveDirectInfo())
+        assertFalse(repo.probeDirect(service()))
+
+        // Auto with Relay and LAN present stays on Relay while it works, even after a LAN probe.
+        val relayLan = candidates.filter { it.kind != PairRouteKind.Tailscale }
+        repo.updatePairing(Bridge.restore(relay, token, fingerprint), relayLan, RoutePreference.Auto, fingerprint)
+        assertEquals(RouteMode.Relay, repo.routeStatus().mode)
+        transport.handler = { bridge, action, _ ->
+            when {
+                bridge.address == relay && action == "direct" -> Json.parse(directJson())
+                bridge.address == directEndpoint && action == "inbox" -> Json.parse("{}")
+                bridge.address == relay && action == "messages" ->
+                    Json.parse("""{"messages":[],"has_more":false}""")
+                else -> throw AssertionError("unexpected $action ${bridge.address}")
+            }
+        }
+        assertNotNull(repo.resolveDirectInfo())
+        assertTrue(repo.probeDirect(service()))
+        assertEquals(RouteMode.Relay, repo.routeStatus().mode)
+        transport.calls.clear()
+        repo.fetchPage(Route("g", "t"), 0, { true })
+        assertEquals(emptyList<Pair<String, String>>(), transport.calls.filter { it.first == directEndpoint })
+
+        // Explicit Relay preference never resolves or probes direct and always uses relay.
+        repo.updatePairing(Bridge.restore(relay, token, fingerprint), candidates, RoutePreference.Relay, fingerprint)
+        transport.calls.clear()
+        transport.handler = { bridge, action, _ ->
+            when {
+                bridge.address == relay && action == "messages" ->
+                    Json.parse("""{"messages":[],"has_more":false}""")
+                else -> throw AssertionError("unexpected $action ${bridge.address}")
+            }
+        }
+        assertNull(repo.resolveDirectInfo())
+        assertFalse(repo.probeDirect(service()))
+        repo.fetchPage(Route("g", "t"), 0, { true })
+        assertEquals(listOf(relay to "messages"), transport.calls)
+
+        // Explicit LAN preference stays on LAN and never upgrades to mDNS direct.
+        repo.updatePairing(Bridge.restore(tailscale, token), candidates, RoutePreference.Lan, fingerprint)
+        assertEquals(RouteMode.Lan, repo.routeStatus().mode)
+        transport.calls.clear()
+        transport.handler = { bridge, action, _ ->
+            when {
+                bridge.address == directEndpoint && action == "messages" ->
+                    Json.parse("""{"messages":[],"has_more":false}""")
+                else -> throw AssertionError("unexpected $action ${bridge.address}")
+            }
+        }
+        assertNull(repo.resolveDirectInfo())
+        assertFalse(repo.probeDirect(service()))
+        repo.fetchPage(Route("g", "t"), 0, { true })
+        assertEquals(listOf(directEndpoint to "messages"), transport.calls)
     }
 
     @Test

@@ -43,6 +43,36 @@ public class KotlinRelayProbe {
         RelayE2ee.INSTANCE.requestJson(
             endpoint, fingerprint, "testtoken", "pair", Map.of(), 5000, 8000);
 
+        // Read paths pass a null payload and must use GET with no request body.
+        var inbox = RelayE2ee.INSTANCE.execute(
+            endpoint, fingerprint, "testtoken", "inbox", null, 5000, 8000);
+        if (inbox.getStatus() != 200 ||
+            !new String(inbox.getBody(), StandardCharsets.UTF_8).equals("{\"inbox\":true}")) {
+            throw new Exception("inbox GET response " + inbox.getStatus());
+        }
+        RelayE2ee.INSTANCE.requestJson(
+            endpoint, fingerprint, "testtoken", "inbox", null, 5000, 8000);
+        var direct = RelayE2ee.INSTANCE.execute(
+            endpoint, fingerprint, "testtoken", "direct", null, 5000, 8000);
+        if (direct.getStatus() != 200 ||
+            !new String(direct.getBody(), StandardCharsets.UTF_8).equals("{\"direct\":true}")) {
+            throw new Exception("direct GET response " + direct.getStatus());
+        }
+        var queryRead = RelayE2ee.INSTANCE.execute(
+            endpoint, fingerprint, "testtoken", "messages?group_id=g1&topic_id=t1&before=9", null, 5000, 8000);
+        if (queryRead.getStatus() != 200 ||
+            !new String(queryRead.getBody(), StandardCharsets.UTF_8).startsWith("{\"messages\"")) {
+            throw new Exception("messages query GET response " + queryRead.getStatus());
+        }
+        // Write paths keep POST with a JSON body.
+        var written = RelayE2ee.INSTANCE.execute(
+            endpoint, fingerprint, "testtoken", "messages",
+            Map.of("group_id", "g1", "topic_id", "t1", "text", "hello"), 5000, 8000);
+        if (written.getStatus() != 200 ||
+            !new String(written.getBody(), StandardCharsets.UTF_8).equals("{\"written\":true}")) {
+            throw new Exception("messages POST response " + written.getStatus());
+        }
+
         var denied = RelayE2ee.INSTANCE.execute(
             endpoint, fingerprint, "testtoken", "denied", Map.of(), 5000, 8000);
         if (denied.getStatus() != 401) {

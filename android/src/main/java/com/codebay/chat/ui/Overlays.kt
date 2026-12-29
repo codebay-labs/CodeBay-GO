@@ -191,6 +191,7 @@ private fun MenuSheet(state: ChatUiState, vm: ChatViewModel) {
     SheetAction(Loc.t("新建群聊", "New group"), { vm.workspaceActions.openCreateGroup() }, icon = "users", trailing = false)
     SheetAction(Loc.t("新建话题", "New topic"), { vm.goNewTopic() }, icon = "hash", trailing = false)
     SheetDivider()
+    SheetAction(Loc.t("查看额度", "Quota"), { vm.quotaActions.open(state.screen) }, icon = "gauge", trailing = false)
     SheetAction(Loc.t("刷新列表", "Refresh chats"), { vm.refreshAction() }, icon = "refresh", trailing = false)
     SheetCancel { vm.closeOverlay() }
 }

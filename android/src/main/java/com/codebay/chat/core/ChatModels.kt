@@ -7,7 +7,7 @@ import java.time.ZoneId
 enum class Screen {
     Connect, Scan, Pairing, Denied, Failed, Home, Contacts, Me, Group, TopicChat, DmChat, NewTopic,
     ManualRelay, UpdateProxy, FilePreview, ProfileDetail, MemberEditor,
-    GroupSettings, TopicSettings, MessageSearch, WorkspaceOutputs, SnapshotDiff,
+    GroupSettings, TopicSettings, MessageSearch, WorkspaceOutputs, SnapshotDiff, Quota,
 }
 
 enum class Overlay { None, Groups, Menu, DmPicker, GroupInfo, DmInfo, Confirm }
@@ -198,6 +198,7 @@ data class ChatUiState(
     val memberMgmt: MemberManagementState = MemberManagementState(),
     val runtime: RuntimeUiState = RuntimeUiState(),
     val workspaceMgmt: WorkspaceManageState = WorkspaceManageState(),
+    val quota: QuotaUiState = QuotaUiState(),
     val toast: ToastMessage? = null,
 )
 

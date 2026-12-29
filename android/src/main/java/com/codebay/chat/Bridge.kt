@@ -591,7 +591,12 @@ class Bridge private constructor(
                 )
             }
             else -> {
-                com.codebay.chat.core.WorkspaceManageBridgeActions.dispatchOrNull(
+                com.codebay.chat.core.QuotaBridgeActions.dispatchOrNull(
+                    action,
+                    args,
+                    ::request,
+                    ::encodeQuery,
+                ) ?: com.codebay.chat.core.WorkspaceManageBridgeActions.dispatchOrNull(
                     action,
                     args,
                     ::request,

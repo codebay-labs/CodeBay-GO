@@ -531,30 +531,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		return aiService.Complete(ctx, params)
 	})
 
-	quotaSvc := quota.NewService()
-	h.rpc.Register(protocol.MethodQuotaSnapshot, func(ctx context.Context, params json.RawMessage) (any, error) {
-		applyDaemonProxy(settingsStore)
-		var p struct {
-			Custom []quota.CustomSource `json:"custom,omitempty"`
-			Force  bool                 `json:"force,omitempty"`
-		}
-		if len(params) > 0 && string(params) != "null" {
-			if err := json.Unmarshal(params, &p); err != nil {
-				return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
-			}
-		}
-		return quotaSvc.Snapshot(ctx, p.Custom, p.Force), nil
-	})
-	h.rpc.Register(protocol.MethodQuotaTest, func(ctx context.Context, params json.RawMessage) (any, error) {
-		applyDaemonProxy(settingsStore)
-		var p struct {
-			Source quota.CustomSource `json:"source"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
-		}
-		return quotaSvc.TestCustom(ctx, p.Source), nil
-	})
+	h.registerQuotaRPCs(quota.NewService(), quota.NewStore(), settingsStore)
 
 	// Polling transport: one exec per call cannot hold a stream, so terminals
 	// pull output ranges and event subscribers pull what they missed.

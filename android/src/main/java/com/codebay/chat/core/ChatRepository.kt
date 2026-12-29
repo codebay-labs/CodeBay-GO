@@ -654,10 +654,11 @@ class ChatRepository private constructor(
         return ApiParsing.parseFilePreview(call("file_preview", args))
     }
 
-    private companion object {
+    internal companion object {
         val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair", "hide_channel", "topic_status") +
             MemberBridgeActions.WRITE_ACTIONS +
             RuntimeBridgeActions.WRITE_ACTIONS +
-            WorkspaceManageBridgeActions.WRITE_ACTIONS
+            WorkspaceManageBridgeActions.WRITE_ACTIONS +
+            QuotaBridgeActions.WRITE_ACTIONS
     }
 }

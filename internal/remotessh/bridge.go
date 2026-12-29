@@ -21,6 +21,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/quota"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
@@ -1146,5 +1147,48 @@ func (b *Bridge) PreviewFile(ctx context.Context, remote string, req files.Previ
 	if err := link.callRPC(protocol.MethodFilesPreview, req, &res); err != nil {
 		return files.Preview{}, err
 	}
+	return res, nil
+}
+
+// QuotaSnapshot queries built-in and custom quota snapshots on the remote host.
+func (b *Bridge) QuotaSnapshot(ctx context.Context, remote string, custom []quota.CustomSource, force bool) (quota.SnapshotResult, error) {
+	link, err := b.ensureLink(ctx, remote)
+	if err != nil {
+		return quota.SnapshotResult{}, err
+	}
+	if link == nil {
+		return quota.SnapshotResult{}, fmt.Errorf("remote host %s is unavailable", remote)
+	}
+	fwd := make([]quota.CustomSource, len(custom))
+	for i, src := range custom {
+		src.RemoteHost = ""
+		fwd[i] = src
+	}
+	var res quota.SnapshotResult
+	if err := link.callRPC(protocol.MethodQuotaSnapshot, map[string]any{
+		"custom": fwd,
+		"force":  force,
+	}, &res); err != nil {
+		return quota.SnapshotResult{}, err
+	}
+	res.Host = remote
+	return res, nil
+}
+
+// QuotaTest runs a live one-shot custom relay probe on the remote host.
+func (b *Bridge) QuotaTest(ctx context.Context, remote string, src quota.CustomSource) (quota.ProviderSnapshot, error) {
+	link, err := b.ensureLink(ctx, remote)
+	if err != nil {
+		return quota.ProviderSnapshot{}, err
+	}
+	if link == nil {
+		return quota.ProviderSnapshot{}, fmt.Errorf("remote host %s is unavailable", remote)
+	}
+	src.RemoteHost = ""
+	var res quota.ProviderSnapshot
+	if err := link.callRPC(protocol.MethodQuotaTest, map[string]any{"source": src}, &res); err != nil {
+		return quota.ProviderSnapshot{}, err
+	}
+	res.Host = remote
 	return res, nil
 }

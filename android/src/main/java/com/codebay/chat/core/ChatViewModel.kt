@@ -1543,6 +1543,7 @@ class ChatViewModel internal constructor(
                 variant = Variant.Unauthorized,
                 overlay = Overlay.None,
                 runtime = state.runtime.copy(sheet = RuntimeSheet.None, confirm = null, busy = false),
+                quota = QuotaUiState(),
             )
         } else {
             resetSession(Screen.Connect)
@@ -2078,7 +2079,7 @@ class ChatViewModel internal constructor(
                 sessions.clear()
                 clearCache()
                 prefs.edit().remove("pairedBefore").apply()
-                state = state.copy(pairedBefore = false)
+                state = state.copy(pairedBefore = false, quota = QuotaUiState())
                 openScreen(Screen.Connect)
                 toast(Loc.t("已取消配对", "Unpaired"))
             } catch (failure: HttpFailure) {
@@ -2493,6 +2494,7 @@ class ChatViewModel internal constructor(
         if (runtimeActions.handleBack()) return true
         if (memberActions.handleBack()) return true
         if (workspaceActions.handleBack()) return true
+        if (quotaActions.handleBack()) return true
         if (current.overlay != Overlay.None) {
             state = current.copy(overlay = Overlay.None)
             return true
@@ -2554,9 +2556,11 @@ class ChatViewModel internal constructor(
             state.screen != Screen.MessageSearch &&
             state.screen != Screen.WorkspaceOutputs &&
             state.screen != Screen.SnapshotDiff &&
+            state.screen != Screen.Quota &&
             state.memberMgmt.sheet == MemberSheetState.None &&
             state.runtime.sheet == RuntimeSheet.None &&
             state.workspaceMgmt.sheet == WorkspaceSheetState.None &&
+            state.quota.sheet == QuotaSheetState.None &&
             focusedInputs.isEmpty()
         ) {
             refresh()
@@ -2565,6 +2569,7 @@ class ChatViewModel internal constructor(
 
     val memberActions: MemberController by lazy { MemberController(this) }
     val workspaceActions: WorkspaceManageController by lazy { WorkspaceManageController(this) }
+    val quotaActions: QuotaController by lazy { QuotaController(this) }
 
     internal fun currentRuntimeGeneration(): Int = generation
 

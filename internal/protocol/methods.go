@@ -87,8 +87,11 @@ const (
 
 	MethodAIComplete = "ai.complete"
 
-	MethodQuotaSnapshot = "quota.snapshot"
-	MethodQuotaTest     = "quota.test"
+	MethodQuotaSnapshot      = "quota.snapshot"
+	MethodQuotaTest          = "quota.test"
+	MethodQuotaSourcesList   = "quota.sources.list"
+	MethodQuotaSourcesSave   = "quota.sources.save"
+	MethodQuotaSourcesDelete = "quota.sources.delete"
 
 	// MethodVerifyRun runs a topic's acceptance check on this machine.
 	MethodVerifyRun = "verify.run"

@@ -1250,6 +1250,40 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                     )
                 }
             }
+            SectionLabel(Loc.t("工具", "Tools"))
+            ListCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("me-open-quota")
+                        .tap { vm.quotaActions.open(Screen.Me) }
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(palette.primarySoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UiIcon("gauge", 17.dp, palette.primary)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        AppText(Loc.t("订阅与额度", "Quota"), size = 14.5.sp, weight = FontWeight.Medium)
+                        val peakHint = state.quota.snapshot?.let { snap ->
+                            if (snap.peakKnown) {
+                                Loc.t("峰值用量 ${com.codebay.chat.core.QuotaHelpers.formatPercent(snap.peakPercent)}", "Peak usage ${com.codebay.chat.core.QuotaHelpers.formatPercent(snap.peakPercent)}")
+                            } else {
+                                Loc.t("查看各订阅与自定义来源额度", "View providers and custom sources")
+                            }
+                        } ?: Loc.t("查看各订阅与自定义来源额度", "View providers and custom sources")
+                        AppText(peakHint, size = 12.sp, color = palette.text3)
+                    }
+                    UiIcon("chevron-right", 16.dp, palette.text3)
+                }
+            }
             SectionLabel(Loc.t("外观", "Appearance"))
             ThemePicker(state.themeMode, vm::setThemeMode)
             SectionLabel(Loc.t("连接", "Connection"), Loc.t("本机配对会话", "Local session"))

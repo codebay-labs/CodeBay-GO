@@ -143,11 +143,13 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.MessageSearch -> MessageSearchScreen(state, vm)
                 Screen.WorkspaceOutputs -> WorkspaceOutputsScreen(state, vm)
                 Screen.SnapshotDiff -> SnapshotDiffScreen(state, vm)
+                Screen.Quota -> QuotaScreen(state, vm)
             }
             OverlayHost(state, vm)
             MemberManagementOverlayHost(state, vm)
             RuntimeOverlayHost(state, vm)
             WorkspaceManageOverlayHost(state, vm)
+            QuotaOverlayHost(state, vm)
             ToastHost(state, vm)
         }
     }

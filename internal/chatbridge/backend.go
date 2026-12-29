@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -45,10 +46,13 @@ type Backend interface {
 
 // IPCBackend talks to the desktop daemon over its local unix socket.
 type IPCBackend struct {
-	SelfAvatar func() string
-	CachePath  string
-	Socket     string
-	Timeout    time.Duration
+	SelfAvatar      func() string
+	CachePath       string
+	Socket          string
+	Timeout         time.Duration
+	quotaMu         *sync.Mutex
+	quotaLastManual map[string]time.Time
+	quotaNow        func() time.Time
 }
 
 // NewIPCBackend builds a backend with a per-call deadline.
@@ -56,7 +60,7 @@ func NewIPCBackend(socket string, timeout time.Duration) *IPCBackend {
 	if timeout <= 0 {
 		timeout = DefaultUpstreamTimeout
 	}
-	return &IPCBackend{Socket: socket, Timeout: timeout}
+	return &IPCBackend{Socket: socket, Timeout: timeout, quotaMu: &sync.Mutex{}}
 }
 
 type wireMember struct {

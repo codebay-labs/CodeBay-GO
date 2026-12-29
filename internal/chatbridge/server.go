@@ -456,6 +456,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleWorkspaceSnapshots(w, r)
 	case "/v1/workspace/snapshot/diff":
 		s.handleWorkspaceSnapshotDiff(w, r)
+	case "/v1/quota":
+		s.handleQuota(w, r)
+	case "/v1/quota/sources/save":
+		s.handleQuotaSourceSave(w, r)
+	case "/v1/quota/sources/delete":
+		s.handleQuotaSourceDelete(w, r)
+	case "/v1/quota/sources/test":
+		s.handleQuotaSourceTest(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}

@@ -55,6 +55,14 @@ object Json {
             is String -> writeString(out, value)
             is Boolean -> out.append(if (value) "true" else "false")
             is Int, is Long, is Short, is Byte -> out.append(value.toString())
+            is Double -> {
+                if (!value.isFinite()) throw JsonException("unsupported value")
+                out.append(value.toString())
+            }
+            is Float -> {
+                if (!value.isFinite()) throw JsonException("unsupported value")
+                out.append(value.toString())
+            }
             is JValue.Obj -> {
                 out.append('{')
                 var first = true

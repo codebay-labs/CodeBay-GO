@@ -211,18 +211,22 @@ func (p *parsedRequest) offerRange(candidates []candidate, pressure bool) bool {
 	if len(candidates) < 2 || len(p.Root["tools"]) == 0 || string(p.Root["tool_choice"]) == `"none"` {
 		return false
 	}
-	var tools []map[string]json.RawMessage
-	if json.Unmarshal(p.Root["tools"], &tools) != nil {
-		return false
-	}
 	count := max(2, len(candidates)*3/4)
 	hint := fmt.Sprintf("Optional range for summarization: first %d of %d eligible long messages, from start_ref=%s through end_ref=%s. When summarizing, use only start_ref, end_ref and summary; no status or read call needed. Preserve corrected values, dates, owners, identifiers, constraints and order.", count, len(candidates), candidates[0].entry.ContentID, candidates[count-1].entry.ContentID)
 	if pressure {
 		hint = "Context maintenance is due. Before replying, call this tool once to summarize the visible history while originals are available, unless tool calls are forbidden. Continue the task after compression. " + hint
 	}
+	return p.annotateTool("context_compress", hint)
+}
+
+func (p *parsedRequest) annotateTool(tool, hint string) bool {
+	var tools []map[string]json.RawMessage
+	if json.Unmarshal(p.Root["tools"], &tools) != nil {
+		return false
+	}
 	update := func(fn map[string]json.RawMessage) bool {
 		name := rawString(fn, "name")
-		if name != "context_compress" && !strings.HasSuffix(name, "__context_compress") {
+		if name != tool && !strings.HasSuffix(name, "__"+tool) {
 			return false
 		}
 		fn["description"] = marshalJSON(hint + " " + rawString(fn, "description"))

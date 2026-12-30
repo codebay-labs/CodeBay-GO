@@ -30,7 +30,7 @@ data class MemberDetailDto(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 ) {
-    fun label(): String = name.trim().ifEmpty { handle.trim() }
+    fun label(): String = MemberConstants.memberDisplayName(name, handle, id)
     fun isDm(): Boolean = groupKind.equals("dm", ignoreCase = true)
 }
 
@@ -359,6 +359,14 @@ sealed class MemberSheetState {
     data class DeleteProfileConfirm(val profileId: String, val profileName: String) : MemberSheetState()
     data class DeleteMemberConfirm(val memberId: String, val groupId: String, val memberName: String) : MemberSheetState()
     data class ResetMemberConfirm(val groupId: String, val memberId: String, val profileId: String, val label: String) : MemberSheetState()
+    data class ManageProfileLinks(val profileId: String) : MemberSheetState()
+    data class ManageMemberLinks(
+        val groupId: String,
+        val memberId: String,
+        val profileId: String,
+        val label: String,
+    ) : MemberSheetState()
+    data class UnlinkAllConfirm(val profileId: String, val profileName: String, val count: Int) : MemberSheetState()
 }
 
 data class MemberManagementState(
@@ -578,6 +586,35 @@ object MemberConstants {
     }
 
     fun envLabel(remote: String): String = remote.trim().ifEmpty { Loc.t("本机", "Local") }
+
+    /** Resolves a usable member label even when name/handle contain only whitespace. */
+    fun memberDisplayName(name: String, handle: String = "", id: String = ""): String =
+        name.trim()
+            .ifEmpty { handle.trim().trimStart('@') }
+            .ifEmpty { id.trim() }
+
+    /** Keeps the trailing path segments so long directories remain recognizable in previews. */
+    fun pathPreview(raw: String, maxSegments: Int = 2, maxChars: Int = 32): String {
+        val trimmed = raw.trim().trimEnd('/', '\\')
+        if (trimmed.isEmpty()) return ""
+        val parts = trimmed.split('/', '\\').filter { it.isNotEmpty() }
+        val tail = if (parts.size > maxSegments) {
+            "…/" + parts.takeLast(maxSegments).joinToString("/")
+        } else {
+            trimmed
+        }
+        return tailPreview(tail, maxChars)
+    }
+
+    /** Keeps the tail of any compact preview value without showing a local path verbatim. */
+    fun tailPreview(raw: String, maxChars: Int = 28): String {
+        val value = raw.trim()
+        if (value.isEmpty()) return ""
+        val cps = value.codePoints().toArray()
+        if (cps.size <= maxChars) return value
+        val keep = (maxChars - 1).coerceAtLeast(4)
+        return "…" + String(cps, cps.size - keep, keep)
+    }
 
     private fun matchChoice(options: List<ChoiceOptionDto>, keywords: List<String>): String {
         for (kw in keywords) {

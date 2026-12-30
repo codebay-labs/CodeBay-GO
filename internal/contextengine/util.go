@@ -156,7 +156,6 @@ func makeSummary(ref, raw string) string {
 		b.WriteString("\nLast:\n")
 		b.WriteString(last)
 	}
-	fmt.Fprintf(&b, "\nUse context_read(ref=%q) for the original (paginated by lines); context_search searches only this session. Read originals and proactively consolidate related refs with context_compress.", ref)
 	return b.String()
 }
 

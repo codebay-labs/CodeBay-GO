@@ -62,6 +62,8 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> vm.onForegroundChanged(true)
+                Lifecycle.Event.ON_RESUME -> vm.onResumed()
+                Lifecycle.Event.ON_PAUSE -> vm.onPrepareBackground()
                 Lifecycle.Event.ON_STOP -> vm.onForegroundChanged(false)
                 else -> Unit
             }
@@ -81,11 +83,11 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
         val main = Handler(Looper.getMainLooper())
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                main.post { vm.onNetworkChanged() }
+                main.post { vm.onNetworkChanged(true) }
             }
 
             override fun onLost(network: Network) {
-                main.post { vm.onNetworkChanged() }
+                main.post { vm.onNetworkChanged(false) }
             }
         }
         val registered = manager?.let {
@@ -101,6 +103,8 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
     BackHandler(enabled = true) {
         if (!vm.goBack()) activity.moveTaskToBack(true)
     }
+
+    UpdateInstallEffect(vm, state.update)
 
     CodeBayTheme(state.themeMode) {
         Box(
@@ -134,6 +138,8 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.DmChat -> DmChatScreen(state, vm)
                 Screen.NewTopic -> NewTopicScreen(state, vm)
                 Screen.FilePreview -> FilePreviewScreen(state, vm)
+                Screen.ConnectionSettings -> ConnectionSettingsScreen(state, vm)
+                Screen.AboutUpdate -> AboutUpdateScreen(state, vm)
                 Screen.ManualRelay -> ManualRelayScreen(state, vm)
                 Screen.UpdateProxy -> UpdateProxyScreen(state, vm)
                 Screen.ProfileDetail -> ProfileDetailScreen(state, vm)

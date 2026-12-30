@@ -444,7 +444,7 @@ private fun AvatarCore(
             contentAlignment = Alignment.Center,
         ) {
             if (hasAsset) {
-                AssetIcon("agents/$iconFile.svg", size * 0.56f, palette.text)
+                EngineIcon(agent, size * 0.56f, palette.text)
             } else {
                 AppText(
                     text = name.codePoints().toArray().firstOrNull()?.let { String(Character.toChars(it)).uppercase() } ?: "?",
@@ -1880,10 +1880,12 @@ fun NavBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        GlassAction(
+        GlassNavButton(
             backIcon,
-            onClick = onBack,
-            modifier = Modifier.semantics { contentDescription = backLabel },
+            onBack,
+            contentDescription = backLabel,
+            size = 40.dp,
+            iconSize = 19.dp,
         )
         Column(
             modifier = Modifier.weight(1f),
@@ -1908,7 +1910,13 @@ fun NavBar(
                 )
             }
         }
-        GlassAction("ellipsis", onClick = onMenu)
+        GlassNavButton(
+            "ellipsis",
+            onMenu,
+            contentDescription = Loc.t("更多", "More"),
+            size = 40.dp,
+            iconSize = 19.dp,
+        )
     }
 }
 
@@ -1917,117 +1925,87 @@ fun SegTabs(tab: String, topicCount: Int, onSelect: (String) -> Unit) {
     val palette = LocalPalette.current
     Column(Modifier.fillMaxWidth().background(palette.bg)) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(40.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.surface2.copy(alpha = if (palette.dark) 0.86f else 1f))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             listOf(
                 "messages" to Loc.t("消息", "Chats"),
                 "topics" to Loc.t("话题", "Topic"),
             ).forEach { (key, label) ->
                 val active = tab == key
-                Column(
-                    modifier = Modifier.height(40.dp).tap { onSelect(key) }.padding(horizontal = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .testTag("seg-$key")
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (active) palette.surface else Color.Transparent)
+                        .then(
+                            if (active) Modifier.border(0.5.dp, palette.hairline, RoundedCornerShape(9.dp))
+                            else Modifier,
+                        )
+                        .tap { onSelect(key) },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
                         AppText(
                             label,
                             color = if (active) palette.text else palette.text3,
                             size = 14.sp,
                             weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
                         )
                         if (key == "topics" && topicCount > 0) {
                             Box(
                                 Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.primarySoft)
+                                    .background(if (active) palette.primarySoft else palette.surface2)
                                     .padding(horizontal = 6.dp, vertical = 1.dp),
                             ) {
                                 AppText("$topicCount", color = palette.primary, size = 11.sp, weight = FontWeight.SemiBold)
                             }
                         }
                     }
-                    Box(
-                        Modifier
-                            .padding(top = 4.dp)
-                            .width(22.dp)
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (active) palette.text else Color.Transparent),
-                    )
                 }
             }
         }
-        HLine()
     }
 }
 
 @Composable
 fun ThemePicker(mode: ThemeMode, onSelect: (ThemeMode) -> Unit) {
-    val palette = LocalPalette.current
     val options = listOf(
         Triple(ThemeMode.System, Loc.t("跟随系统", "System"), "system"),
         Triple(ThemeMode.Light, Loc.t("浅色", "Light"), "sun"),
         Triple(ThemeMode.Dark, Loc.t("深色", "Dark"), "moon"),
     )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .clip(RoundedCornerShape(15.dp))
-            .background(palette.surface2)
-            .border(1.dp, palette.hairline, RoundedCornerShape(15.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        options.forEach { (option, label, icon) ->
-            val active = mode == option
-            Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                        .testTag("theme-${option.key}")
-                        .clip(RoundedCornerShape(11.dp))
-                    .background(
-                        when {
-                            !active -> Color.Transparent
-                            palette.dark -> palette.primarySoft
-                            else -> palette.surface
-                        },
-                    )
-                    .tap { onSelect(option) }
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                UiIcon(icon, 17.dp, if (active) palette.primary else palette.text2)
-                Spacer(Modifier.width(6.dp))
-                AppText(
-                    label,
-                    color = if (active) palette.primary else palette.text2,
-                    size = 13.sp,
-                    weight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
+    IosSegmented(
+        options = options.map { (option, label, _) -> option.key to label },
+        selectedKey = mode.key,
+        onSelect = { key -> onSelect(ThemeMode.fromKey(key)) },
+        tagFor = { key -> "theme-$key" },
+    )
 }
 
 @Composable
 fun SectionLabel(left: String, right: String = "") {
     val palette = LocalPalette.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 25.dp, end = 25.dp, top = 18.dp, bottom = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppText(left, color = palette.text3, size = 12.sp, weight = FontWeight.SemiBold)
+        AppText(left, color = palette.text3, size = 13.sp, weight = FontWeight.Medium)
         if (right.isNotEmpty()) {
-            AppText(right, color = palette.text3, size = 12.sp)
+            AppText(right, color = palette.text3, size = 12.5.sp)
         }
     }
 }
@@ -2041,7 +2019,7 @@ fun ListCard(content: @Composable () -> Unit) {
             .padding(horizontal = 12.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(palette.surface)
-            .border(Dp.Hairline, palette.line, RoundedCornerShape(20.dp)),
+            .border(Dp.Hairline, palette.hairline, RoundedCornerShape(20.dp)),
     ) {
         content()
     }

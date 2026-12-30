@@ -46,6 +46,7 @@ import com.codebay.chat.core.MemberDto
 import com.codebay.chat.core.MemberSheetState
 import com.codebay.chat.core.MemberView
 import com.codebay.chat.core.ProfileDto
+import com.codebay.chat.core.SyncConfirmAction
 
 /**
  * Upgraded Contacts lists: Groups + Bot Profiles (tap body for ProfileDetail,
@@ -609,6 +610,110 @@ fun MemberManagementOverlayHost(state: ChatUiState, vm: ChatViewModel) {
             onDismiss = actions::closeSheet,
             onConfirm = { actions.confirmResetMember(sheet.groupId, sheet.memberId, sheet.profileId) },
         )
+        is MemberSheetState.ManageProfileLinks -> {
+            val profile = mgmt.profileById(sheet.profileId) ?: return
+            val linked = mgmt.linkedMembersOfProfile(sheet.profileId)
+            val groupCount = linked.count { !it.isDm() }
+            val hasDm = linked.any { it.isDm() }
+            val linkSummary = when {
+                groupCount > 0 && hasDm -> Loc.t("已关联 $groupCount 个群聊及私聊", "Linked to $groupCount groups & chats")
+                hasDm -> Loc.t("已关联私聊", "Linked to DM")
+                groupCount > 0 -> Loc.t("已关联 $groupCount 个群聊", "Linked to $groupCount groups")
+                else -> Loc.t("尚未关联群聊或私聊", "Not linked to any chat yet")
+            }
+            val overrideKeys = com.codebay.chat.core.SyncPreviewBuilder.profileOverrideKeys(sheet.profileId, mgmt.members)
+            val overrideLabels = com.codebay.chat.core.MemberConstants.syncFieldLabels(overrideKeys)
+            MgmtSheetContainer(
+                title = Loc.t("管理关联", "Manage links"),
+                onDismiss = actions::closeSheet,
+            ) {
+                IosSheetGroupLabel(linkSummary)
+                IosInfoRow(
+                    Loc.t("单独设置的字段", "Overridden fields"),
+                    overrideLabels.joinToString(Loc.t("、", ", ")).ifEmpty { Loc.t("无", "None") },
+                )
+                if (linked.isNotEmpty()) {
+                    HLine(modifier = Modifier.padding(start = 16.dp))
+                    IosRow(
+                        title = Loc.t("覆盖关联成员", "Overwrite linked members"),
+                        modifier = Modifier.testTag("manage-overwrite-linked"),
+                        onClick = { actions.requestSyncConfirm(SyncConfirmAction.OverwriteLinked) },
+                    )
+                    HLine(modifier = Modifier.padding(start = 16.dp))
+                    IosRow(
+                        title = Loc.t("解除全部关联", "Unlink all"),
+                        danger = true,
+                        showChevron = false,
+                        modifier = Modifier.testTag("manage-unlink-all"),
+                        onClick = {
+                            actions.openSheet(
+                                MemberSheetState.UnlinkAllConfirm(
+                                    sheet.profileId,
+                                    profile.name,
+                                    linked.size,
+                                ),
+                            )
+                        },
+                    )
+                    IosFootnote(
+                        Loc.t(
+                            "解除后，成员将不再跟随档案更新。",
+                            "Unlinked members will stop following profile updates.",
+                        ),
+                    )
+                }
+            }
+        }
+        is MemberSheetState.ManageMemberLinks -> {
+            val editor = mgmt.editor
+            MgmtSheetContainer(
+                title = Loc.t("管理关联", "Manage links"),
+                subtitle = sheet.label.ifBlank { null },
+                onDismiss = actions::closeSheet,
+            ) {
+                if (editor != null && editor.overrides.isNotEmpty()) {
+                    IosRow(
+                        title = Loc.t("恢复跟随档案", "Follow profile"),
+                        modifier = Modifier.testTag("manage-member-follow"),
+                        onClick = { actions.requestSyncConfirm(SyncConfirmAction.FollowProfile) },
+                    )
+                    HLine(modifier = Modifier.padding(start = 16.dp))
+                }
+                IosRow(
+                    title = Loc.t("写回全局档案", "Save to profile"),
+                    modifier = Modifier.testTag("manage-member-push"),
+                    onClick = { actions.requestSyncConfirm(SyncConfirmAction.PushProfile) },
+                )
+                HLine(modifier = Modifier.padding(start = 16.dp))
+                IosRow(
+                    title = Loc.t("断开关联", "Unlink"),
+                    danger = true,
+                    showChevron = false,
+                    modifier = Modifier.testTag("manage-member-unlink"),
+                    onClick = {
+                        actions.updateDraft { it.copy(profileId = "", overrides = emptySet()) }
+                        actions.closeSheet()
+                    },
+                )
+                IosFootnote(
+                    Loc.t(
+                        "断开后，成员将保留当前配置并独立维护。",
+                        "The member keeps its current settings and is maintained independently.",
+                    ),
+                )
+            }
+        }
+        is MemberSheetState.UnlinkAllConfirm -> MgmtConfirmDialog(
+            title = Loc.t("解除全部关联？", "Unlink all?"),
+            detail = Loc.t(
+                "将解除「${sheet.profileName}」与 ${sheet.count} 个成员的关联；成员配置与会话保持不变。",
+                "Unlink \"${sheet.profileName}\" from ${sheet.count} members. Their settings and sessions stay unchanged.",
+            ),
+            confirmText = Loc.t("解除全部", "Unlink all"),
+            busy = mgmt.busy,
+            onDismiss = { actions.openSheet(MemberSheetState.ManageProfileLinks(sheet.profileId)) },
+            onConfirm = { actions.unlinkAllProfileMembers(sheet.profileId) },
+        )
     }
 }
 
@@ -619,50 +724,14 @@ internal fun MgmtSheetContainer(
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val palette = LocalPalette.current
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val maxSheet = maxHeight * 0.80f
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(palette.scrim)
-                .pointerInput(Unit) { detectTapGestures { onDismiss() } },
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .heightIn(max = maxSheet)
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(palette.surface)
-                .pointerInput(Unit) { detectTapGestures { } }
-                .padding(bottom = 22.dp),
-        ) {
-            Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(38.dp, 5.dp).clip(RoundedCornerShape(2.dp)).background(palette.line))
-            }
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
-                AppText(title, color = palette.text, size = 16.5.sp, weight = FontWeight.SemiBold)
-                if (!subtitle.isNullOrEmpty()) {
-                    AppText(subtitle, color = palette.text3, size = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                }
-            }
-            HLine(modifier = Modifier.padding(top = 10.dp))
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
-                content()
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, top = 8.dp)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.surface2)
-                    .tap(onClick = onDismiss),
-                contentAlignment = Alignment.Center,
-            ) {
-                AppText(Loc.t("取消", "Cancel"), color = palette.text, size = 14.5.sp, weight = FontWeight.SemiBold)
-            }
+    IosSheet(
+        title = title,
+        subtitle = subtitle,
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.82f,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            content()
         }
     }
 }

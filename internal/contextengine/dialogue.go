@@ -28,6 +28,7 @@ func (p *parsedRequest) addDialogue(items []json.RawMessage, field string) {
 		if latest == len(items) {
 			if role == "user" && !toolReply(msg[field]) {
 				latest = i
+				p.taskIndex = i
 				p.Query, _ = dialogueText(msg[field])
 			}
 			continue
@@ -108,7 +109,10 @@ func compactHistory(ref string, u *foldUnit) string {
 	if u.Dialogue {
 		preview = dialoguePreview(ref, u.Text)
 	} else {
-		preview = makeSummary(ref, u.Text)
+		preview = sourcePreview(ref, u.Text)
+		if preview == "" {
+			preview = makeSummary(ref, u.Text)
+		}
 	}
 	// Never replace a short decision with a bare pointer merely to save a
 	// few tokens. Longer messages may need a denser, fact-first preview.

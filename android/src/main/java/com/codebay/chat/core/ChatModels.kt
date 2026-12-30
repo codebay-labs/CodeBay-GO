@@ -6,7 +6,7 @@ import java.time.ZoneId
 
 enum class Screen {
     Connect, Scan, Pairing, Denied, Failed, Home, Contacts, Me, Group, TopicChat, DmChat, NewTopic,
-    ManualRelay, UpdateProxy, FilePreview, ProfileDetail, MemberEditor,
+    ConnectionSettings, AboutUpdate, ManualRelay, UpdateProxy, FilePreview, ProfileDetail, MemberEditor,
     GroupSettings, TopicSettings, MessageSearch, WorkspaceOutputs, SnapshotDiff, Quota,
 }
 
@@ -188,6 +188,8 @@ data class ChatUiState(
     val lanPairError: String = "",
     val route: RouteStatus = RouteStatus(),
     val routePreference: RoutePreference = RoutePreference.Auto,
+    val manualRelayReturn: Screen = Screen.Connect,
+    val updateProxyReturn: Screen = Screen.Me,
     val manualRelayBusy: Boolean = false,
     val manualRelayError: String = "",
     val update: UpdateUiState = UpdateUiState(),
@@ -199,6 +201,7 @@ data class ChatUiState(
     val runtime: RuntimeUiState = RuntimeUiState(),
     val workspaceMgmt: WorkspaceManageState = WorkspaceManageState(),
     val quota: QuotaUiState = QuotaUiState(),
+    val backgroundSyncEnabled: Boolean = true,
     val toast: ToastMessage? = null,
 )
 

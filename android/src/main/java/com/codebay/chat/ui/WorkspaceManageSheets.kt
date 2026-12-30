@@ -3,6 +3,7 @@ package com.codebay.chat.ui
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -30,7 +31,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +59,8 @@ import com.codebay.chat.core.ChatUiState
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.GroupDto
 import com.codebay.chat.core.Loc
+import com.codebay.chat.core.MemberConstants
+import com.codebay.chat.core.MemberDto
 import com.codebay.chat.core.MemberView
 import com.codebay.chat.core.Screen
 import com.codebay.chat.core.TopicView
@@ -97,109 +104,6 @@ suspend fun readUploadDocument(context: Context, uri: Uri): Result<Pair<String, 
 }
 
 // ---------- Injected sections inside existing sheets / screens ----------
-
-@Composable
-fun GroupChatQuickStrip(state: ChatUiState, group: GroupDto, vm: ChatViewModel) {
-    val mainTopicId = state.routes["group:${group.id}"]?.topicId.orEmpty()
-    QuickStripRow {
-        QuickStripChip(
-            icon = "search",
-            label = Loc.t("搜索", "Search"),
-            tag = "group-quick-search",
-            onClick = { vm.workspaceActions.openSearch(group.id, "", Screen.Group) },
-        )
-        if (mainTopicId.isNotEmpty()) {
-            QuickStripChip(
-                icon = "code",
-                label = Loc.t("产物与Diff", "Outputs & Diff"),
-                tag = "group-quick-outputs",
-                onClick = {
-                    vm.workspaceActions.openWorkspaceOutputs(
-                        groupId = group.id,
-                        topicId = mainTopicId,
-                        topicTitle = group.name,
-                        tab = WorkspaceOutputsTab.Artifacts,
-                        returnScreen = Screen.Group,
-                    )
-                },
-            )
-        }
-        QuickStripChip(
-            icon = "ellipsis",
-            label = Loc.t("群设置", "Settings"),
-            tag = "group-quick-settings",
-            onClick = { vm.workspaceActions.openEditGroup(group.id, Screen.Group) },
-        )
-    }
-}
-
-@Composable
-fun TopicChatQuickStrip(state: ChatUiState, topic: TopicView?, group: GroupDto?, vm: ChatViewModel) {
-    if (topic == null || group == null) return
-    QuickStripRow {
-        QuickStripChip(
-            icon = "search",
-            label = Loc.t("搜索", "Search"),
-            tag = "topic-quick-search",
-            onClick = { vm.workspaceActions.openSearch(group.id, topic.rawId, Screen.TopicChat) },
-        )
-        QuickStripChip(
-            icon = "code",
-            label = Loc.t("产物与Diff", "Outputs & Diff"),
-            tag = "topic-quick-outputs",
-            onClick = {
-                vm.workspaceActions.openWorkspaceOutputs(
-                    groupId = group.id,
-                    topicId = topic.rawId,
-                    topicTitle = topic.title,
-                    tab = WorkspaceOutputsTab.Artifacts,
-                    returnScreen = Screen.TopicChat,
-                )
-            },
-        )
-        QuickStripChip(
-            icon = "ellipsis",
-            label = Loc.t("话题设置", "Topic"),
-            tag = "topic-quick-settings",
-            onClick = { vm.workspaceActions.openTopicSettings(group.id, topic.rawId, Screen.TopicChat) },
-        )
-    }
-}
-
-@Composable
-private fun QuickStripRow(content: @Composable () -> Unit) {
-    val palette = LocalPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(palette.surface)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        content()
-    }
-    HLine()
-}
-
-@Composable
-private fun QuickStripChip(icon: String, label: String, tag: String, onClick: () -> Unit) {
-    val palette = LocalPalette.current
-    Row(
-        modifier = Modifier
-            .testTag(tag)
-            .clip(RoundedCornerShape(50))
-            .background(palette.surface2)
-            .tap(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        UiIcon(icon, 13.dp, palette.text2)
-        AppText(label, color = palette.text2, size = 12.sp, weight = FontWeight.Medium, maxLines = 1)
-    }
-}
 
 @Composable
 fun SearchContextBanner(state: ChatUiState, vm: ChatViewModel) {
@@ -419,11 +323,15 @@ fun DmManagementActionsSection(state: ChatUiState, peer: MemberView, vm: ChatVie
 
 // ---------- Full screens: Group settings & Topic settings ----------
 
+private enum class GroupEditorSheet { None, Name, Project, Lead, Collab, Isolation, Instructions }
+
 @Composable
 fun GroupSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val draft = state.workspaceMgmt.groupForm ?: return
     val actions = vm.workspaceActions
+    var sheet by remember { mutableStateOf(GroupEditorSheet.None) }
+    BackHandler(enabled = sheet != GroupEditorSheet.None) { sheet = GroupEditorSheet.None }
     val previewState = state.copy(
         groups = listOf(
             GroupDto(
@@ -433,246 +341,334 @@ fun GroupSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
             ),
         ),
     )
-
-    Column(Modifier.fillMaxSize().background(palette.grouped).testTag("screen-group-settings")) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(56.dp).background(palette.bg).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            AppText(
-                Loc.t("取消", "Cancel"),
-                color = palette.text2,
-                size = 14.5.sp,
-                weight = FontWeight.Medium,
-                modifier = Modifier.tap { vm.goBack() }.padding(horizontal = 8.dp, vertical = 8.dp),
+    val normalizedCollab = WorkspaceConstants.normalizeCollabMode(draft.collabMode)
+    val autoCollab = normalizedCollab == "normal"
+    val hops = draft.maxAutoHops.coerceIn(1, WorkspaceConstants.MAX_AUTO_HOPS)
+    val leadMember = draft.members.firstOrNull { it.id == draft.leadMemberId }
+    fun memberLabel(member: MemberDto): String =
+        MemberConstants.memberDisplayName(member.name, member.handle, member.id)
+            .ifEmpty { Loc.t("未命名成员", "Unnamed member") }
+    val leadLabel = when {
+        draft.leadMemberId.isEmpty() -> Loc.t("不指定", "Unspecified")
+        leadMember != null -> memberLabel(leadMember)
+        else -> draft.leadMemberId
+    }
+    Box(Modifier.fillMaxSize().background(palette.grouped).testTag("screen-group-settings")) {
+        Column(Modifier.fillMaxSize()) {
+            IosFormBar(
+                title = if (draft.editing) Loc.t("群聊设置", "Group settings") else Loc.t("新建群聊", "New group"),
+                onClose = vm::goBack,
+                onSave = actions::saveGroup,
+                saveEnabled = !draft.saving && !draft.loading,
+                saveBusy = draft.saving,
+                saveLabel = Loc.t("保存", "Save"),
+                saveTag = "group-settings-save",
             )
-            AppText(
-                if (draft.editing) Loc.t("群聊设置", "Group settings") else Loc.t("新建群聊", "New group"),
-                size = 16.sp,
-                weight = FontWeight.SemiBold,
-            )
-            AppText(
-                if (draft.saving) Loc.t("保存中…", "Saving…") else Loc.t("保存", "Save"),
-                color = if (draft.saving) palette.text3 else palette.primary,
-                size = 14.5.sp,
-                weight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .testTag("group-settings-save")
-                    .tap(enabled = !draft.saving && !draft.loading) { actions.saveGroup() }
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-            )
-        }
-        HLine()
-        if (draft.loading) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(24.dp), color = palette.primary, strokeWidth = 2.dp)
-            }
-            return@Column
-        }
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Avatar picker card
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(palette.surface)
-                    .border(Dp.Hairline, palette.line, RoundedCornerShape(16.dp))
-                    .testTag("group-avatar-row")
-                    .tap {
-                        vm.updateMemberState { st ->
-                            st.copy(workspaceMgmt = st.workspaceMgmt.copy(sheet = WorkspaceSheetState.GroupAvatarPicker))
-                        }
-                    }
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Avatar("group", draft.groupId.ifEmpty { "new-group" }, 52.dp, previewState)
-                Column(Modifier.weight(1f)) {
-                    AppText(Loc.t("群头像", "Group avatar"), color = palette.text, size = 14.5.sp, weight = FontWeight.SemiBold)
-                    AppText(
-                        Loc.t("点击选择预设图标、文字样式或上传图片", "Choose preset, text badge, or photo"),
-                        color = palette.text3,
-                        size = 12.sp,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
+            if (draft.loading) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), color = palette.primary, strokeWidth = 2.dp)
                 }
-                UiIcon("chevron-right", 16.dp, palette.text3)
-            }
-
-            // Basic fields
-            FormCard {
-                FieldLabel(Loc.t("群聊名称", "Group name"))
-                WorkspaceTextField(
-                    value = draft.name,
-                    onValueChange = { v -> actions.updateGroupForm { it.copy(name = v, error = "") } },
-                    placeholder = Loc.t("例如：后端研发、发布值班", "e.g. backend-dev, release"),
-                    tag = "group-name-input",
-                )
-                HLine()
-                FieldLabel(Loc.t("所属项目", "Project"))
-                WorkspaceTextField(
-                    value = draft.projectKey,
-                    onValueChange = { v -> actions.updateGroupForm { it.copy(projectKey = v, error = "") } },
-                    placeholder = Loc.t("例如：my-app", "e.g. my-app"),
-                    tag = "group-project-input",
-                )
-                if (draft.projects.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        draft.projects.forEach { proj ->
-                            val selected = draft.projectKey == proj
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (selected) palette.primarySoft else palette.surface2)
-                                    .tap { actions.updateGroupForm { it.copy(projectKey = proj, error = "") } }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                AppText(
-                                    proj,
-                                    color = if (selected) palette.primary else palette.text2,
-                                    size = 11.5.sp,
-                                    weight = FontWeight.Medium,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Lead member selector (edit mode)
-            if (draft.editing && draft.members.isNotEmpty()) {
-                FormCard {
-                    FieldLabel(Loc.t("默认主理人", "Lead member"))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val noneSelected = draft.leadMemberId.isEmpty()
-                        OptionPill(Loc.t("无", "None"), noneSelected) {
-                            actions.updateGroupForm { it.copy(leadMemberId = "") }
-                        }
-                        draft.members.filter { it.enabled }.forEach { member ->
-                            OptionPill(
-                                member.name.ifEmpty { member.handle },
-                                draft.leadMemberId == member.id,
-                            ) {
-                                actions.updateGroupForm { it.copy(leadMemberId = member.id) }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Collaboration options
-            FormCard {
-                FieldLabel(Loc.t("协作模式", "Collaboration mode"))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WorkspaceConstants.COLLAB_MODES.forEach { mode ->
-                        OptionPill(
-                            WorkspaceConstants.collabModeLabel(mode),
-                            draft.collabMode == mode,
-                            Modifier.weight(1f),
-                        ) {
-                            actions.updateGroupForm { it.copy(collabMode = mode) }
-                        }
-                    }
-                }
-                HLine()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column {
-                        AppText(Loc.t("自动接力上限", "Auto-relay limit"), color = palette.text, size = 13.5.sp, weight = FontWeight.Medium)
-                        AppText(Loc.t("1–20 轮，防止循环接力", "1–20 hops"), color = palette.text3, size = 11.5.sp)
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        StepperButton("−", draft.maxAutoHops > 1) {
-                            actions.updateGroupForm { it.copy(maxAutoHops = (it.maxAutoHops - 1).coerceAtLeast(1)) }
-                        }
-                        AppText(
-                            "${draft.maxAutoHops}",
-                            color = palette.text,
-                            size = 15.sp,
-                            weight = FontWeight.SemiBold,
-                            modifier = Modifier.testTag("group-hops-value"),
-                        )
-                        StepperButton("+", draft.maxAutoHops < WorkspaceConstants.MAX_AUTO_HOPS) {
-                            actions.updateGroupForm { it.copy(maxAutoHops = (it.maxAutoHops + 1).coerceAtMost(WorkspaceConstants.MAX_AUTO_HOPS)) }
-                        }
-                    }
-                }
-                HLine()
-                FieldLabel(Loc.t("并发写入隔离", "Write isolation"))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WorkspaceConstants.ISOLATION_MODES.forEach { mode ->
-                        OptionPill(
-                            WorkspaceConstants.isolationModeLabel(mode),
-                            draft.isolationMode == mode,
-                            Modifier.weight(1f),
-                        ) {
-                            actions.updateGroupForm { it.copy(isolationMode = mode) }
-                        }
-                    }
-                }
-                HLine()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    AppText(Loc.t("置顶群聊", "Pin group"), color = palette.text, size = 13.5.sp, weight = FontWeight.Medium)
-                    Switch(
-                        checked = draft.pinned,
-                        onCheckedChange = { checked -> actions.updateGroupForm { it.copy(pinned = checked) } },
-                    )
-                }
-            }
-
-            // Group instructions
-            FormCard {
-                FieldLabel(Loc.t("群聊约定与说明（可选）", "Group instructions (optional)"))
-                WorkspaceTextField(
-                    value = draft.instructions,
-                    onValueChange = { v -> actions.updateGroupForm { it.copy(instructions = v) } },
-                    placeholder = Loc.t("所有成员共用的协作规则与分工说明", "Shared collaboration notes for all members"),
-                    minHeight = 96.dp,
-                    tag = "group-instructions-input",
-                )
-            }
-
-            if (draft.error.isNotEmpty()) {
-                AppText(draft.error, color = palette.red, size = 12.5.sp, modifier = Modifier.padding(horizontal = 4.dp))
-            }
-
-            if (draft.editing) {
-                Box(
+            } else {
+                Column(
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .height(46.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(palette.redSoft)
-                        .testTag("group-settings-delete")
-                        .tap { actions.confirmDeleteGroup(draft.groupId, draft.name, false) },
-                    contentAlignment = Alignment.Center,
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    AppText(Loc.t("删除群聊", "Delete group"), color = palette.red, size = 14.5.sp, weight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    ListCard {
+                        IosRow(
+                            title = Loc.t("群头像", "Group avatar"),
+                            modifier = Modifier.testTag("group-avatar-row"),
+                            trailing = { Avatar("group", draft.groupId.ifEmpty { "new-group" }, 34.dp, previewState) },
+                            onClick = {
+                                vm.updateMemberState { st ->
+                                    st.copy(workspaceMgmt = st.workspaceMgmt.copy(sheet = WorkspaceSheetState.GroupAvatarPicker))
+                                }
+                            },
+                        )
+                        HLine(modifier = Modifier.padding(start = 16.dp))
+                        IosRow(
+                            title = Loc.t("群聊名称", "Group name"),
+                            value = draft.name.trim().ifEmpty { Loc.t("未填写", "Not set") },
+                            modifier = Modifier.testTag("group-name-row"),
+                            onClick = { sheet = GroupEditorSheet.Name },
+                        )
+                        HLine(modifier = Modifier.padding(start = 16.dp))
+                        IosRow(
+                            title = Loc.t("所属项目", "Project"),
+                            value = draft.projectKey.trim().ifEmpty { Loc.t("未填写", "Not set") },
+                            modifier = Modifier.testTag("group-project-row"),
+                            onClick = { sheet = GroupEditorSheet.Project },
+                        )
+                        HLine(modifier = Modifier.padding(start = 16.dp))
+                        IosRow(
+                            title = Loc.t("置顶群聊", "Pin group"),
+                            showChevron = false,
+                            modifier = Modifier.testTag("group-pinned-row"),
+                            trailing = {
+                                IosSwitch(
+                                    checked = draft.pinned,
+                                    onCheckedChange = { checked -> actions.updateGroupForm { it.copy(pinned = checked) } },
+                                    modifier = Modifier.testTag("group-pinned-toggle"),
+                                )
+                            },
+                        )
+                    }
+                    SectionLabel(Loc.t("协作", "Collaboration"))
+                    ListCard {
+                        if (draft.editing) {
+                            IosRow(
+                                title = Loc.t("默认主理人", "Lead member"),
+                                value = leadLabel,
+                                modifier = Modifier.testTag("group-lead-row"),
+                                onClick = { sheet = GroupEditorSheet.Lead },
+                            )
+                            HLine(modifier = Modifier.padding(start = 16.dp))
+                        }
+                        IosRow(
+                            title = Loc.t("协作模式", "Collaboration mode"),
+                            value = WorkspaceConstants.collabModeLabel(draft.collabMode),
+                            modifier = Modifier.testTag("group-collab-row"),
+                            onClick = { sheet = GroupEditorSheet.Collab },
+                        )
+                        if (autoCollab) {
+                            HLine(modifier = Modifier.padding(start = 16.dp))
+                            IosRow(
+                                title = Loc.t("自动接力上限", "Auto-relay limit"),
+                                showChevron = false,
+                                modifier = Modifier.testTag("group-hops-row"),
+                                trailing = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        StepperButton("−", hops > 1) {
+                                            actions.updateGroupForm {
+                                                it.copy(maxAutoHops = (it.maxAutoHops - 1).coerceIn(1, WorkspaceConstants.MAX_AUTO_HOPS))
+                                            }
+                                        }
+                                        AppText(
+                                            Loc.t("$hops 轮", "$hops"),
+                                            color = palette.text,
+                                            size = 14.5.sp,
+                                            weight = FontWeight.SemiBold,
+                                            modifier = Modifier.testTag("group-hops-value"),
+                                        )
+                                        StepperButton("+", hops < WorkspaceConstants.MAX_AUTO_HOPS) {
+                                            actions.updateGroupForm {
+                                                it.copy(maxAutoHops = (it.maxAutoHops + 1).coerceIn(1, WorkspaceConstants.MAX_AUTO_HOPS))
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        HLine(modifier = Modifier.padding(start = 16.dp))
+                        IosRow(
+                            title = Loc.t("并发写入隔离", "Write isolation"),
+                            value = WorkspaceConstants.isolationModeLabel(draft.isolationMode),
+                            modifier = Modifier.testTag("group-isolation-row"),
+                            onClick = { sheet = GroupEditorSheet.Isolation },
+                        )
+                        HLine(modifier = Modifier.padding(start = 16.dp))
+                        IosRow(
+                            title = Loc.t("群聊约定", "Group instructions"),
+                            value = draft.instructions.trim().ifEmpty { Loc.t("未填写", "Not set") },
+                            modifier = Modifier.testTag("group-instructions-row"),
+                            onClick = { sheet = GroupEditorSheet.Instructions },
+                        )
+                    }
+                    if (autoCollab) {
+                        IosFootnote(Loc.t("自动接力上限可设为 1–20 轮。", "Auto-relay can be set from 1 to 20 hops."))
+                    }
+                    if (draft.error.isNotEmpty()) {
+                        AppText(
+                            draft.error,
+                            color = palette.red,
+                            size = 12.5.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        )
+                    }
+                    if (draft.editing) {
+                        Spacer(Modifier.height(10.dp))
+                        ListCard {
+                            IosRow(
+                                title = Loc.t("删除群聊", "Delete group"),
+                                danger = true,
+                                centered = true,
+                                showChevron = false,
+                                titleWeight = FontWeight.Medium,
+                                modifier = Modifier.testTag("group-settings-delete"),
+                                onClick = { actions.confirmDeleteGroup(draft.groupId, draft.name, false) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        when (sheet) {
+            GroupEditorSheet.None -> Unit
+            GroupEditorSheet.Name -> IosSheet(
+                title = Loc.t("群聊名称", "Group name"),
+                onDismiss = { sheet = GroupEditorSheet.None },
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    WorkspaceTextField(
+                        value = draft.name,
+                        onValueChange = { value -> actions.updateGroupForm { it.copy(name = value, error = "") } },
+                        placeholder = Loc.t("例如：协作小组", "e.g. Core team"),
+                        tag = "group-name-input",
+                        minHeight = 44.dp,
+                    )
+                    IosActionButton(Loc.t("完成", "Done"), { sheet = GroupEditorSheet.None })
+                }
+            }
+            GroupEditorSheet.Project -> IosSheet(
+                title = Loc.t("所属项目", "Project"),
+                onDismiss = { sheet = GroupEditorSheet.None },
+            ) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (draft.projects.isNotEmpty()) {
+                        IosSheetGroupLabel(Loc.t("选择已有项目", "Choose existing project"))
+                        draft.projects.forEachIndexed { index, project ->
+                            if (index > 0) HLine(modifier = Modifier.padding(start = 16.dp))
+                            IosRow(
+                                title = project,
+                                selected = draft.projectKey.trim() == project,
+                                showChevron = false,
+                                modifier = Modifier.testTag("group-project-option-$project"),
+                                onClick = {
+                                    actions.updateGroupForm { it.copy(projectKey = project, error = "") }
+                                    sheet = GroupEditorSheet.None
+                                },
+                            )
+                        }
+                        HLine(modifier = Modifier.padding(top = 6.dp))
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        IosSheetGroupLabel(Loc.t("或手动输入项目", "Or enter a project"), modifier = Modifier.padding(0.dp))
+                        WorkspaceTextField(
+                            value = draft.projectKey,
+                            onValueChange = { value -> actions.updateGroupForm { it.copy(projectKey = value, error = "") } },
+                            placeholder = Loc.t("例如：my-app", "e.g. my-app"),
+                            tag = "group-project-input",
+                            minHeight = 44.dp,
+                        )
+                        IosActionButton(Loc.t("完成", "Done"), { sheet = GroupEditorSheet.None })
+                    }
+                }
+            }
+            GroupEditorSheet.Lead -> IosSheet(
+                title = Loc.t("默认主理人", "Lead member"),
+                onDismiss = { sheet = GroupEditorSheet.None },
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    IosRow(
+                        title = Loc.t("不指定", "Unspecified"),
+                        selected = draft.leadMemberId.isEmpty(),
+                        showChevron = false,
+                        modifier = Modifier.testTag("group-lead-none"),
+                        onClick = {
+                            actions.updateGroupForm { it.copy(leadMemberId = "") }
+                            sheet = GroupEditorSheet.None
+                        },
+                    )
+                    draft.members.filter { it.enabled }.forEach { member ->
+                        HLine(modifier = Modifier.padding(start = 16.dp))
+                        val label = memberLabel(member)
+                        val preview = MemberView(
+                            key = "lead-${member.id}",
+                            profile = member.profileId,
+                            group = draft.groupId,
+                            id = member.id,
+                            avatar = member.avatar,
+                            agent = member.agentKind,
+                            name = label,
+                            handle = member.handle,
+                            host = MemberConstants.envLabel(member.remote),
+                            model = member.model,
+                        )
+                        IosRow(
+                            title = label,
+                            subtitle = if (member.handle.isNotBlank() && !member.handle.equals(label, ignoreCase = true)) "@${member.handle}" else null,
+                            selected = draft.leadMemberId == member.id,
+                            showChevron = false,
+                            leading = { Avatar("dm", preview.key, 34.dp, state, modelOverride = preview) },
+                            modifier = Modifier.testTag("group-lead-${member.id}"),
+                            onClick = {
+                                actions.updateGroupForm { it.copy(leadMemberId = member.id) }
+                                sheet = GroupEditorSheet.None
+                            },
+                        )
+                    }
+                }
+            }
+            GroupEditorSheet.Collab -> IosSheet(
+                title = Loc.t("协作模式", "Collaboration mode"),
+                onDismiss = { sheet = GroupEditorSheet.None },
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    WorkspaceConstants.COLLAB_MODES.forEachIndexed { index, mode ->
+                        if (index > 0) HLine(modifier = Modifier.padding(start = 16.dp))
+                        IosRow(
+                            title = WorkspaceConstants.collabModeLabel(mode),
+                            selected = normalizedCollab == mode,
+                            showChevron = false,
+                            modifier = Modifier.testTag("group-collab-$mode"),
+                            onClick = {
+                                actions.updateGroupForm { it.copy(collabMode = mode) }
+                                sheet = GroupEditorSheet.None
+                            },
+                        )
+                    }
+                }
+            }
+            GroupEditorSheet.Isolation -> IosSheet(
+                title = Loc.t("并发写入隔离", "Write isolation"),
+                onDismiss = { sheet = GroupEditorSheet.None },
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    WorkspaceConstants.ISOLATION_MODES.forEachIndexed { index, mode ->
+                        if (index > 0) HLine(modifier = Modifier.padding(start = 16.dp))
+                        IosRow(
+                            title = WorkspaceConstants.isolationModeLabel(mode),
+                            selected = WorkspaceConstants.normalizeIsolationMode(draft.isolationMode) == mode,
+                            showChevron = false,
+                            modifier = Modifier.testTag("group-isolation-$mode"),
+                            onClick = {
+                                actions.updateGroupForm { it.copy(isolationMode = mode) }
+                                sheet = GroupEditorSheet.None
+                            },
+                        )
+                    }
+                }
+            }
+            GroupEditorSheet.Instructions -> IosSheet(
+                title = Loc.t("群聊约定", "Group instructions"),
+                onDismiss = { sheet = GroupEditorSheet.None },
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    WorkspaceTextField(
+                        value = draft.instructions,
+                        onValueChange = { value -> actions.updateGroupForm { it.copy(instructions = value) } },
+                        placeholder = Loc.t("所有成员共用的协作规则与分工说明", "Shared collaboration notes for all members"),
+                        tag = "group-instructions-input",
+                        minHeight = 140.dp,
+                    )
+                    IosActionButton(Loc.t("完成", "Done"), { sheet = GroupEditorSheet.None })
                 }
             }
         }
@@ -686,31 +682,15 @@ fun TopicSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
     val actions = vm.workspaceActions
 
     Column(Modifier.fillMaxSize().background(palette.grouped).testTag("screen-topic-settings")) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(56.dp).background(palette.bg).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            AppText(
-                Loc.t("返回", "Back"),
-                color = palette.text2,
-                size = 14.5.sp,
-                weight = FontWeight.Medium,
-                modifier = Modifier.tap { vm.goBack() }.padding(horizontal = 8.dp, vertical = 8.dp),
-            )
-            AppText(Loc.t("话题设置", "Topic settings"), size = 16.sp, weight = FontWeight.SemiBold)
-            AppText(
-                if (draft.saving) Loc.t("保存中…", "Saving…") else Loc.t("保存", "Save"),
-                color = if (draft.saving) palette.text3 else palette.primary,
-                size = 14.5.sp,
-                weight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .testTag("topic-settings-save")
-                    .tap(enabled = !draft.saving && !draft.loading) { actions.saveTopicSettings() }
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-            )
-        }
-        HLine()
+        IosFormBar(
+            title = Loc.t("话题设置", "Topic settings"),
+            onClose = vm::goBack,
+            onSave = actions::saveTopicSettings,
+            saveEnabled = !draft.saving && !draft.loading,
+            saveBusy = draft.saving,
+            saveLabel = Loc.t("保存", "Save"),
+            saveTag = "topic-settings-save",
+        )
         if (draft.loading) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(24.dp), color = palette.primary, strokeWidth = 2.dp)
@@ -767,7 +747,7 @@ fun TopicSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
                         AppText(Loc.t("只读模式", "Read-only mode"), color = palette.text, size = 13.5.sp, weight = FontWeight.Medium)
                         AppText(Loc.t("开启后限制成员写入工作区", "Restrict member writes in this topic"), color = palette.text3, size = 11.5.sp)
                     }
-                    Switch(
+                    IosSwitch(
                         checked = draft.readOnly,
                         onCheckedChange = { checked -> actions.updateTopicForm { it.copy(readOnly = checked) } },
                         modifier = Modifier.testTag("topic-settings-readonly"),
@@ -983,7 +963,7 @@ private fun ClearTopicDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 AppText(Loc.t("清空前归档备份", "Archive before clearing"), color = palette.text, size = 13.5.sp, weight = FontWeight.Medium)
-                Switch(
+                IosSwitch(
                     checked = sheet.backup,
                     onCheckedChange = { checked ->
                         vm.workspaceActions.updateClearSheet { it.copy(backup = checked) }
@@ -1053,27 +1033,15 @@ private fun GroupAvatarPickerSheet(state: ChatUiState, vm: ChatViewModel, onClos
     }
     val groupName = draft.name.ifEmpty { Loc.t("群", "Group") }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val maxSheet = maxHeight * 0.80f
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(palette.scrim)
-                .pointerInput(Unit) { detectTapGestures { onClose() } },
-        )
+    IosSheet(
+        title = Loc.t("选择群头像", "Choose group avatar"),
+        onDismiss = onClose,
+        maxHeightFraction = 0.84f,
+    ) {
         Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .heightIn(max = maxSheet)
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(palette.surface)
-                .pointerInput(Unit) { detectTapGestures { } }
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            AppText(Loc.t("选择群头像", "Choose group avatar"), color = palette.text, size = 16.5.sp, weight = FontWeight.SemiBold)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1261,9 +1229,9 @@ private fun FormCard(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(palette.surface)
-            .border(Dp.Hairline, palette.line, RoundedCornerShape(16.dp))
+            .border(Dp.Hairline, palette.hairline, RoundedCornerShape(20.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

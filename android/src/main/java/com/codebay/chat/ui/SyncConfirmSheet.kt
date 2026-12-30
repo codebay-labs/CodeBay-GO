@@ -68,37 +68,24 @@ fun SyncConfirmSheet(
         )
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().testTag("sheet-sync-confirm")) {
-        val maxSheet = maxHeight * 0.84f
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(palette.scrim)
-                .pointerInput(Unit) { detectTapGestures { if (!busy) onDismiss() } },
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .heightIn(max = maxSheet)
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(palette.surface)
-                .pointerInput(Unit) { detectTapGestures { } }
-                .padding(bottom = 24.dp),
-        ) {
-            Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(38.dp, 5.dp).clip(RoundedCornerShape(2.dp)).background(palette.line))
-            }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)) {
-                AppText(title, color = palette.text, size = 17.sp, weight = FontWeight.SemiBold)
-                AppText(intro, color = palette.text2, size = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 6.dp))
-            }
+    IosSheet(
+        title = title,
+        onDismiss = { if (!busy) onDismiss() },
+        modifier = Modifier.testTag("sheet-sync-confirm"),
+        maxHeightFraction = 0.86f,
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            AppText(
+                intro,
+                color = palette.text2,
+                size = 13.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+            )
             HLine(modifier = Modifier.padding(top = 8.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

@@ -1,11 +1,15 @@
 package com.codebay.chat.core
 
 import com.codebay.chat.HttpFailure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 
 /** Coordinates runtime snapshots, pending approvals/elicitations, queue and message actions. */
 class RuntimeController(private val vm: ChatViewModel) {
     private val api = RuntimeApi { action, args -> vm.callRuntimeRaw(action, args) }
-    private val inflight = HashMap<String, Int>()
+    private val inflightJobs = HashMap<String, Job>()
+    private val inflightSeq = HashMap<String, Long>()
+    private var reqSeq = 0L
     private var lastPollAt = 0L
 
     private val rt: RuntimeUiState get() = vm.state.runtime
@@ -64,33 +68,48 @@ class RuntimeController(private val vm: ChatViewModel) {
         }
     }
 
-    fun poll() {
+    fun cancelInflight() {
+        for (job in inflightJobs.values) {
+            job.cancel()
+        }
+        inflightJobs.clear()
+        inflightSeq.clear()
+    }
+
+    fun poll(force: Boolean = false, minIntervalMs: Long = 2500L) {
         val state = vm.state
-        val gen = vm.currentRuntimeGeneration()
-        if (!state.active || state.unpairing || inflight.values.any { it == gen }) return
+        if (!state.active || state.unpairing) return
         val now = System.currentTimeMillis()
-        if (now - lastPollAt < 2500L) return
+        if (!force) {
+            if (inflightJobs.values.any { it.isActive }) return
+            if (now - lastPollAt < minIntervalMs) return
+        }
         lastPollAt = now
         val scope = currentScope()
         if (scope != null) {
-            refresh(scope.groupId, silent = true)
+            refresh(scope.groupId, silent = true, interruptStale = force)
             return
         }
         if (state.screen != Screen.Home && state.screen != Screen.Contacts) return
-        refreshOverview(silent = true)
+        refreshOverview(silent = true, interruptStale = force)
     }
 
-    fun refreshOverview(silent: Boolean = true) {
+    fun refreshOverview(silent: Boolean = true, interruptStale: Boolean = false) {
         if (vm.guardRuntimeUnauthorized()) return
         val key = "__overview__"
         val gen = vm.currentRuntimeGeneration()
-        if (inflight[key] == gen) return
-        inflight[key] = gen
+        val existing = inflightJobs[key]
+        if (existing?.isActive == true) {
+            if (!interruptStale) return
+            existing.cancel()
+        }
+        val seq = ++reqSeq
+        inflightSeq[key] = seq
         if (!silent) update { it.copy(loading = true, error = "") }
-        vm.launchRuntime {
+        val job = vm.launchRuntime {
             try {
                 val overview = api.snapshot()
-                if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
+                if (gen != vm.currentRuntimeGeneration() || inflightSeq[key] != seq) return@launchRuntime
                 val state = vm.state
                 val groupIds = LinkedHashSet<String>()
                 for (group in state.groups) {
@@ -129,8 +148,11 @@ class RuntimeController(private val vm: ChatViewModel) {
                         error = "",
                     )
                 }
+                vm.onRuntimeSnapshotUpdated()
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: Exception) {
-                if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
+                if (gen != vm.currentRuntimeGeneration() || inflightSeq[key] != seq) return@launchRuntime
                 if (err is HttpFailure && err.status == 401) {
                     vm.onRuntimeUnauthorized()
                     return@launchRuntime
@@ -144,13 +166,17 @@ class RuntimeController(private val vm: ChatViewModel) {
                 if (!silent) {
                     update { it.copy(loading = false, error = msg) }
                     vm.showRuntimeToast(msg)
-                } else {
+                } else if (vm.isForeground()) {
                     update { it.copy(loading = false, error = if (it.snapshots.isEmpty()) msg else it.error) }
                 }
             } finally {
-                if (inflight[key] == gen) inflight.remove(key)
+                if (inflightSeq[key] == seq) {
+                    inflightJobs.remove(key)
+                    inflightSeq.remove(key)
+                }
             }
         }
+        inflightJobs[key] = job
     }
 
     fun ensure(groupId: String, topicId: String = "") {
@@ -161,17 +187,22 @@ class RuntimeController(private val vm: ChatViewModel) {
         }
     }
 
-    fun refresh(groupId: String, topicId: String = "", silent: Boolean = false) {
+    fun refresh(groupId: String, topicId: String = "", silent: Boolean = false, interruptStale: Boolean = false) {
         if (groupId.isEmpty() || vm.guardRuntimeUnauthorized()) return
         val key = "$groupId|$topicId"
         val gen = vm.currentRuntimeGeneration()
-        if (inflight[key] == gen) return
-        inflight[key] = gen
+        val existing = inflightJobs[key]
+        if (existing?.isActive == true) {
+            if (!interruptStale) return
+            existing.cancel()
+        }
+        val seq = ++reqSeq
+        inflightSeq[key] = seq
         if (!silent) update { it.copy(loading = true, error = "") }
-        vm.launchRuntime {
+        val job = vm.launchRuntime {
             try {
                 val snapshot = api.snapshot(groupId, topicId)
-                if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
+                if (gen != vm.currentRuntimeGeneration() || inflightSeq[key] != seq) return@launchRuntime
                 update {
                     it.copy(
                         snapshots = it.snapshots + (groupId to snapshot),
@@ -179,8 +210,11 @@ class RuntimeController(private val vm: ChatViewModel) {
                         error = "",
                     )
                 }
+                vm.onRuntimeSnapshotUpdated()
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: Exception) {
-                if (gen != vm.currentRuntimeGeneration()) return@launchRuntime
+                if (gen != vm.currentRuntimeGeneration() || inflightSeq[key] != seq) return@launchRuntime
                 if (err is HttpFailure && err.status == 401) {
                     vm.onRuntimeUnauthorized()
                     return@launchRuntime
@@ -189,13 +223,17 @@ class RuntimeController(private val vm: ChatViewModel) {
                 if (!silent) {
                     update { it.copy(loading = false, error = msg) }
                     vm.showRuntimeToast(msg)
-                } else {
+                } else if (vm.isForeground()) {
                     update { it.copy(loading = false, error = if (it.snapshots.isEmpty()) msg else it.error) }
                 }
             } finally {
-                if (inflight[key] == gen) inflight.remove(key)
+                if (inflightSeq[key] == seq) {
+                    inflightJobs.remove(key)
+                    inflightSeq.remove(key)
+                }
             }
         }
+        inflightJobs[key] = job
     }
 
     fun handleBack(): Boolean {
@@ -247,6 +285,22 @@ class RuntimeController(private val vm: ChatViewModel) {
                 sheetGroupId = groupId,
                 sheetTopicId = topicId,
                 sheetMemberId = "",
+                busy = false,
+            )
+        }
+        refresh(groupId, silent = true)
+    }
+
+    fun openMemberActions(groupId: String, topicId: String, memberId: String) {
+        if (groupId.isEmpty() || topicId.isEmpty() || memberId.isEmpty()) return
+        update {
+            it.copy(
+                sheet = RuntimeSheet.Member,
+                sheetGroupId = groupId,
+                sheetTopicId = topicId,
+                sheetMemberId = memberId,
+                editTargetId = 0L,
+                elicitTarget = null,
                 busy = false,
             )
         }

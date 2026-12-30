@@ -39,6 +39,7 @@ type Route struct {
 	createdAt  time.Time
 
 	planMu           sync.Mutex
+	retrieval        retrievalState
 	mu               sync.Mutex
 	calibrationModel string
 	offeredKey       string
@@ -68,31 +69,34 @@ type Route struct {
 }
 
 type routeStatus struct {
-	VisibleRefs     []string `json:"visible_refs,omitempty"`
-	ActiveRefs      []string `json:"active_refs,omitempty"`
-	At              int64    `json:"-"`
-	Saved           int      `json:"estimated_saved_tokens"`
-	StorageBytes    int64    `json:"storage_bytes"`
-	StorageLimit    int64    `json:"storage_limit"`
-	SessionID       string   `json:"session"`
-	Model           string   `json:"model"`
-	Protocol        string   `json:"protocol"`
-	Tools           bool     `json:"tools"`
-	Storage         string   `json:"storage"`
-	Window          int      `json:"window"`
-	MaxOutput       int      `json:"max_output"`
-	InputBudget     int      `json:"input_budget"`
-	TriggerTokens   int      `json:"trigger_tokens"`
-	TargetTokens    int      `json:"target_tokens"`
-	LastInputTokens int      `json:"last_input_tokens"`
-	OverBudget      bool     `json:"over_input_budget"`
-	FoldedResults   int      `json:"folded_results"`
-	ActiveRanges    int      `json:"active_ranges"`
-	PlanVersion     int      `json:"plan_version"`
-	LastApplied     int      `json:"last_applied_folds"`
-	LastModel       string   `json:"last_model,omitempty"`
-	RecoveryPending int      `json:"recovery_tokens_pending"`
-	LastReason      string   `json:"last_reason,omitempty"`
+	RetrievalRemaining int      `json:"retrieval_tokens_remaining"`
+	RetrievalPaused    bool     `json:"retrieval_paused"`
+	RetrievalRounds    int      `json:"retrieval_rounds"`
+	VisibleRefs        []string `json:"visible_refs,omitempty"`
+	ActiveRefs         []string `json:"active_refs,omitempty"`
+	At                 int64    `json:"-"`
+	Saved              int      `json:"estimated_saved_tokens"`
+	StorageBytes       int64    `json:"storage_bytes"`
+	StorageLimit       int64    `json:"storage_limit"`
+	SessionID          string   `json:"session"`
+	Model              string   `json:"model"`
+	Protocol           string   `json:"protocol"`
+	Tools              bool     `json:"tools"`
+	Storage            string   `json:"storage"`
+	Window             int      `json:"window"`
+	MaxOutput          int      `json:"max_output"`
+	InputBudget        int      `json:"input_budget"`
+	TriggerTokens      int      `json:"trigger_tokens"`
+	TargetTokens       int      `json:"target_tokens"`
+	LastInputTokens    int      `json:"last_input_tokens"`
+	OverBudget         bool     `json:"over_input_budget"`
+	FoldedResults      int      `json:"folded_results"`
+	ActiveRanges       int      `json:"active_ranges"`
+	PlanVersion        int      `json:"plan_version"`
+	LastApplied        int      `json:"last_applied_folds"`
+	LastModel          string   `json:"last_model,omitempty"`
+	RecoveryPending    int      `json:"recovery_tokens_pending"`
+	LastReason         string   `json:"last_reason,omitempty"`
 }
 
 // prepareResult carries the forwarded body and metering metadata for one
@@ -392,12 +396,28 @@ func (rt *Route) lookupBinding(marker, scheme, auth, reqPath string) *binding {
 }
 
 func (rt *Route) update(upd RouteUpdate) error {
+	rt.planMu.Lock()
+	defer rt.planMu.Unlock()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	if rt.closed {
 		return errors.New("context-engine: route closed")
 	}
 	if upd.ProviderID != "" {
+		if rt.providerID != upd.ProviderID {
+			rt.planKey = ""
+			rt.planLoaded = false
+			rt.plan = plan{}
+			rt.candidates = nil
+			rt.lastEntries = nil
+			rt.retrieval = retrievalState{}
+			rt.recovered = nil
+			rt.recoveryTokens = 0
+			rt.status = routeStatus{}
+			rt.calibrationModel = ""
+			rt.calibration = 0
+			rt.offeredKey = ""
+		}
 		rt.providerID = upd.ProviderID
 	}
 	if upd.Model != "" {
@@ -604,6 +624,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	res.EstTokens = est
 
 	conversation := shortHash(rt.sessionID+"\x00"+providerID+"\x00"+parsed.Protocol+"\x00"+model+"\x00"+parsed.System+"\x00"+parsed.FirstUser, 16)
+	rt.retrieval.begin(conversation, parsed.taskIndex, parsed.Query, budget)
 	res.Conversation = conversation
 	res.Branch = conversation
 
@@ -742,6 +763,19 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 		validRanges = append(validRanges, rng)
 	}
 
+	if len(baseReplacements) > 0 {
+		for _, u := range parsed.Units {
+			if u.Dialogue || covered[u.Key] {
+				continue
+			}
+			if _, ok := baseReplacements[u.Key]; !ok {
+				continue
+			}
+			if e, ok := matchedByKey[u.Key]; ok && strings.Contains(e.Text, "Read originals and proactively") {
+				baseReplacements[u.Key] = compactHistory(e.ContentID, u)
+			}
+		}
+	}
 	baseEst := estWithReplacements(est, parsed.Units, baseReplacements)
 	apply := cloneStringMap(baseReplacements)
 	newEntries := map[string]planEntry{}
@@ -767,11 +801,18 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	// Dense repetitive dialogue benefits from a larger fold while sparse
 	// conversation and recent tool batches retain their normal protection.
 	if shouldFold {
-		noisy := 0
+		noisy, sourceTokens := 0, 0
 		for _, u := range parsed.Units {
+			if !u.Dialogue && u.Foldable && !matchedUnitKeys[u.Key] && sourcePreview("", u.Text) != "" {
+				sourceTokens += u.Tokens
+			}
 			if u.Dialogue && repeatedLayout(u.Text) && !matchedUnitKeys[u.Key] {
 				noisy += u.Tokens
 			}
+		}
+		if sourceTokens > baseEst/2 {
+			target = budget * 34 / scale
+			res.Target = target
 		}
 		if noisy > baseEst/2 {
 			target = budget * 10 / scale
@@ -970,6 +1011,8 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 		}
 	}
 	after := estWithReplacements(est, parsed.Units, apply)
+	// Guidance needs the current headroom before the final wire size is known.
+	rt.retrieval.setHeadroom(budget - after*scale/100)
 	recoverRelevant(parsed.Query, parsed.Units, apply, min(1024, budget*100/scale-after-256))
 	if shouldFold || storedBlocked {
 		candidates = nil
@@ -980,6 +1023,10 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	// Keep bounds discoverable even after the one-time reminder expires.
 	if !offered && after+256 < budget*90/scale && len(newEntries) == 0 {
 		parsed.offerRange(candidates, false)
+	}
+	if len(apply) > 0 && after+512 < budget*100/scale {
+		sourceNotes(parsed, apply, min(1800, budget*100/scale-after-1600))
+		rt.retrieval.guide(parsed, apply)
 	}
 	if len(apply) > 0 || parsed.changed {
 		if out, changed := parsed.finalize(apply); changed {
@@ -1037,6 +1084,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	st.LastModel = model
 	st.RecoveryPending = rt.recoveryTokens
 	st.LastReason = res.Reason
+	rt.retrieval.setHeadroom(budget - res.EstTokens*scale/100)
 	rt.mu.Unlock()
 	return res, false
 }
@@ -1051,6 +1099,7 @@ func (rt *Route) recordObserveWithBudget(res *prepareResult, window, budget int)
 	if res.EstTokens == 0 && len(res.Body) > 0 {
 		res.EstTokens = EstimateTokens(string(res.Body))
 	}
+	rt.retrieval = retrievalState{}
 	rt.lastEntries = nil
 	rt.candidates = nil
 	st := &rt.status

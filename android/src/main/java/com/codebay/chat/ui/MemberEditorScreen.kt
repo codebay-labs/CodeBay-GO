@@ -1,5 +1,6 @@
 package com.codebay.chat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -47,8 +48,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.codebay.chat.core.BuiltinEngineInfo
 import com.codebay.chat.core.ChatFormat
 import com.codebay.chat.core.ChatUiState
 import com.codebay.chat.core.ChatViewModel
@@ -69,6 +72,10 @@ private enum class EditorPicker {
     None,
     Workspace,
     Host,
+    Directory,
+    Engine,
+    Advanced,
+    MoreActions,
     Model,
     Thought,
     Permission,
@@ -84,7 +91,9 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
     val draft = mgmt.editor ?: return
     val actions = vm.memberActions
     var activePicker by remember { mutableStateOf(EditorPicker.None) }
-    var menuOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = activePicker != EditorPicker.None) {
+        activePicker = EditorPicker.None
+    }
 
     val overrideKeys: Set<String> = remember(draft.mode, draft.profileId, draft.overrides, mgmt.members) {
         if (draft.mode.isProfileOnly) SyncPreviewBuilder.profileOverrideKeys(draft.profileId, mgmt.members)
@@ -108,149 +117,16 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
 
     Box(Modifier.fillMaxSize().background(palette.grouped).testTag("screen-member-editor")) {
         Column(Modifier.fillMaxSize()) {
-            // Top bar.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.surface)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RoundIconButton("xmark", { actions.closeEditor() }, tint = palette.text)
-                AppText(
-                    title,
-                    color = palette.text,
-                    size = 17.sp,
-                    weight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
-                )
-                Box {
-                    RoundIconButton("ellipsis", { menuOpen = true }, tint = palette.text)
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        when (draft.mode) {
-                            MemberEditorMode.EditProfile -> {
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("复制为新档案", "Duplicate profile"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.duplicateProfile(draft.profileId, switchEditor = true)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("加入群聊…", "Add to group…"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.openSheet(MemberSheetState.JoinGroupPicker(draft.profileId))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("重置为已保存", "Reset edits"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.resetEditor()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("删除档案", "Delete profile"), color = palette.red) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.openSheet(MemberSheetState.DeleteProfileConfirm(draft.profileId, draft.name))
-                                    },
-                                )
-                            }
-                            MemberEditorMode.EditMember -> {
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("复制到群聊…", "Copy to group…"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.openSheet(MemberSheetState.CopyMemberToGroup(draft.memberId, draft.groupId))
-                                    },
-                                )
-                                if (draft.profileId.isEmpty()) {
-                                    DropdownMenuItem(
-                                        text = { AppText(Loc.t("存为全局档案", "Save as global profile"), color = palette.text) },
-                                        onClick = {
-                                            menuOpen = false
-                                            mgmt.memberById(draft.memberId, draft.groupId)?.let {
-                                                actions.promoteMember(it, fromEditor = true)
-                                            }
-                                        },
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("重置当前会话", "Reset session"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.openSheet(
-                                            MemberSheetState.ResetMemberConfirm(draft.groupId, draft.memberId, "", draft.name),
-                                        )
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("重置为已保存", "Reset edits"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.resetEditor()
-                                    },
-                                )
-                                if (!draft.isDmMember) {
-                                    DropdownMenuItem(
-                                        text = { AppText(Loc.t("移除成员", "Remove member"), color = palette.red) },
-                                        onClick = {
-                                            menuOpen = false
-                                            actions.openSheet(MemberSheetState.DeleteMemberConfirm(draft.memberId, draft.groupId, draft.name))
-                                        },
-                                    )
-                                }
-                            }
-                            MemberEditorMode.AddMember -> {
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("从全局档案导入", "Import from profile"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.openSheet(MemberSheetState.PickProfileToAdd(draft.groupId))
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("复用已有群成员", "Reuse existing member"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.openSheet(MemberSheetState.PickMemberToReuse(draft.groupId))
-                                    },
-                                )
-                            }
-                            MemberEditorMode.CreateProfile -> {
-                                DropdownMenuItem(
-                                    text = { AppText(Loc.t("重置表单", "Reset form"), color = palette.text) },
-                                    onClick = {
-                                        menuOpen = false
-                                        actions.resetEditor()
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .padding(start = 2.dp, end = 6.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (draft.saving || draft.loadingAvatar) palette.surface2 else palette.primary)
-                        .testTag("member-editor-save")
-                        .tap(enabled = !draft.saving && !draft.loadingAvatar) { actions.saveEditor() }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                ) {
-                    AppText(
-                        saveLabel,
-                        color = if (draft.saving || draft.loadingAvatar) palette.text3 else palette.onPrimary,
-                        size = 13.5.sp,
-                        weight = FontWeight.SemiBold,
-                    )
-                }
-            }
-            HLine()
+            // Top bar: glass close on the left, glass save check on the right.
+            IosFormBar(
+                title = title,
+                onClose = actions::closeEditor,
+                onSave = actions::saveEditor,
+                saveEnabled = !draft.saving && !draft.loadingAvatar,
+                saveBusy = draft.saving || draft.loadingAvatar,
+                saveLabel = saveLabel,
+                saveTag = "member-editor-save",
+            )
 
             // Sticky sync status bar.
             if (draft.mode == MemberEditorMode.EditProfile && draft.profileId.isNotEmpty()) {
@@ -258,30 +134,28 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
                 val groupCount = linked.count { !it.isDm() }
                 val hasDm = linked.any { it.isDm() }
                 val summary = when {
-                    groupCount > 0 && hasDm -> Loc.t("全局档案 · 已关联 $groupCount 个群聊与私聊", "Global profile · $groupCount groups & DM")
-                    hasDm -> Loc.t("全局档案 · 已关联私聊", "Global profile · linked to DM")
-                    groupCount > 0 -> Loc.t("全局档案 · 已关联 $groupCount 个群聊", "Global profile · $groupCount groups")
-                    else -> Loc.t("全局档案 · 尚未关联群聊或私聊", "Global profile · not linked yet")
+                    groupCount > 0 && hasDm -> Loc.t("全局档案 · $groupCount 个群聊及私聊", "Global profile · $groupCount groups & chats")
+                    hasDm -> Loc.t("全局档案 · 私聊", "Global profile · DM")
+                    groupCount > 0 -> Loc.t("全局档案 · $groupCount 个群聊", "Global profile · $groupCount groups")
+                    else -> Loc.t("全局档案 · 尚未关联", "Global profile · not linked")
                 }
                 val ovLabels = MemberConstants.syncFieldLabels(overrideKeys)
                 val detail = when {
                     linked.isEmpty() -> Loc.t("保存仅更新档案本身。", "Saving updates only this profile.")
                     ovLabels.isNotEmpty() -> Loc.t(
-                        "以下字段在部分成员存在本地覆写：${ovLabels.joinToString("、")}",
-                        "Locally overridden on some members: ${ovLabels.joinToString(", ")}",
+                        "部分成员已单独设置${ovLabels.joinToString("、")}",
+                        "Some members override ${ovLabels.joinToString(", ")}",
                     )
                     else -> Loc.t("保存后所有关联成员会跟随更新。", "Linked members follow profile changes on save.")
                 }
-                SyncStatusBar(
+                LinkSummaryCard(
                     title = summary,
                     subtitle = detail,
-                    actions = if (linked.isNotEmpty()) {
-                        listOf(
-                            Loc.t("覆盖关联成员", "Overwrite linked") to { actions.requestSyncConfirm(SyncConfirmAction.OverwriteLinked) },
-                            Loc.t("解除全部关联", "Unlink all") to { actions.unlinkAllProfileMembers(draft.profileId) },
-                        )
-                    } else {
-                        listOf(Loc.t("发起私聊", "Start DM") to { actions.openDmByProfile(draft.profileId) })
+                    actionLabel = if (linked.isEmpty()) Loc.t("发起私聊", "Start DM") else Loc.t("管理", "Manage"),
+                    tag = "profile-links-manage",
+                    onClick = {
+                        if (linked.isEmpty()) actions.openDmByProfile(draft.profileId)
+                        else actions.openSheet(MemberSheetState.ManageProfileLinks(draft.profileId))
                     },
                 )
             } else if (draft.mode == MemberEditorMode.EditMember && draft.profileId.isNotEmpty()) {
@@ -291,19 +165,21 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
                 } else {
                     Loc.t("全部字段跟随全局档案；修改保存后将成为本地覆写。", "All fields follow the global profile until edited locally.")
                 }
-                val barActions = buildList {
-                    if (draft.overrides.isNotEmpty()) {
-                        add(Loc.t("恢复跟随档案", "Follow profile") to { actions.requestSyncConfirm(SyncConfirmAction.FollowProfile) })
-                    }
-                    add(Loc.t("写回全局档案", "Save to profile") to { actions.requestSyncConfirm(SyncConfirmAction.PushProfile) })
-                    add(Loc.t("断开关联", "Unlink") to {
-                        actions.updateDraft { it.copy(profileId = "", overrides = emptySet()) }
-                    })
-                }
-                SyncStatusBar(
+                LinkSummaryCard(
                     title = Loc.t("同步自全局档案", "Synced from global profile"),
                     subtitle = detail,
-                    actions = barActions,
+                    actionLabel = Loc.t("管理", "Manage"),
+                    tag = "member-links-manage",
+                    onClick = {
+                        actions.openSheet(
+                            MemberSheetState.ManageMemberLinks(
+                                draft.groupId,
+                                draft.memberId,
+                                draft.profileId,
+                                draft.name.trim().ifEmpty { draft.originalHandle },
+                            ),
+                        )
+                    },
                 )
             }
 
@@ -331,44 +207,20 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
                 }
             }
 
-            // Three-segment capsule tabs.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.surface)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.surface2)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                listOf(
-                    MemberEditorTab.Environment to Loc.t("环境与引擎", "Environment"),
-                    MemberEditorTab.Identity to Loc.t("身份与工种", "Identity"),
-                    MemberEditorTab.Duties to Loc.t("职责与技能", "Duties"),
-                ).forEach { (tab, label) ->
-                    val active = draft.tab == tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (active) palette.surface else Color.Transparent)
-                            .testTag("editor-tab-${tab.name.lowercase()}")
-                            .tap { actions.setEditorTab(tab) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AppText(
-                            label,
-                            color = if (active) palette.text else palette.text2,
-                            size = 12.5.sp,
-                            weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            HLine()
+            // Three-segment iOS control.
+            IosSegmented(
+                options = listOf(
+                    MemberEditorTab.Environment.name.lowercase() to Loc.t("环境与引擎", "Environment"),
+                    MemberEditorTab.Identity.name.lowercase() to Loc.t("身份与工种", "Identity"),
+                    MemberEditorTab.Duties.name.lowercase() to Loc.t("职责与技能", "Duties"),
+                ),
+                selectedKey = draft.tab.name.lowercase(),
+                onSelect = { key ->
+                    MemberEditorTab.entries.firstOrNull { it.name.lowercase() == key }?.let(actions::setEditorTab)
+                },
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                tagFor = { key -> "editor-tab-$key" },
+            )
 
             // Scrollable form body.
             Column(
@@ -376,8 +228,8 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 when (draft.tab) {
                     MemberEditorTab.Environment -> EnvironmentTab(
@@ -409,6 +261,13 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
                         onRefreshSkills = actions::refreshOptions,
                     )
                 }
+                ListCard {
+                    IosRow(
+                        title = Loc.t("更多档案操作", "More actions"),
+                        modifier = Modifier.testTag("editor-more-actions"),
+                        onClick = { activePicker = EditorPicker.MoreActions },
+                    )
+                }
                 Spacer(Modifier.height(18.dp))
             }
         }
@@ -435,6 +294,161 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
                     activePicker = EditorPicker.None
                 },
             )
+            EditorPicker.Directory -> DirectoryEditorSheet(
+                current = draft.workDir,
+                onChange = { dir -> actions.updateDraft { it.copy(workDir = dir) } },
+                onDismiss = { activePicker = EditorPicker.None },
+            )
+            EditorPicker.Engine -> EnginePickerSheet(
+                options = mgmt.options,
+                currentKind = draft.agentKind,
+                onDismiss = { activePicker = EditorPicker.None },
+                onSelect = { kind ->
+                    actions.updateDraft { d ->
+                        if (d.agentKind == kind) d
+                        else d.copy(agentKind = kind, model = "", thoughtLevel = "", permissionMode = "")
+                    }
+                    activePicker = EditorPicker.None
+                },
+            )
+            EditorPicker.Advanced -> AdvancedOptionsSheet(
+                draft = draft,
+                options = mgmt.options,
+                overrideKeys = overrideKeys,
+                optionsLoading = mgmt.optionsLoading,
+                optionsRefreshing = mgmt.optionsRefreshing,
+                optionsError = mgmt.optionsError,
+                onUpdate = actions::updateDraft,
+                onRefresh = actions::refreshOptions,
+                onOpenPicker = { activePicker = it },
+                onDismiss = { activePicker = EditorPicker.None },
+            )
+            EditorPicker.MoreActions -> IosSheet(
+                title = Loc.t("更多档案操作", "More actions"),
+                onDismiss = { activePicker = EditorPicker.None },
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    when (draft.mode) {
+                        MemberEditorMode.EditProfile -> {
+                            IosRow(
+                                title = Loc.t("复制为新档案", "Duplicate profile"),
+                                modifier = Modifier.testTag("editor-action-duplicate"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.duplicateProfile(draft.profileId, switchEditor = true)
+                                },
+                            )
+                            HLine(modifier = Modifier.padding(start = 16.dp))
+                            IosRow(
+                                title = Loc.t("加入群聊…", "Add to group…"),
+                                modifier = Modifier.testTag("editor-action-join-group"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.openSheet(MemberSheetState.JoinGroupPicker(draft.profileId))
+                                },
+                            )
+                            HLine(modifier = Modifier.padding(start = 16.dp))
+                            IosRow(
+                                title = Loc.t("重置为已保存", "Reset edits"),
+                                modifier = Modifier.testTag("editor-action-reset"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.resetEditor()
+                                },
+                            )
+                            HLine(modifier = Modifier.padding(start = 16.dp))
+                            IosRow(
+                                title = Loc.t("删除档案", "Delete profile"),
+                                danger = true,
+                                showChevron = false,
+                                modifier = Modifier.testTag("editor-action-delete"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.openSheet(MemberSheetState.DeleteProfileConfirm(draft.profileId, draft.name))
+                                },
+                            )
+                        }
+                        MemberEditorMode.EditMember -> {
+                            IosRow(
+                                title = Loc.t("复制到群聊…", "Copy to group…"),
+                                modifier = Modifier.testTag("editor-action-copy"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.openSheet(MemberSheetState.CopyMemberToGroup(draft.memberId, draft.groupId))
+                                },
+                            )
+                            if (draft.profileId.isEmpty()) {
+                                HLine(modifier = Modifier.padding(start = 16.dp))
+                                IosRow(
+                                    title = Loc.t("存为全局档案", "Save as global profile"),
+                                    onClick = {
+                                        activePicker = EditorPicker.None
+                                        mgmt.memberById(draft.memberId, draft.groupId)?.let {
+                                            actions.promoteMember(it, fromEditor = true)
+                                        }
+                                    },
+                                )
+                            }
+                            HLine(modifier = Modifier.padding(start = 16.dp))
+                            IosRow(
+                                title = Loc.t("重置当前会话", "Reset session"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.openSheet(
+                                        MemberSheetState.ResetMemberConfirm(draft.groupId, draft.memberId, "", draft.name),
+                                    )
+                                },
+                            )
+                            HLine(modifier = Modifier.padding(start = 16.dp))
+                            IosRow(
+                                title = Loc.t("重置为已保存", "Reset edits"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.resetEditor()
+                                },
+                            )
+                            if (!draft.isDmMember) {
+                                HLine(modifier = Modifier.padding(start = 16.dp))
+                                IosRow(
+                                    title = Loc.t("移除成员", "Remove member"),
+                                    danger = true,
+                                    showChevron = false,
+                                    onClick = {
+                                        activePicker = EditorPicker.None
+                                        actions.openSheet(MemberSheetState.DeleteMemberConfirm(draft.memberId, draft.groupId, draft.name))
+                                    },
+                                )
+                            }
+                        }
+                        MemberEditorMode.AddMember -> {
+                            IosRow(
+                                title = Loc.t("从全局档案导入", "Import from profile"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.openSheet(MemberSheetState.PickProfileToAdd(draft.groupId))
+                                },
+                            )
+                            HLine(modifier = Modifier.padding(start = 16.dp))
+                            IosRow(
+                                title = Loc.t("复用已有群成员", "Reuse existing member"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.openSheet(MemberSheetState.PickMemberToReuse(draft.groupId))
+                                },
+                            )
+                        }
+                        MemberEditorMode.CreateProfile -> {
+                            IosRow(
+                                title = Loc.t("重置表单", "Reset form"),
+                                onClick = {
+                                    activePicker = EditorPicker.None
+                                    actions.resetEditor()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             EditorPicker.Model -> ChoiceInputSheet(
                 title = Loc.t("默认模型配置", "Default model"),
                 currentValue = draft.model,
@@ -515,34 +529,26 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
 }
 
 @Composable
-private fun SyncStatusBar(
+private fun LinkSummaryCard(
     title: String,
     subtitle: String,
-    actions: List<Pair<String, () -> Unit>>,
+    actionLabel: String,
+    tag: String,
+    onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(palette.primarySoft)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        AppText(title, color = palette.primary, size = 12.5.sp, weight = FontWeight.SemiBold)
-        AppText(subtitle, color = palette.text2, size = 11.5.sp, lineHeight = 16.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            actions.forEach { (label, onClick) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.surface)
-                        .border(1.dp, palette.primary.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
-                        .tap(onClick = onClick)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    AppText(label, color = palette.primary, size = 12.sp, weight = FontWeight.SemiBold)
-                }
-            }
+    Box(Modifier.padding(top = 4.dp, bottom = 2.dp)) {
+        ListCard {
+            IosRow(
+                title = title,
+                subtitle = subtitle,
+                value = actionLabel,
+                valueColor = palette.primary,
+                titleWeight = FontWeight.SemiBold,
+                showChevron = false,
+                modifier = Modifier.testTag(tag),
+                onClick = onClick,
+            )
         }
     }
 }
@@ -575,9 +581,9 @@ private fun EditorCard(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(palette.surface)
-            .border(1.dp, palette.hairline, RoundedCornerShape(16.dp))
+            .border(Dp.Hairline, palette.hairline, RoundedCornerShape(20.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -593,6 +599,7 @@ private fun EditorTextInput(
     mono: Boolean = false,
     singleLine: Boolean = true,
     minLines: Int = 1,
+    tag: String = "",
 ) {
     val palette = LocalPalette.current
     Box(
@@ -617,7 +624,9 @@ private fun EditorTextInput(
                 lineHeight = 19.sp,
             ),
             cursorBrush = SolidColor(palette.primary),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (tag.isNotEmpty()) Modifier.testTag(tag) else Modifier),
         )
     }
 }
@@ -656,6 +665,7 @@ private fun EditorSelectRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EnvironmentTab(
     draft: MemberDraft,
@@ -669,6 +679,14 @@ private fun EnvironmentTab(
     onOpenPicker: (EditorPicker) -> Unit,
 ) {
     val palette = LocalPalette.current
+    val hostPreview = MemberConstants.tailPreview(MemberConstants.envLabel(draft.remote), 24)
+    val dirPreview = MemberConstants.pathPreview(draft.workDir, maxSegments = 2, maxChars = 28)
+        .ifEmpty { Loc.t("未填写", "Not set") }
+    val engineLabel = MemberConstants.engineName(draft.agentKind)
+    val modelLabel = ChatFormat.modelDisplay(draft.model).ifEmpty { Loc.t("跟随引擎", "Follow engine") }
+    val advancedKeys = setOf(
+        "thought_level", "permission_mode", "auto_approve", "compact_percent", "billion_context",
+    )
 
     if (!draft.mode.isEditing) {
         EditorCard {
@@ -681,6 +699,7 @@ private fun EnvironmentTab(
                 value = draft.name,
                 onValueChange = { name -> onUpdate { it.copy(name = name) } },
                 placeholder = Loc.t("例如：开发主力 / 代码评审", "e.g. Builder / Reviewer"),
+                tag = "editor-name-input",
             )
             AppText(
                 Loc.t("@标识将由系统自动生成且不可修改", "@Handle is auto-generated and immutable"),
@@ -690,216 +709,74 @@ private fun EnvironmentTab(
         }
     }
 
-    // Workspace, Host, WorkDir.
-    EditorCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AppText(Loc.t("工作环境与目录", "Environment & directory"), color = palette.text, size = 14.sp, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (!options?.workspaces.isNullOrEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.primarySoft)
-                        .tap { onOpenPicker(EditorPicker.Workspace) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    AppText(Loc.t("快选工作区", "Workspace"), color = palette.primary, size = 12.sp, weight = FontWeight.SemiBold)
-                }
-            }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FieldLabelRow(Loc.t("SSH 主机", "SSH host"), overrideKeys, "remote")
-                Spacer(Modifier.weight(1f))
-                if (draft.remote.isNotBlank()) {
-                    AppText(
-                        Loc.t("切换本地", "Use local"),
-                        color = palette.primary,
-                        size = 12.sp,
-                        modifier = Modifier.padding(end = 10.dp).tap { onUpdate { it.copy(remote = "") } },
-                    )
-                }
-                if (!options?.hosts.isNullOrEmpty()) {
-                    AppText(
-                        Loc.t("选择主机", "Pick host"),
-                        color = palette.primary,
-                        size = 12.sp,
-                        modifier = Modifier.tap { onOpenPicker(EditorPicker.Host) },
-                    )
-                }
-            }
-            EditorTextInput(
-                value = draft.remote,
-                onValueChange = { host -> onUpdate { it.copy(remote = host) } },
-                placeholder = Loc.t("留空表示本机，或填 dev-server", "Blank for local, or dev-server"),
-                mono = true,
-            )
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FieldLabelRow(Loc.t("项目目录", "Project directory"), overrideKeys, "work_dir")
-            EditorTextInput(
-                value = draft.workDir,
-                onValueChange = { dir -> onUpdate { it.copy(workDir = dir) } },
-                placeholder = Loc.t("如 /srv/my-app 或 backend/api", "e.g. /srv/my-app or backend/api"),
-                mono = true,
-            )
-        }
+    SectionLabel(Loc.t("工作环境", "Work environment"))
+    ListCard {
+        IosRow(
+            title = Loc.t("快速选择工作区", "Quick workspace"),
+            enabled = !options?.workspaces.isNullOrEmpty(),
+            modifier = Modifier.testTag("editor-workspace-row"),
+            onClick = { onOpenPicker(EditorPicker.Workspace) },
+        )
+        HLine(modifier = Modifier.padding(start = 16.dp))
+        IosRow(
+            title = Loc.t("SSH 主机", "SSH host"),
+            value = hostPreview,
+            badge = "remote" in overrideKeys,
+            modifier = Modifier.testTag("editor-host-row"),
+            onClick = { onOpenPicker(EditorPicker.Host) },
+        )
+        HLine(modifier = Modifier.padding(start = 16.dp))
+        IosRow(
+            title = Loc.t("项目目录", "Project directory"),
+            value = dirPreview,
+            badge = "work_dir" in overrideKeys,
+            modifier = Modifier.testTag("editor-workdir-row"),
+            onClick = { onOpenPicker(EditorPicker.Directory) },
+        )
     }
 
-    // 2-column engine grid.
-    EditorCard {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AppText(Loc.t("执行引擎", "Agent engine"), color = palette.text, size = 14.sp, weight = FontWeight.SemiBold)
-            if ("agent_kind" in overrideKeys) OverrideBadge()
-            Spacer(Modifier.weight(1f))
-            val statusText = when {
-                optionsLoading -> Loc.t("检测中…", "Checking…")
-                options?.enginesCached == true -> Loc.t("已缓存", "Cached")
-                else -> ""
-            }
-            if (statusText.isNotEmpty()) AppText(statusText, color = palette.text3, size = 11.5.sp)
-        }
-        val engineMap = options?.engines?.associateBy { it.kind }.orEmpty()
-        MemberConstants.builtinEngines.chunked(2).forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEach { info ->
-                    val selected = draft.agentKind == info.kind
-                    val installed = engineMap[info.kind]?.installed
-                    val iconFile = com.codebay.chat.core.AvatarLogic.agentIconName(info.kind)
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) palette.primarySoft else palette.surface2)
-                            .border(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) palette.primary else palette.hairline,
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                            .tap {
-                                onUpdate { d ->
-                                    if (d.agentKind == info.kind) d
-                                    else d.copy(agentKind = info.kind, model = "", thoughtLevel = "", permissionMode = "")
-                                }
-                            }
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AssetIcon("agents/$iconFile.svg", 18.dp, if (installed == false) palette.text3 else palette.text)
-                            AppText(
-                                info.name,
-                                color = if (installed == false) palette.text3 else palette.text,
-                                size = 13.sp,
-                                weight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (selected) UiIcon("check", 14.dp, palette.primary)
-                        }
-                        AppText(
-                            when {
-                                installed == false -> Loc.t("未检测到安装", "Not installed")
-                                else -> Loc.t(info.zhDesc, info.enDesc)
-                            },
-                            color = palette.text3,
-                            size = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
+    SectionLabel(Loc.t("执行配置", "Execution"))
+    ListCard {
+        IosRow(
+            title = Loc.t("执行引擎", "Agent engine"),
+            value = engineLabel,
+            badge = "agent_kind" in overrideKeys,
+            modifier = Modifier.testTag("editor-engine-row"),
+            onClick = { onOpenPicker(EditorPicker.Engine) },
+        )
+        HLine(modifier = Modifier.padding(start = 16.dp))
+        IosRow(
+            title = Loc.t("默认模型", "Default model"),
+            value = modelLabel,
+            badge = "model" in overrideKeys,
+            modifier = Modifier.testTag("editor-model-row"),
+            onClick = { onOpenPicker(EditorPicker.Model) },
+        )
+        HLine(modifier = Modifier.padding(start = 16.dp))
+        IosRow(
+            title = Loc.t("高级选项", "Advanced options"),
+            badge = advancedKeys.any { it in overrideKeys },
+            modifier = Modifier.testTag("editor-advanced-row"),
+            onClick = { onOpenPicker(EditorPicker.Advanced) },
+        )
     }
-
-    // Model, thought, permission, compact, billion-context.
-    EditorCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AppText(Loc.t("模型与权限", "Model & permissions"), color = palette.text, size = 14.sp, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.surface2)
-                    .tap(enabled = !optionsRefreshing && draft.workDir.isNotBlank()) { onRefresh() }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            ) {
-                AppText(
-                    if (optionsRefreshing) Loc.t("刷新中…", "Refreshing…") else Loc.t("刷新选项", "Refresh"),
-                    color = if (optionsRefreshing || draft.workDir.isBlank()) palette.text3 else palette.primary,
-                    size = 12.sp,
-                    weight = FontWeight.SemiBold,
-                )
-            }
-        }
-
-        val modelLabel = ChatFormat.modelDisplay(draft.model).ifEmpty { Loc.t("跟随默认设置", "Use default") }
-        EditorSelectRow(Loc.t("默认模型配置", "Default model"), modelLabel, overrideKeys, "model") {
-            onOpenPicker(EditorPicker.Model)
-        }
-        val thoughtLabel = ChatFormat.modelDisplay(draft.thoughtLevel).ifEmpty { Loc.t("跟随默认设置", "Use default") }
-        EditorSelectRow(Loc.t("思考等级", "Thinking level"), thoughtLabel, overrideKeys, "thought_level") {
-            onOpenPicker(EditorPicker.Thought)
-        }
-        val permLabel = when {
-            draft.permissionMode.isNotEmpty() -> {
-                val match = options?.modes?.firstOrNull { it.value == draft.permissionMode }
-                MemberConstants.permissionModeLabel(draft.permissionMode, match?.name.orEmpty())
-            }
-            draft.autoApprove -> Loc.t("自动放行单次工具调用", "Auto-approve tool calls")
-            else -> Loc.t("跟随默认设置", "Use default")
-        }
-        EditorSelectRow(Loc.t("运行权限模式", "Permission mode"), permLabel, overrideKeys, "permission_mode", "auto_approve") {
-            onOpenPicker(EditorPicker.Permission)
-        }
-        val compactLabel = if (draft.billionContext) Loc.t("由上下文引擎接管", "Managed by context engine")
-        else MemberConstants.compactPercentLabel(draft.compactPercent)
-        EditorSelectRow(
-            Loc.t("自动压缩上下文", "Auto-compact context"),
-            compactLabel,
-            overrideKeys,
-            "compact_percent",
-            enabled = !draft.billionContext,
-        ) {
-            onOpenPicker(EditorPicker.Compact)
-        }
-
-        // Long context / billion-context switch.
-        val bili = options?.bili
-        val biliSub = when {
-            bili?.unknown == true -> Loc.t("远端机器上下文引擎状态未知，可在电脑端机器设置查看", "Remote context-engine status is unknown; check on desktop")
-            bili?.contextEngine == "builtin" -> Loc.t("使用内置引擎折叠历史，容量不足时可用 /compact 兜底", "Uses built-in folding with /compact fallback")
-            bili?.effectiveReady == true -> Loc.t("使用已安装的 billion-context 代理增量折叠历史", "Uses billion-context proxy for incremental folding")
-            else -> Loc.t("请在电脑机器设置中选择内置引擎，或安装 billion-context", "Select built-in engine or install billion-context on desktop")
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                FieldLabelRow(Loc.t("超长上下文 (billion-context)", "Long context"), overrideKeys, "billion_context")
-                AppText(
-                    biliSub,
-                    color = if (draft.billionContext && bili?.unknown == false && !bili.effectiveReady) palette.warning else palette.text3,
-                    size = 11.5.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-            Switch(
-                checked = draft.billionContext,
-                onCheckedChange = { checked -> onUpdate { it.copy(billionContext = checked) } },
-            )
-        }
-
-        if (optionsError.isNotEmpty()) {
-            AppText(optionsError, color = palette.warning, size = 11.5.sp)
-        }
+    IosFootnote(
+        Loc.t(
+            "保存后，已单独设置的字段保留原值。",
+            "Saving keeps fields already customized on linked members.",
+        ),
+    )
+    if (optionsError.isNotEmpty()) {
+        AppText(
+            optionsError,
+            color = palette.warning,
+            size = 11.5.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 6.dp),
+        )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IdentityTab(
     state: ChatUiState,
@@ -1085,7 +962,7 @@ private fun IdentityTab(
                     AppText(Loc.t("群内启用", "Enabled in group"), color = palette.text, size = 14.sp, weight = FontWeight.Medium)
                     AppText(Loc.t("停用后不参与本群 @ 分派，仅影响当前群聊", "Channel-local; disabled members are skipped"), color = palette.text3, size = 11.5.sp)
                 }
-                Switch(
+                IosSwitch(
                     checked = draft.enabled,
                     onCheckedChange = { enabled -> onUpdate { it.copy(enabled = enabled) } },
                 )
@@ -1260,38 +1137,13 @@ private fun PickerSheetFrame(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val palette = LocalPalette.current
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val maxH = maxHeight * if (fullHeight) 0.90f else 0.78f
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(palette.scrim)
-                .pointerInput(Unit) { detectTapGestures { onDismiss() } },
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .heightIn(max = maxH)
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(palette.surface)
-                .pointerInput(Unit) { detectTapGestures { } }
-                .padding(bottom = 24.dp),
-        ) {
-            Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(38.dp, 5.dp).clip(RoundedCornerShape(2.dp)).background(palette.line))
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AppText(title, color = palette.text, size = 16.5.sp, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                RoundIconButton("xmark", onDismiss, tint = palette.text3, size = 30.dp, iconSize = 16.dp)
-            }
-            HLine(modifier = Modifier.padding(top = 6.dp))
-            content()
-        }
+    IosSheet(
+        title = title,
+        onDismiss = onDismiss,
+        maxHeightFraction = if (fullHeight) 0.90f else 0.80f,
+        scrollable = false,
+    ) {
+        content()
     }
 }
 
@@ -1338,26 +1190,304 @@ private fun HostPickerSheet(
     onSelect: (String) -> Unit,
 ) {
     val palette = LocalPalette.current
-    PickerSheetFrame(Loc.t("选择执行主机", "Choose host"), onDismiss = onDismiss) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().tap { onSelect("") }.padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    var manual by remember(currentHost) { mutableStateOf(currentHost) }
+    IosSheet(title = Loc.t("SSH 主机", "SSH host"), onDismiss = onDismiss) {
+        Column(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AppText(Loc.t("本机", "Local"), color = palette.text, size = 14.sp, weight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                if (currentHost.isBlank()) UiIcon("check", 16.dp, palette.primary)
+                AppText(
+                    Loc.t("手动输入主机", "Manual host"),
+                    color = palette.text2,
+                    size = 12.5.sp,
+                    weight = FontWeight.Medium,
+                )
+                EditorTextInput(
+                    value = manual,
+                    onValueChange = { manual = it },
+                    placeholder = Loc.t("留空表示本机，或填 dev-server", "Blank for local, or dev-server"),
+                    mono = true,
+                    tag = "editor-host-input",
+                )
+                IosActionButton(Loc.t("使用此主机", "Use this host"), { onSelect(manual.trim()) })
             }
+            HLine(modifier = Modifier.padding(top = 6.dp))
+            IosRow(
+                title = Loc.t("本机", "Local"),
+                selected = currentHost.isBlank(),
+                showChevron = false,
+                modifier = Modifier.testTag("editor-host-local"),
+                onClick = { onSelect("") },
+            )
             options?.hosts.orEmpty().forEach { h ->
-                HLine(modifier = Modifier.padding(start = 18.dp))
+                HLine(modifier = Modifier.padding(start = 16.dp))
+                IosRow(
+                    title = h.host,
+                    subtitle = when {
+                        h.reconnecting -> Loc.t("重连中…", "Reconnecting…")
+                        h.connected -> Loc.t("已连接", "Connected")
+                        else -> Loc.t("未连接", "Offline")
+                    },
+                    selected = currentHost == h.host,
+                    showChevron = false,
+                    modifier = Modifier.testTag("editor-host-${h.host}"),
+                    onClick = { onSelect(h.host) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectoryEditorSheet(
+    current: String,
+    onChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalPalette.current
+    IosSheet(title = Loc.t("项目目录", "Project directory"), onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AppText(
+                Loc.t("完整路径", "Full path"),
+                color = palette.text2,
+                size = 12.5.sp,
+                weight = FontWeight.Medium,
+            )
+            EditorTextInput(
+                value = current,
+                onValueChange = onChange,
+                placeholder = Loc.t("如 /srv/my-app 或 backend/api", "e.g. /srv/my-app or backend/api"),
+                mono = true,
+                singleLine = false,
+                minLines = 2,
+                tag = "editor-workdir-input",
+            )
+            IosFootnote(
+                Loc.t(
+                    "预览仅显示路径尾部，保存前请确认完整路径。",
+                    "The preview shows the tail only; verify the full path before saving.",
+                ),
+            )
+            IosActionButton(Loc.t("完成", "Done"), onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun EngineRow(
+    kind: String,
+    name: String,
+    desc: String,
+    installed: Boolean?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalPalette.current
+    val subtitle = when {
+        installed == false -> Loc.t("未检测到安装", "Not installed")
+        desc.isNotBlank() -> desc
+        else -> null
+    }
+    IosRow(
+        title = name,
+        subtitle = subtitle,
+        selected = selected,
+        showChevron = false,
+        leading = {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surface2),
+                contentAlignment = Alignment.Center,
+            ) {
+                EngineIcon(kind, 22.dp)
+            }
+        },
+        modifier = Modifier.testTag("editor-engine-$kind"),
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun EnginePickerSheet(
+    options: MemberOptionsDto?,
+    currentKind: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    val engineMap = options?.engines?.associateBy { it.kind }.orEmpty()
+    val extras = options?.engines.orEmpty().filter { e ->
+        MemberConstants.builtinEngines.none { it.kind == e.kind }
+    }
+    IosSheet(title = Loc.t("选择执行引擎", "Choose execution engine"), onDismiss = onDismiss) {
+        Column(Modifier.fillMaxWidth()) {
+            MemberConstants.builtinEngines.forEachIndexed { index, info ->
+                if (index > 0) HLine(modifier = Modifier.padding(start = 16.dp))
+                val installed = engineMap[info.kind]?.installed
+                EngineRow(
+                    kind = info.kind,
+                    name = info.name,
+                    desc = Loc.t(info.zhDesc, info.enDesc),
+                    installed = installed,
+                    selected = currentKind == info.kind,
+                    onClick = { onSelect(info.kind) },
+                )
+            }
+            extras.forEach { engine ->
+                HLine(modifier = Modifier.padding(start = 16.dp))
+                EngineRow(
+                    kind = engine.kind,
+                    name = engine.name.ifEmpty { MemberConstants.engineName(engine.kind) },
+                    desc = MemberConstants.engineDesc(engine.kind),
+                    installed = engine.installed,
+                    selected = currentKind == engine.kind,
+                    onClick = { onSelect(engine.kind) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdvancedOptionsSheet(
+    draft: MemberDraft,
+    options: MemberOptionsDto?,
+    overrideKeys: Set<String>,
+    optionsLoading: Boolean,
+    optionsRefreshing: Boolean,
+    optionsError: String,
+    onUpdate: ((MemberDraft) -> MemberDraft) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenPicker: (EditorPicker) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalPalette.current
+    val thoughtLabel = ChatFormat.modelDisplay(draft.thoughtLevel).ifEmpty { Loc.t("跟随默认设置", "Use default") }
+    val permLabel = when {
+        draft.permissionMode.isNotEmpty() -> {
+            val match = options?.modes?.firstOrNull { it.value == draft.permissionMode }
+            MemberConstants.permissionModeLabel(draft.permissionMode, match?.name.orEmpty())
+        }
+        draft.autoApprove -> Loc.t("自动放行单次工具调用", "Auto-approve tool calls")
+        else -> Loc.t("跟随默认设置", "Use default")
+    }
+    val compactLabel = if (draft.billionContext) {
+        Loc.t("由上下文引擎接管", "Managed by context engine")
+    } else {
+        MemberConstants.compactPercentLabel(draft.compactPercent)
+    }
+    val bili = options?.bili
+    val biliSub = when {
+        bili?.unknown == true -> Loc.t(
+            "远端机器上下文引擎状态未知，可在电脑端机器设置查看",
+            "Remote context-engine status is unknown; check on desktop",
+        )
+        bili?.contextEngine == "builtin" -> Loc.t(
+            "使用内置引擎折叠历史，容量不足时可用 /compact 兜底",
+            "Uses built-in folding with /compact fallback",
+        )
+        bili?.effectiveReady == true -> Loc.t(
+            "使用已安装的 billion-context 代理增量折叠历史",
+            "Uses billion-context proxy for incremental folding",
+        )
+        else -> Loc.t(
+            "请在电脑机器设置中选择内置引擎，或安装 billion-context",
+            "Select built-in engine or install billion-context on desktop",
+        )
+    }
+    val statusText = when {
+        optionsLoading -> Loc.t("检测中…", "Checking…")
+        optionsRefreshing -> Loc.t("刷新中…", "Refreshing…")
+        options?.enginesCached == true -> Loc.t("已缓存", "Cached")
+        else -> ""
+    }
+    IosSheet(
+        title = Loc.t("高级选项", "Advanced options"),
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.88f,
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            IosRow(
+                title = Loc.t("思考等级", "Thinking level"),
+                value = thoughtLabel,
+                badge = "thought_level" in overrideKeys,
+                modifier = Modifier.testTag("editor-advanced-thought"),
+                onClick = { onOpenPicker(EditorPicker.Thought) },
+            )
+            HLine(modifier = Modifier.padding(start = 16.dp))
+            IosRow(
+                title = Loc.t("运行权限模式", "Permission mode"),
+                value = permLabel,
+                badge = "permission_mode" in overrideKeys || "auto_approve" in overrideKeys,
+                modifier = Modifier.testTag("editor-advanced-permission"),
+                onClick = { onOpenPicker(EditorPicker.Permission) },
+            )
+            HLine(modifier = Modifier.padding(start = 16.dp))
+            IosRow(
+                title = Loc.t("自动压缩上下文", "Auto-compact context"),
+                value = compactLabel,
+                badge = "compact_percent" in overrideKeys,
+                enabled = !draft.billionContext,
+                modifier = Modifier.testTag("editor-advanced-compact"),
+                onClick = { onOpenPicker(EditorPicker.Compact) },
+            )
+            HLine(modifier = Modifier.padding(start = 16.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().tap { onSelect(h.host) }.padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (h.connected) palette.green else palette.text3))
-                    AppText(h.host, color = palette.text, size = 14.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
-                    if (currentHost == h.host) UiIcon("check", 16.dp, palette.primary)
+                    AppText(
+                        Loc.t("超长上下文 (billion-context)", "Long context"),
+                        color = palette.text,
+                        size = 15.sp,
+                        weight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if ("billion_context" in overrideKeys) IosOverrideBadge()
+                    IosSwitch(
+                        checked = draft.billionContext,
+                        onCheckedChange = { checked -> onUpdate { it.copy(billionContext = checked) } },
+                        modifier = Modifier.testTag("editor-advanced-billion"),
+                    )
                 }
+                AppText(
+                    biliSub,
+                    color = if (draft.billionContext && bili?.unknown == false && !bili.effectiveReady) {
+                        palette.warning
+                    } else {
+                        palette.text3
+                    },
+                    size = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+            HLine(modifier = Modifier.padding(start = 16.dp))
+            IosRow(
+                title = Loc.t("刷新模型与权限选项", "Refresh model & permission options"),
+                value = statusText,
+                valueColor = if (optionsRefreshing || draft.workDir.isBlank()) palette.text3 else palette.primary,
+                showChevron = false,
+                enabled = !optionsRefreshing && draft.workDir.isNotBlank(),
+                modifier = Modifier.testTag("editor-advanced-refresh"),
+                onClick = onRefresh,
+            )
+            if (optionsError.isNotEmpty()) {
+                AppText(
+                    optionsError,
+                    color = palette.warning,
+                    size = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
             }
         }
     }

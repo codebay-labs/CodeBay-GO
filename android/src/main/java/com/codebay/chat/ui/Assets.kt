@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import com.codebay.chat.core.AvatarLogic
 import java.io.ByteArrayInputStream
 
 object AppAssets {
@@ -166,6 +167,9 @@ object AppAssets {
         "clock" to """<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3.2 1.8"/>""",
         "trash" to """<path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.8 12.2a1.8 1.8 0 0 0 1.8 1.7h4.8a1.8 1.8 0 0 0 1.8-1.7L17 7"/>""",
         "edit" to """<path d="M4 20h4.2L19 9.2a1.8 1.8 0 0 0 0-2.5l-1.7-1.7a1.8 1.8 0 0 0-2.5 0L4 15.8V20z"/><path d="M13.5 6.5l4 4"/>""",
+        "info" to """<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.01"/>""",
+        "download" to """<path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19.5h14"/>""",
+        "palette" to """<path d="M12 3a9 9 0 1 0 0 18c1.5 0 2.2-.9 2.2-1.9 0-1.2-.7-1.6-.7-2.5 0-1 .8-1.6 1.9-1.6H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8Z"/><circle cx="7.8" cy="11.2" r="1"/><circle cx="10.4" cy="7.4" r="1"/><circle cx="14.6" cy="7.6" r="1"/><circle cx="17" cy="10.7" r="1"/>""",
     )
 }
 
@@ -196,5 +200,21 @@ fun AssetIcon(
     if (graphic == null) return
     Canvas(modifier.then(Modifier.size(size))) {
         drawSvg(graphic, tint, 1f)
+    }
+}
+
+@Composable
+fun EngineIcon(
+    kind: String,
+    size: androidx.compose.ui.unit.Dp,
+    tint: Color = LocalPalette.current.text,
+) {
+    val iconName = AvatarLogic.agentIconName(kind)
+    val known = iconName == "claudecode" || iconName == "codex" || iconName == "opencode" ||
+        iconName == "deepseek" || iconName == "antigravity" || iconName == "omp"
+    if (known) {
+        AssetIcon("agents/$iconName.svg", size, tint)
+    } else {
+        UiIcon("cpu", size, tint, strokeWidth = 1.8f)
     }
 }

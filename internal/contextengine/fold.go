@@ -47,8 +47,10 @@ type parsedRequest struct {
 	FirstUser  string
 	Query      string
 
-	changed bool
-	write   func() []byte
+	sources   map[string]string
+	taskIndex int
+	changed   bool
+	write     func() []byte
 }
 
 func newParsedRequest(raw []byte, protocol string) (*parsedRequest, error) {
@@ -272,6 +274,7 @@ func parseAnthropic(raw []byte) (*parsedRequest, error) {
 				}
 				if rawString(bm, "type") == "tool_use" {
 					if id := rawString(bm, "id"); id != "" {
+						p.sourceName(id, bm["input"])
 						uses = append(uses, id)
 					}
 				}
@@ -484,12 +487,16 @@ func parseChatCompletions(raw []byte, modelHint string) (*parsedRequest, error) 
 		switch role {
 		case "assistant":
 			var calls []struct {
-				ID string `json:"id"`
+				ID       string `json:"id"`
+				Function struct {
+					Arguments json.RawMessage `json:"arguments"`
+				} `json:"function"`
 			}
 			if json.Unmarshal(m.raw["tool_calls"], &calls) == nil && len(calls) > 0 {
 				batchSeq++
 				b := &foldBatch{ID: batchSeq, Order: i, Expected: len(calls), Complete: true, AllText: true}
 				for _, c := range calls {
+					p.sourceName(c.ID, c.Function.Arguments)
 					b.CallIDs = append(b.CallIDs, c.ID)
 					if c.ID == "" || pending[c.ID] != nil {
 						b.Complete = false
@@ -654,6 +661,7 @@ func parseResponses(raw []byte, modelHint string) (*parsedRequest, error) {
 				current.Complete = false
 				continue
 			}
+			p.sourceName(callID, it.raw["arguments"])
 			current.Expected++
 			current.CallIDs = append(current.CallIDs, callID)
 			callBatch[callID] = current
@@ -776,7 +784,11 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 				pending.batch.Complete = false
 			}
 			pending = nil
-			var calls []struct{ id, name string }
+			type callInfo struct {
+				id, name string
+				args     json.RawMessage
+			}
+			var calls []callInfo
 			signed := false
 			for _, pr := range gc.parts {
 				pm := map[string]json.RawMessage{}
@@ -787,11 +799,12 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 					signed = true
 				}
 				var fc struct {
-					Name string `json:"name"`
-					ID   string `json:"id"`
+					Args json.RawMessage `json:"args"`
+					Name string          `json:"name"`
+					ID   string          `json:"id"`
 				}
 				if json.Unmarshal(pm["functionCall"], &fc) == nil {
-					calls = append(calls, struct{ id, name string }{fc.ID, fc.Name})
+					calls = append(calls, callInfo{fc.ID, fc.Name, fc.Args})
 				}
 			}
 			if len(calls) > 0 {
@@ -803,6 +816,7 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 					if key == "" {
 						key = fmt.Sprintf("g:%d:%d:%s", batchSeq, idx, c.name)
 					}
+					p.sourceName(key, c.args)
 					call := &googleCall{id: key, name: c.name}
 					pb.calls = append(pb.calls, call)
 					if c.id != "" {

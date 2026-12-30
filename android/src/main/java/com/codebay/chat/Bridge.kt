@@ -391,7 +391,7 @@ class Bridge private constructor(
                 require(tlsFingerprint == null)
             }
             return if (routeKind(endpoint) == PairRouteKind.Lan) {
-                Bridge(endpoint, token, tlsFingerprint, connectTimeoutMs = 1000)
+                Bridge(endpoint, token, tlsFingerprint, connectTimeoutMs = 450)
             } else Bridge(endpoint, token, tlsFingerprint)
         }
 

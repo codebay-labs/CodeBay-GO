@@ -45,6 +45,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1164,232 +1165,6 @@ private fun MemberRow(member: MemberView, state: ChatUiState, vm: ChatViewModel)
 
 // ---------- Me ----------
 
-@Composable
-fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
-    val palette = LocalPalette.current
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val update = state.update
-    DisposableEffect(lifecycleOwner, update.installing, update.verifiedPath) {
-        var launched = false
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && update.installing &&
-                update.verifiedPath.isNotEmpty() && !launched
-            ) {
-                if (context.packageManager.canRequestPackageInstalls()) {
-                    launched = true
-                    if (installUpdateApk(context, update.verifiedPath)) {
-                        vm.setUpdateInstalling(false)
-                    } else {
-                        vm.reportUpdateInstallFailed()
-                    }
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    Column(Modifier.fillMaxSize().testTag("screen-me")) {
-        if (state.variant == Variant.Offline) {
-            ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
-        }
-        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
-            AppText(
-                Loc.t("我的", "Me"),
-                size = 27.sp,
-                weight = FontWeight.Bold,
-                letterSpacing = (-0.4f).sp,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, top = 16.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(palette.surface)
-                    .border(Dp.Hairline, palette.line, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(13.dp),
-            ) {
-                Avatar("self", "", 58.dp, state)
-                Column(Modifier.weight(1f)) {
-                    AppText("CodeBay", size = 18.sp, weight = FontWeight.Bold, letterSpacing = (-0.2f).sp)
-                    Row(
-                        modifier = Modifier.padding(top = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (state.variant == Variant.Offline) palette.warning else palette.green),
-                        )
-                        AppText(
-                            if (state.variant == Variant.Offline) {
-                                Loc.t("已配对 · 暂时离线，正在重连", "Paired · Reconnecting")
-                            } else {
-                                Loc.t("已配对 · 无需重新扫码", "Paired · No scan needed")
-                            },
-                            color = palette.text2,
-                            size = 12.5.sp,
-                        )
-                    }
-                    AppText(
-                        Loc.t(
-                            "凭据已加密保存。电脑或手机重启后会自动重连。取消配对或更换监听地址后需重新扫码。",
-                            "Credentials are encrypted on this device. Reconnects automatically after a restart. Scan again after unpairing or changing the listening address.",
-                        ),
-                        color = palette.text3,
-                        size = 11.5.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 5.dp),
-                    )
-                }
-            }
-            SectionLabel(Loc.t("工具", "Tools"))
-            ListCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("me-open-quota")
-                        .tap { vm.quotaActions.open(Screen.Me) }
-                        .padding(horizontal = 14.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(palette.primarySoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        UiIcon("gauge", 17.dp, palette.primary)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        AppText(Loc.t("订阅与额度", "Quota"), size = 14.5.sp, weight = FontWeight.Medium)
-                        val peakHint = state.quota.snapshot?.let { snap ->
-                            if (snap.peakKnown) {
-                                Loc.t("峰值用量 ${com.codebay.chat.core.QuotaHelpers.formatPercent(snap.peakPercent)}", "Peak usage ${com.codebay.chat.core.QuotaHelpers.formatPercent(snap.peakPercent)}")
-                            } else {
-                                Loc.t("查看各订阅与自定义来源额度", "View providers and custom sources")
-                            }
-                        } ?: Loc.t("查看各订阅与自定义来源额度", "View providers and custom sources")
-                        AppText(peakHint, size = 12.sp, color = palette.text3)
-                    }
-                    UiIcon("chevron-right", 16.dp, palette.text3)
-                }
-            }
-            SectionLabel(Loc.t("外观", "Appearance"))
-            ThemePicker(state.themeMode, vm::setThemeMode)
-            SectionLabel(Loc.t("连接", "Connection"), Loc.t("本机配对会话", "Local session"))
-            ListCard {
-                InfoRow(Loc.t("配对电脑", "Paired computer"), state.computer)
-                InsetDivider(start = 14.dp)
-                InfoRow(
-                    Loc.t("连接状态", "Status"),
-                    routeLabel(state.route, state.computer, state.variant == Variant.Offline),
-                    dotColor = if (state.variant == Variant.Offline) palette.warning else palette.green,
-                )
-                if (state.route.reason.isNotBlank()) {
-                    InsetDivider(start = 14.dp)
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        AppText(
-                            Loc.t("线路说明", "Route note"),
-                            color = palette.text,
-                            size = 14.5.sp,
-                            weight = FontWeight.Medium,
-                        )
-                        AppText(
-                            routeReasonLabel(state.route.reason),
-                            color = palette.text3,
-                            size = 12.5.sp,
-                            lineHeight = 18.sp,
-                        )
-                    }
-                }
-                InsetDivider(start = 14.dp)
-                InfoRow(
-                    Loc.t("凭据保存", "Credentials"),
-                    Loc.t("系统密钥库加密保存", "Encrypted in system keystore"),
-                )
-            }
-            SectionLabel(Loc.t("线路选择", "Route"), Loc.t("局域网可用时优先直连", "LAN takes priority when reachable"))
-            ListCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (pref in RoutePreference.entries) {
-                        val label = when (pref) {
-                            RoutePreference.Auto -> Loc.t("自动", "Auto")
-                            RoutePreference.Tailscale -> "Tailscale"
-                            RoutePreference.Relay -> Loc.t("中继", "Relay")
-                            RoutePreference.Lan -> Loc.t("局域网", "LAN")
-                        }
-                        val selected = state.routePreference == pref
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) palette.text else palette.surface2)
-                                .clickable { vm.setRoutePreference(pref) }
-                                .padding(vertical = 9.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AppText(
-                                label,
-                                color = if (selected) palette.bg else palette.text2,
-                                size = 12.5.sp,
-                                weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-            SectionLabel(Loc.t("操作", "Actions"))
-            ListCard {
-                ActionRow("shield", Loc.t("粘贴配对链接", "Paste pairing link"), false) { vm.openManualRelay() }
-                InsetDivider(start = 14.dp)
-                ActionRow("refresh", Loc.t("更新代理", "Update proxy"), false) { vm.openUpdateProxy() }
-                InsetDivider(start = 14.dp)
-                ActionRow("qr", Loc.t("重新配对", "Pair again"), false) { vm.openConfirm(true) }
-                InsetDivider(start = 14.dp)
-                ActionRow("logout", Loc.t("取消配对", "Unpair"), true) { vm.openConfirm(false) }
-            }
-            SectionLabel(Loc.t("应用更新", "App updates"), Loc.t("自动检查稳定版本", "Stable releases"))
-            ListCard {
-                UpdateSection(
-                    update = state.update,
-                    proxy = state.updateProxy,
-                    vm = vm,
-                    context = context,
-                )
-            }
-            SectionLabel(Loc.t("关于", "About"))
-            ListCard {
-                InfoRow(Loc.t("版本", "Version"), BuildConfig.VERSION_NAME)
-            }
-            AppText(
-                Loc.t("所有群聊、话题与私聊数据均实时同步自已连接的电脑端。", "Chats and topics sync from your computer."),
-                color = palette.text3,
-                size = 11.5.sp,
-                lineHeight = 18.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 8.dp),
-            )
-        }
-    }
-}
-
 private fun connectionLabel(address: String): String {
     if (address.startsWith("https://")) return Loc.t("中继已连接", "Relay connected")
     val host = address.substringBefore(':')
@@ -1476,7 +1251,6 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
         } else {
             val key = "group:${group.id}"
             val route = state.routes[key]
-            GroupChatQuickStrip(state, group, vm)
             SearchContextBanner(state, vm)
             ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
             RuntimeBar(state, vm, group.id, route?.topicId.orEmpty())
@@ -1742,7 +1516,6 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
         val route = state.routes[key]
         val runtimeGroupId = group?.id.orEmpty()
         val runtimeTopicId = topic?.rawId ?: state.topicId
-        TopicChatQuickStrip(state, topic, group, vm)
         SearchContextBanner(state, vm)
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
         RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)
@@ -1917,19 +1690,21 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
     }
 }
 
-private fun routeLabel(route: RouteStatus, address: String, offline: Boolean): String {
-    val name = when (route.mode) {
+internal fun routeName(route: RouteStatus, address: String): String = when (route.mode) {
         RouteMode.LanDirect -> Loc.t("局域网直连", "LAN direct")
         RouteMode.Lan -> Loc.t("局域网", "LAN")
         RouteMode.Tailscale -> "Tailscale"
         RouteMode.Relay -> Loc.t("中继", "Relay")
-        RouteMode.None -> return if (offline) Loc.t("离线", "Offline") else connectionLabel(address)
-    }
+        RouteMode.None -> if (address.isBlank()) Loc.t("未连接", "Disconnected") else connectionLabel(address)
+}
+
+internal fun routeLabel(route: RouteStatus, address: String, offline: Boolean): String {
+    val name = routeName(route, address)
     return if (offline) Loc.t("离线 · $name", "Offline · $name")
     else Loc.t("$name 已连接", "$name connected")
 }
 
-private fun routeReasonLabel(reason: String): String = when (reason) {
+internal fun routeReasonLabel(reason: String): String = when (reason) {
     "unsupported" -> Loc.t(
         "当前电脑版本不支持局域网直连，继续使用当前线路。",
         "This desktop version does not support direct LAN yet; staying on the current route.",
@@ -1953,7 +1728,7 @@ private fun routeReasonLabel(reason: String): String = when (reason) {
     else -> Loc.t("已回退到可用线路。", "Fell back to an available route.")
 }
 
-private fun installUpdateApk(context: Context, path: String): Boolean {
+internal fun installUpdateApk(context: Context, path: String): Boolean {
     val file = File(path)
     if (!file.isFile) return false
     return runCatching {
@@ -1966,7 +1741,7 @@ private fun installUpdateApk(context: Context, path: String): Boolean {
     }.getOrDefault(false)
 }
 
-private fun updateErrorMessage(kind: String, detail: String): String = when (kind) {
+internal fun updateErrorMessage(kind: String, detail: String): String = when (kind) {
     "" -> ""
     "network" -> Loc.t(
         "网络不可用或检查更新失败，请检查网络后重试。",
@@ -2005,150 +1780,6 @@ private fun updateErrorMessage(kind: String, detail: String): String = when (kin
     )
     "cancelled" -> ""
     else -> Loc.t("更新失败，请重试。", "Update failed. Try again.")
-}
-
-@Composable
-private fun UpdateSection(
-    update: UpdateUiState,
-    proxy: UpdateProxyConfig,
-    vm: ChatViewModel,
-    context: Context,
-) {
-    val palette = LocalPalette.current
-    val info = update.info
-    val error = updateErrorMessage(update.errorKind, update.errorDetail)
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(14.dp).testTag("update-section"),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            AppText(Loc.t("当前版本", "Current version"), color = palette.text3, size = 12.5.sp)
-            AppText(BuildConfig.VERSION_NAME, color = palette.text2, size = 13.sp, weight = FontWeight.Medium)
-        }
-        AppText(
-            Loc.t("更新代理：", "Update proxy: ") + UpdateProxy.label(proxy.source, proxy.customProxy),
-            color = palette.text3,
-            size = 12.sp,
-            lineHeight = 17.sp,
-        )
-        if (update.checking) {
-            AppText(Loc.t("正在检查更新…", "Checking for updates…"), color = palette.text2, size = 13.sp)
-        }
-        if (info != null) {
-            HLine()
-            AppText(
-                Loc.t("发现新版本 ", "New version ") + info.version,
-                color = palette.text,
-                size = 15.sp,
-                weight = FontWeight.SemiBold,
-            )
-            if (info.notes.isNotBlank()) {
-                AppText(
-                    info.notes.trim(),
-                    color = palette.text2,
-                    size = 13.sp,
-                    lineHeight = 19.sp,
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (error.isNotBlank()) {
-            AppText(error, color = palette.red, size = 12.5.sp, lineHeight = 18.sp)
-        }
-        if (update.installing) {
-            AppText(
-                Loc.t("等待系统安装确认…", "Waiting for system install confirmation…"),
-                color = palette.text3,
-                size = 12.5.sp,
-            )
-        }
-        if (update.downloading) {
-            val percent = if (update.progress >= 0f) {
-                "${(update.progress * 100f).toInt().coerceIn(0, 100)}%"
-            } else {
-                Loc.t("准备中…", "Preparing…")
-            }
-            AppText(
-                Loc.t("正在下载 ", "Downloading ") + percent,
-                color = palette.text2,
-                size = 13.sp,
-            )
-            if (update.progress >= 0f) {
-                Box(
-                    Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(palette.surface2),
-                ) {
-                    if (update.progress > 0f) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(update.progress.coerceIn(0f, 1f))
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(palette.primary),
-                        )
-                    }
-                }
-            }
-            PrimaryButton(
-                Loc.t("取消下载", "Cancel download"),
-                vm::cancelUpdate,
-                modifier = Modifier.fillMaxWidth(),
-                height = 40.dp,
-            )
-        } else {
-            if (update.ready) {
-                PrimaryButton(
-                    if (update.installing) Loc.t("继续安装", "Continue install") else Loc.t("安装更新", "Install update"),
-                    {
-                        val path = update.verifiedPath
-                        if (path.isNotEmpty()) {
-                            if (!context.packageManager.canRequestPackageInstalls()) {
-                                vm.setUpdateInstalling(true)
-                                val started = runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                            Uri.parse("package:${context.packageName}"),
-                                        ),
-                                    )
-                                }.isSuccess
-                                if (!started) vm.reportUpdateInstallFailed()
-                            } else if (installUpdateApk(context, path)) {
-                                vm.setUpdateInstalling(false)
-                            } else {
-                                vm.reportUpdateInstallFailed()
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 40.dp,
-                )
-            } else if (info != null) {
-                PrimaryButton(
-                    if (update.errorKind.isNotEmpty()) Loc.t("重试下载", "Retry download") else Loc.t("下载更新", "Download update"),
-                    vm::downloadUpdate,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !update.checking,
-                    height = 40.dp,
-                )
-            }
-            PrimaryButton(
-                when {
-                    update.checking -> Loc.t("检查中…", "Checking…")
-                    info == null && update.errorKind.isNotEmpty() -> Loc.t("重试检查", "Retry check")
-                    else -> Loc.t("检查更新", "Check for updates")
-                },
-                { vm.checkUpdate(true) },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !update.checking,
-                height = 40.dp,
-            )
-        }
-    }
 }
 
 @Composable
@@ -2204,27 +1835,7 @@ private fun RelayTextField(
 
 @Composable
 private fun FormHeader(title: String, onBack: () -> Unit) {
-    val palette = LocalPalette.current
-    Box(
-        Modifier.fillMaxWidth().height(56.dp).background(palette.bg),
-    ) {
-        AppText(
-            Loc.t("取消", "Cancel"),
-            color = palette.text2,
-            size = 14.5.sp,
-            weight = FontWeight.Medium,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .tap { onBack() }
-                .padding(horizontal = 18.dp, vertical = 8.dp),
-        )
-        AppText(
-            title,
-            size = 16.sp,
-            weight = FontWeight.SemiBold,
-            modifier = Modifier.align(Alignment.Center),
-        )
-    }
+    IosSettingsBar(title, onBack)
 }
 
 @Composable
@@ -2289,7 +1900,7 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
                     modifier = Modifier.testTag("manual-relay-error"),
                 )
             }
-            PrimaryButton(
+            IosActionButton(
                 if (state.manualRelayBusy) Loc.t("连接中…", "Connecting…") else Loc.t("连接并配对", "Pair & connect"),
                 { vm.submitQr(link.trim()) },
                 modifier = Modifier.fillMaxWidth(),
@@ -2318,34 +1929,14 @@ private fun ProxyOption(
     tag: String,
     onSelect: () -> Unit,
 ) {
-    val palette = LocalPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .tap { onSelect() }
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .testTag(tag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
-            Modifier
-                .size(18.dp)
-                .clip(CircleShape)
-                .border(1.5.dp, if (selected) palette.primary else palette.line, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Box(Modifier.size(10.dp).clip(CircleShape).background(palette.primary))
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            AppText(label, color = palette.text, size = 14.5.sp, weight = FontWeight.Medium)
-            if (subtitle.isNotEmpty()) {
-                AppText(subtitle, color = palette.text3, size = 11.5.sp, lineHeight = 16.sp)
-            }
-        }
-    }
+    IosRow(
+        title = label,
+        subtitle = subtitle.ifEmpty { null },
+        selected = selected,
+        showChevron = false,
+        modifier = Modifier.testTag(tag),
+        onClick = onSelect,
+    )
 }
 
 @Composable
@@ -2354,10 +1945,28 @@ fun UpdateProxyScreen(state: ChatUiState, vm: ChatViewModel) {
     var source by remember { mutableStateOf(state.updateProxy.source) }
     var custom by remember { mutableStateOf(state.updateProxy.customProxy) }
     var error by remember { mutableStateOf("") }
+    val saveProxy = {
+        if (vm.setUpdateProxy(source, custom)) {
+            vm.goBack()
+            Unit
+        } else {
+            error = Loc.t(
+                "请输入有效的 HTTPS 代理地址，不能包含查询参数、片段或用户信息。",
+                "Enter a valid HTTPS proxy address without query, fragment or user info.",
+            )
+            Unit
+        }
+    }
     Column(
         Modifier.fillMaxSize().background(palette.grouped).testTag("screen-update-proxy"),
     ) {
-        FormHeader(Loc.t("更新代理", "Update proxy"), vm::goBack)
+        IosFormBar(
+            title = Loc.t("更新代理", "Update proxy"),
+            onClose = vm::goBack,
+            onSave = saveProxy,
+            saveLabel = Loc.t("保存", "Save"),
+            saveTag = "proxy-save",
+        )
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -2442,21 +2051,6 @@ fun UpdateProxyScreen(state: ChatUiState, vm: ChatViewModel) {
                     modifier = Modifier.testTag("proxy-error"),
                 )
             }
-            PrimaryButton(
-                Loc.t("保存", "Save"),
-                {
-                    if (vm.setUpdateProxy(source, custom)) {
-                        vm.goBack()
-                    } else {
-                        error = Loc.t(
-                            "请输入有效的 HTTPS 代理地址，不能包含查询参数、片段或用户信息。",
-                            "Enter a valid HTTPS proxy address without query, fragment or user info.",
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                height = 44.dp,
-            )
         }
     }
 }

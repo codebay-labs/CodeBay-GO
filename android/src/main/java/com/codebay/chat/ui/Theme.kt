@@ -42,8 +42,8 @@ data class Palette(
 
 val LightPalette = Palette(
     dark = false,
-    bg = Color(0xFFFFFFFF),
-    grouped = Color(0xFFF4F4F7),
+    bg = Color(0xFFF4F5F8),
+    grouped = Color(0xFFF4F5F8),
     surface = Color(0xFFFFFFFF),
     surface2 = Color(0xFFF2F2F6),
     text = Color(0xFF101014),
@@ -63,7 +63,7 @@ val LightPalette = Palette(
     bubbleOther = Color(0xFFFFFFFF),
     bubbleMe = Color(0xFFE1EFFF),
     bubbleMeText = Color(0xFF132C49),
-    chatBg = Color(0xFFF4F4F7),
+    chatBg = Color(0xFFF4F5F8),
     composerBg = Color(0xFFFFFFFF),
     warning = Color(0xFFE37318),
     warningSoft = Color(0xFFFFF3E8),

@@ -45,41 +45,35 @@ fun OverlayHost(state: ChatUiState, vm: ChatViewModel) {
         Overlay.None -> Unit
         Overlay.Confirm -> ConfirmDialog(state, vm)
         else -> {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val maxSheet = maxHeight * 0.84f
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(palette.scrim)
-                        .pointerInput(Unit) { detectTapGestures { vm.closeOverlay() } },
-                )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .heightIn(max = maxSheet)
-                        .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
-                        .background(palette.surface)
-                        .pointerInput(Unit) { detectTapGestures { } },
-                ) {
-                    Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(38.dp, 5.dp).clip(RoundedCornerShape(2.dp)).background(palette.line))
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState())
-                            .padding(bottom = 24.dp),
-                    ) {
-                        when (state.overlay) {
-                            Overlay.Groups -> GroupsSheet(state, vm)
-                            Overlay.Menu -> MenuSheet(state, vm)
-                            Overlay.DmPicker -> DmPickerSheet(state, vm)
-                            Overlay.GroupInfo -> GroupInfoSheet(state, vm)
-                            Overlay.DmInfo -> DmInfoSheet(state, vm)
-                            else -> Unit
-                        }
+            val group = ChatHelpers.findGroup(state, state.groupId)
+            val peer = ChatHelpers.memberOf(state, state.dmKey)
+            val title = when (state.overlay) {
+                Overlay.Groups -> Loc.t("选择群聊", "Select group")
+                Overlay.Menu -> Loc.t("新建", "New")
+                Overlay.DmPicker -> Loc.t("发起私聊", "Start chat")
+                Overlay.GroupInfo -> group?.name ?: Loc.t("群聊信息", "Group info")
+                Overlay.DmInfo -> peer.name.ifBlank { Loc.t("私聊信息", "Chat info") }
+                else -> ""
+            }
+            val subtitle = when (state.overlay) {
+                Overlay.Menu -> Loc.t("发起单聊、创建话题或刷新会话", "Start a chat, create a topic or refresh")
+                Overlay.DmPicker -> Loc.t("选择一位成员开始单聊", "Choose a member")
+                else -> null
+            }
+            IosSheet(
+                title = title,
+                subtitle = subtitle,
+                onDismiss = vm::closeOverlay,
+                maxHeightFraction = 0.84f,
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    when (state.overlay) {
+                        Overlay.Groups -> GroupsSheet(state, vm)
+                        Overlay.Menu -> MenuSheet(state, vm)
+                        Overlay.DmPicker -> DmPickerSheet(state, vm)
+                        Overlay.GroupInfo -> GroupInfoSheet(state, vm)
+                        Overlay.DmInfo -> DmInfoSheet(state, vm)
+                        else -> Unit
                     }
                 }
             }
@@ -160,7 +154,6 @@ private fun SheetDivider() {
 @Composable
 private fun GroupsSheet(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
-    SheetHeader(Loc.t("选择群聊", "Select group"), divider = true)
     Column(Modifier.padding(vertical = 5.dp)) {
         state.groups.forEach { group ->
             Row(
@@ -181,11 +174,6 @@ private fun GroupsSheet(state: ChatUiState, vm: ChatViewModel) {
 @Composable
 private fun MenuSheet(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
-    SheetHeader(
-        Loc.t("新建", "New"),
-        Loc.t("发起单聊、创建话题或刷新会话", "Start a chat, create a topic or refresh"),
-        divider = true,
-    )
     Spacer(Modifier.height(4.dp))
     SheetAction(Loc.t("发起私聊", "Start chat"), { vm.openDmPicker() }, icon = "message", trailing = false)
     SheetAction(Loc.t("新建群聊", "New group"), { vm.workspaceActions.openCreateGroup() }, icon = "users", trailing = false)
@@ -193,18 +181,12 @@ private fun MenuSheet(state: ChatUiState, vm: ChatViewModel) {
     SheetDivider()
     SheetAction(Loc.t("查看额度", "Quota"), { vm.quotaActions.open(state.screen) }, icon = "gauge", trailing = false)
     SheetAction(Loc.t("刷新列表", "Refresh chats"), { vm.refreshAction() }, icon = "refresh", trailing = false)
-    SheetCancel { vm.closeOverlay() }
 }
 
 @Composable
 private fun DmPickerSheet(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val members = state.memberList.filter { it.enabled }
-    SheetHeader(
-        Loc.t("发起私聊", "Start chat"),
-        Loc.t("选择一位成员开始单聊", "Choose a member"),
-        divider = true,
-    )
     Column(Modifier.padding(vertical = 5.dp)) {
         if (members.isEmpty()) {
             AppText(
@@ -247,7 +229,6 @@ private fun DmPickerSheet(state: ChatUiState, vm: ChatViewModel) {
             }
         }
     }
-    SheetCancel { vm.closeOverlay() }
 }
 
 @Composable
@@ -271,7 +252,6 @@ private fun GroupInfoSheet(state: ChatUiState, vm: ChatViewModel) {
     SheetDivider()
     SheetAction(Loc.t("群内话题", "Group topics"), { vm.openGroupTopics(state.groupId) }, icon = "hash")
     SheetAction(Loc.t("新建话题", "New topic"), { vm.goNewTopic() }, icon = "plus")
-    SheetCancel { vm.closeOverlay() }
 }
 
 @Composable
@@ -292,7 +272,6 @@ private fun DmInfoSheet(state: ChatUiState, vm: ChatViewModel) {
     SheetDivider()
     SheetAction(Loc.t("查看通讯录", "View contacts"), { vm.openContacts() }, icon = "contacts")
     SheetAction(Loc.t("连接状态", "Status"), { vm.openMe() }, icon = "shield")
-    SheetCancel { vm.closeOverlay() }
 }
 
 @Composable

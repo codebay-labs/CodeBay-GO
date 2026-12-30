@@ -43,6 +43,7 @@ class ChatRepository private constructor(
     private var mode = RouteMode.None
     private var reason = ""
     private var probeFailures = 0
+    private var lanCandidateFailures = 0
     private var nextProbeAt = 0L
 
     /** Atomically installs a new logical pairing and drops any direct route. */
@@ -69,6 +70,7 @@ class ChatRepository private constructor(
             direct = null
             directInfo = null
             probeFailures = 0
+            lanCandidateFailures = 0
             nextProbeAt = 0L
             primary = chooseInitialLocked(built, bridge)
             mode = routeModeFor(primary!!.address)
@@ -94,6 +96,7 @@ class ChatRepository private constructor(
             direct = null
             directInfo = null
             probeFailures = 0
+            lanCandidateFailures = 0
             nextProbeAt = 0L
             mode = RouteMode.None
             reason = ""
@@ -112,6 +115,7 @@ class ChatRepository private constructor(
     fun resetNetworkBackoff() {
         synchronized(lock) {
             probeFailures = 0
+            lanCandidateFailures = 0
             nextProbeAt = 0L
         }
     }
@@ -120,6 +124,7 @@ class ChatRepository private constructor(
     fun onNetworkChanged() {
         synchronized(lock) {
             probeFailures = 0
+            lanCandidateFailures = 0
             nextProbeAt = 0L
             directInfo = null
             direct = null
@@ -265,7 +270,9 @@ class ChatRepository private constructor(
                 if (classify(bridge.address) == RouteMode.Lan) {
                     synchronized(lock) {
                         if (generation == expectedGeneration) {
-                            nextProbeAt = System.currentTimeMillis() + 30000L
+                            val backoff = minOf(300_000L, 30_000L shl minOf(lanCandidateFailures, 3))
+                            lanCandidateFailures += 1
+                            nextProbeAt = System.currentTimeMillis() + backoff
                             if (primary == bridge) {
                                 candidates.firstOrNull {
                                     classify(it.address) != RouteMode.Lan && matchesPreference(it.address, preference)
@@ -285,6 +292,7 @@ class ChatRepository private constructor(
         synchronized(lock) {
             if (generation != expectedGeneration || direct != null) return
             if (primary?.address == bridge.address && reason.isEmpty()) return
+            if (classify(bridge.address) == RouteMode.Lan) lanCandidateFailures = 0
             primary = bridge
             direct = null
             mode = routeModeFor(bridge.address)

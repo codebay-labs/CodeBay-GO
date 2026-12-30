@@ -39,6 +39,7 @@ data class UpdateUiState(
     val ready: Boolean = false,
     val verifiedPath: String = "",
     val installing: Boolean = false,
+    val lastCheckedAt: Long = 0L,
 )
 
 class RouteWriteUncertainException(cause: Throwable) :

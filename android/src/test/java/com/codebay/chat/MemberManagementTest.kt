@@ -7,6 +7,7 @@ import com.codebay.chat.core.JValue
 import com.codebay.chat.core.Json
 import com.codebay.chat.core.MemberApiParsing
 import com.codebay.chat.core.MemberBridgeActions
+import com.codebay.chat.core.MemberConstants
 import com.codebay.chat.core.MemberDetailDto
 import com.codebay.chat.core.MemberDraft
 import com.codebay.chat.core.MemberEditorMode
@@ -89,6 +90,21 @@ class MemberManagementTest {
         assertEquals(1, options.modelThoughts["\"opus\""]?.size)
         assertEquals("go-test", options.skills[0].name)
         assertTrue(options.refreshed)
+    }
+
+    @Test
+    fun memberDisplayNameHandlesBlankStringsAndPathPreviewKeepsTail() {
+        assertEquals("dev", MemberConstants.memberDisplayName("   ", " dev ", "m1"))
+        assertEquals("m1", MemberConstants.memberDisplayName("\t", "  ", " m1 "))
+        assertEquals("", MemberConstants.memberDisplayName(" ", "", " "))
+        val member = MemberDetailDto(id = "m1", groupId = "g1", name = "   ", handle = " @helper-02 ")
+        assertEquals("helper-02", member.label())
+        assertEquals("…/backend/api", MemberConstants.pathPreview("/srv/workspace/backend/api"))
+        assertEquals("backend/api", MemberConstants.pathPreview("backend/api"))
+        val longPath = "/workspace/very-long-workspace-name/backend/api-service"
+        val tail = MemberConstants.pathPreview(longPath, maxSegments = 2, maxChars = 20)
+        assertTrue(tail.startsWith("…"))
+        assertTrue(tail.endsWith("api-service"))
     }
 
     @Test

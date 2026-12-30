@@ -279,14 +279,17 @@ type searchHit struct {
 
 // searchContents scans only rows owned by sessionID. Matching is case
 // insensitive and done in Go so Unicode queries behave consistently.
-func (s *store) searchContents(sessionID, ref, query string, limit int) ([]searchHit, error) {
+func (s *store) searchContents(sessionID string, ids []string, ref, query string, limit int) ([]searchHit, error) {
 	if !s.available() {
 		return nil, errors.New("context-engine: storage unavailable")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	q := `SELECT id, raw, summary FROM contents WHERE session_id=?`
-	args := []any{sessionID}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	q := `SELECT id, raw, summary FROM contents WHERE session_id=? AND id IN (SELECT value FROM json_each(?))`
+	args := []any{sessionID, string(marshalJSON(ids))}
 	if ref != "" {
 		q += ` AND id=?`
 		args = append(args, ref)

@@ -72,7 +72,7 @@ data class RuntimeSnapshotDto(
     val updatedAt: Long = 0L,
 )
 
-enum class RuntimeSheet { None, Actions, Queue, Elicit, Edit }
+enum class RuntimeSheet { None, Actions, Member, Queue, Elicit, Edit }
 
 enum class RuntimeConfirmKind { DeleteMessage, CancelTopic, CancelMember, ResetMember, ClearQueue }
 

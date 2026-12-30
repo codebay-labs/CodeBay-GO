@@ -34,6 +34,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -93,13 +96,96 @@ private fun Modifier.glass(elevation: Dp): Modifier {
 internal fun GlassAction(icon: String, busy: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val palette = LocalPalette.current
     Box(modifier.size(44.dp).clip(CircleShape).tap(onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(34.dp).glass(2.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(38.dp).glass(2.dp), contentAlignment = Alignment.Center) {
             if (busy) {
                 androidx.compose.material3.CircularProgressIndicator(
                     Modifier.size(18.dp).testTag("inbox-refresh"), color = palette.primary, strokeWidth = 2.dp,
                 )
             } else {
                 UiIcon(icon, 19.dp, palette.text, strokeWidth = 1.65f)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GlassNavButton(
+    icon: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalPalette.current.text,
+    filled: Boolean = false,
+    enabled: Boolean = true,
+    size: Dp = 40.dp,
+    iconSize: Dp = 19.dp,
+    contentDescription: String? = null,
+) {
+    val palette = LocalPalette.current
+    var buttonModifier: Modifier = modifier
+        .size(size)
+        .clip(CircleShape)
+        .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
+        .semantics {
+            role = Role.Button
+            if (contentDescription != null) this.contentDescription = contentDescription
+        }
+        .tap(enabled = enabled, onClick = onClick)
+    Box(buttonModifier, contentAlignment = Alignment.Center) {
+        val surface = if (filled) {
+            Modifier
+                .matchParentSize()
+                .background(Brush.verticalGradient(listOf(Color(0xFF1594FF), palette.primary)), CircleShape)
+                .border(1.dp, palette.primary, CircleShape)
+        } else {
+            Modifier.matchParentSize().glass(2.dp)
+        }
+        Box(surface, contentAlignment = Alignment.Center) {
+            UiIcon(
+                icon,
+                iconSize,
+                if (filled) palette.onPrimary else tint,
+                strokeWidth = if (filled) 2.25f else 1.75f,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun GlassSaveButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+) {
+    val palette = LocalPalette.current
+    Box(
+        modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .graphicsLayer { alpha = if (enabled && !busy) 1f else 0.42f }
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .tap(enabled = enabled && !busy, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(Brush.verticalGradient(listOf(Color(0xFF1594FF), palette.primary)), CircleShape)
+                .border(1.dp, palette.primary, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (busy) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    Modifier.size(18.dp),
+                    color = palette.onPrimary,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                UiIcon("check", 19.dp, palette.onPrimary, strokeWidth = 2.25f)
             }
         }
     }
@@ -134,7 +220,7 @@ internal fun TabBar(state: ChatUiState, vm: ChatViewModel) {
         if (drag == null) spring(dampingRatio = 0.84f, stiffness = 480f) else snap(),
         label = "Tab position",
     )
-    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
         Box(
             Modifier.widthIn(max = 480.dp).fillMaxWidth().glass(7.dp).padding(4.dp)
                 .testTag("tab-bar").selectableGroup()
@@ -161,7 +247,7 @@ internal fun TabBar(state: ChatUiState, vm: ChatViewModel) {
                             scaleY = if (drag == null) 1f else 1.06f
                         }
                         .testTag("tab-lens")
-                        .background(palette.text.copy(alpha = if (palette.dark) 0.12f else 0.052f), CircleShape),
+                        .background(palette.text.copy(alpha = if (palette.dark) 0.14f else 0.07f), CircleShape),
                 )
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

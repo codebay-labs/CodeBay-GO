@@ -37,6 +37,7 @@ import com.codebay.chat.core.ChatHelpers
 import com.codebay.chat.core.ChatUiState
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.Loc
+import com.codebay.chat.core.MemberConstants
 import com.codebay.chat.core.MemberView
 import com.codebay.chat.core.RuntimeConfirm
 import com.codebay.chat.core.RuntimeConfirmKind
@@ -166,6 +167,18 @@ fun RuntimeAvatarBadge(state: ChatUiState, model: MemberView, avatarSize: Dp) {
 }
 
 @Composable
+private fun runtimeStatusColor(palette: Palette, runtime: com.codebay.chat.core.RuntimeMemberDto?): Color {
+    val state = runtime?.state.orEmpty()
+    return when {
+        state == "running" -> palette.green
+        state == "needs_input" -> palette.warning
+        state == "error" || state == "quota_exhausted" -> palette.red
+        (runtime?.queue?.size ?: 0) > 0 || (runtime?.queued ?: 0) > 0 -> palette.primary
+        else -> palette.text3
+    }
+}
+
+@Composable
 fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: String) {
     if (groupId.isEmpty()) return
     val palette = LocalPalette.current
@@ -197,7 +210,7 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
         }
         running > 0 -> {
             dotColor = palette.green
-            label = Loc.t("运行中", "Running") + " $running"
+            label = Loc.t("运行中 · $running 人", "Running · $running")
         }
         queued > 0 -> {
             dotColor = palette.primary
@@ -212,66 +225,52 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
             label = Loc.t("空闲", "Idle")
         }
     }
-    Column(Modifier.fillMaxWidth().background(palette.surface).testTag("runtime-bar")) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+    Box(Modifier.fillMaxWidth().testTag("runtime-bar").padding(top = 4.dp, bottom = 2.dp)) {
+        ListCard {
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("runtime-actions")
+                    .tap { actions.openActions(groupId, topicId) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                AppText(
-                    label,
-                    color = palette.text2,
-                    size = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("runtime-bar-status"),
-                )
-                if (running > 0 && queued > 0) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     AppText(
-                        Loc.t("排队 $queued", "Queued $queued"),
-                        color = palette.text3,
-                        size = 11.5.sp,
-                        maxLines = 1,
-                    )
-                }
-                if (offline.isNotEmpty() && !primaryOffline) {
-                    AppText(
-                        Loc.t("远端断连", "Offline") + " " + offline.joinToString(",") { it.host },
-                        color = palette.red,
-                        size = 11.sp,
+                        label,
+                        color = palette.text2,
+                        size = 13.5.sp,
+                        weight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("runtime-bar-offline"),
+                        modifier = Modifier.testTag("runtime-bar-status"),
                     )
+                    if (offline.isNotEmpty() && !primaryOffline) {
+                        AppText(
+                            Loc.t("远端断连", "Offline") + " " + offline.joinToString(",") { it.host },
+                            color = palette.red,
+                            size = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("runtime-bar-offline"),
+                        )
+                    }
                 }
+                AppText(
+                    if (queued > 0) Loc.t("排队 $queued", "Queued $queued") else Loc.t("运行控制", "Runtime"),
+                    color = if (queued > 0) palette.primary else palette.text3,
+                    size = 13.sp,
+                    maxLines = 1,
+                )
+                UiIcon("chevron-right", 15.dp, palette.text3.copy(alpha = 0.6f))
             }
-            RuntimeIconButton(
-                icon = if (paused) "play" else "pause",
-                testTag = "runtime-pause",
-                tint = if (paused) palette.primary else palette.text2,
-                enabled = topicId.isNotEmpty() && !state.runtime.busy,
-            ) { actions.pauseTopic(groupId, topicId, !paused) }
-            RuntimeIconButton(
-                icon = "x",
-                testTag = "runtime-stop",
-                tint = palette.text2,
-                enabled = topicId.isNotEmpty() && !state.runtime.busy,
-            ) { actions.requestCancelTopic(groupId, topicId) }
-            RuntimeIconButton(
-                icon = "ellipsis",
-                testTag = "runtime-actions",
-                tint = palette.text2,
-            ) { actions.openActions(groupId, topicId) }
         }
-        HLine()
     }
 }
 
@@ -419,6 +418,7 @@ fun RuntimeOverlayHost(state: ChatUiState, vm: ChatViewModel) {
         when (rt.sheet) {
             RuntimeSheet.None -> Unit
             RuntimeSheet.Actions -> RuntimeActionsSheet(state, vm)
+            RuntimeSheet.Member -> RuntimeMemberSheet(state, vm)
             RuntimeSheet.Queue -> RuntimeQueueSheet(state, vm)
             RuntimeSheet.Elicit -> RuntimeElicitSheet(state, vm)
             RuntimeSheet.Edit -> RuntimeEditSheet(state, vm)
@@ -444,113 +444,148 @@ private fun RuntimeActionsSheet(state: ChatUiState, vm: ChatViewModel) {
         append(group?.name.orEmpty())
         if (!topic?.title.isNullOrEmpty()) append(" · ${topic?.title}")
     }
+    val running = runtimeMembers.values.count { it.state == "running" }
+    val needs = runtimeMembers.values.count { it.state == "needs_input" }
+    val errors = runtimeMembers.values.count { it.state == "error" || it.state == "quota_exhausted" }
+    val queued = runtimeMembers.values.sumOf { it.queue.size.coerceAtLeast(it.queued) }
+    val pendingCount = RuntimeHelpers.pendingForTopic(state, groupId, topicId).size
+    val active = running > 0 || needs > 0 || errors > 0 || queued > 0 || pendingCount > 0
     MgmtSheetContainer(
         title = Loc.t("运行控制", "Runtime controls"),
         subtitle = subtitle.ifEmpty { null },
         onDismiss = actions::closeSheet,
     ) {
-        MgmtSheetRow(
-            if (paused) Loc.t("恢复自动接力", "Resume relay") else Loc.t("暂停自动接力", "Pause relay"),
-            if (paused) "play" else "pause",
-        ) {
-            if (topicId.isNotEmpty()) actions.pauseTopic(groupId, topicId, !paused)
-        }
-        MgmtSheetRow(Loc.t("中断话题生成", "Stop topic generation"), "x", danger = true) {
-            actions.closeSheet()
-            actions.requestCancelTopic(groupId, topicId)
-        }
-        HLine()
-        AppText(
-            Loc.t("成员", "Members"),
-            color = palette.text3,
-            size = 12.sp,
-            weight = FontWeight.Medium,
-            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 4.dp),
+        IosRow(
+            title = Loc.t("自动接力", "Auto relay"),
+            value = if (paused) Loc.t("恢复接力", "Resume relay") else Loc.t("暂停接力", "Pause relay"),
+            valueColor = palette.primary,
+            showChevron = false,
+            enabled = topicId.isNotEmpty() && !rt.busy,
+            modifier = Modifier.testTag("runtime-pause"),
+            onClick = {
+                if (topicId.isNotEmpty()) actions.pauseTopic(groupId, topicId, !paused)
+            },
         )
+        if (active) {
+            HLine(modifier = Modifier.padding(start = 16.dp))
+            IosRow(
+                title = Loc.t("中断当前话题生成", "Stop topic generation"),
+                danger = true,
+                showChevron = false,
+                enabled = !rt.busy,
+                modifier = Modifier.testTag("runtime-stop"),
+                onClick = {
+                    actions.closeSheet()
+                    actions.requestCancelTopic(groupId, topicId)
+                },
+            )
+        }
+        IosSheetGroupLabel(Loc.t("成员 · ${members.size} 人", "Members · ${members.size}"))
         if (members.isEmpty()) {
             AppText(
                 Loc.t("暂无可控制的成员", "No members to control"),
                 color = palette.text3,
                 size = 13.sp,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
-        members.forEach { member ->
+        members.forEachIndexed { index, member ->
+            if (index > 0) HLine(modifier = Modifier.padding(start = 16.dp))
             val runtime = runtimeMembers[member.id]
             val statePair = RuntimeHelpers.stateLabel(runtime?.state.orEmpty())
+            val queueSize = maxOf(runtime?.queue?.size ?: 0, runtime?.queued ?: 0)
             val detail = buildString {
                 append(Loc.t(statePair.first, statePair.second))
-                val queueSize = runtime?.queue?.size ?: 0
                 if (queueSize > 0) append(" · ${Loc.t("排队", "Queued")} $queueSize")
-                if (!runtime?.activeTool.isNullOrEmpty()) append(" · ${runtime.activeTool}")
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .testTag("runtime-member-${member.id}"),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AppText(
-                        member.name,
-                        color = palette.text,
-                        size = 14.sp,
-                        weight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    AppText(
-                        detail,
-                        color = palette.text3,
-                        size = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!runtime?.lastError.isNullOrBlank()) {
-                    AppText(
-                        runtime?.lastError.orEmpty(),
-                        color = palette.red,
-                        size = 11.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RuntimePillButton(
-                        text = Loc.t("中断", "Stop"),
-                        testTag = "runtime-cancel-member-${member.id}",
-                        icon = "x",
-                        danger = true,
-                        enabled = !rt.busy,
-                    ) {
-                        actions.closeSheet()
-                        actions.requestCancelMember(groupId, topicId, member.id)
-                    }
-                    RuntimePillButton(
-                        text = Loc.t("队列 ${runtime?.queue?.size ?: 0}", "Queue ${runtime?.queue?.size ?: 0}"),
-                        testTag = "runtime-queue-${member.id}",
-                        icon = "list",
-                        enabled = !rt.busy,
-                    ) { actions.openQueue(groupId, topicId, member.id) }
-                    RuntimePillButton(
-                        text = Loc.t("重置会话", "Reset"),
-                        testTag = "runtime-reset-member-${member.id}",
-                        icon = "rotate-back",
-                        enabled = !rt.busy,
-                    ) {
-                        actions.closeSheet()
-                        actions.requestResetMember(groupId, topicId, member.id)
-                    }
-                }
-            }
-            HLine(modifier = Modifier.padding(horizontal = 18.dp))
+            val displayName = MemberConstants.memberDisplayName(member.name, member.handle, member.key)
+                .ifEmpty { Loc.t("未命名成员", "Unnamed member") }
+            IosRow(
+                title = displayName,
+                value = detail,
+                valueColor = runtimeStatusColor(palette, runtime),
+                leading = { Avatar("dm", member.key, 36.dp, state, modelOverride = member) },
+                modifier = Modifier.testTag("runtime-member-${member.id}"),
+                onClick = { actions.openMemberActions(groupId, topicId, member.id) },
+            )
         }
+    }
+}
+
+@Composable
+private fun RuntimeMemberSheet(state: ChatUiState, vm: ChatViewModel) {
+    val rt = state.runtime
+    val actions = vm.runtimeActions
+    val palette = LocalPalette.current
+    val groupId = rt.sheetGroupId
+    val topicId = rt.sheetTopicId
+    val memberId = rt.sheetMemberId
+    val member = state.members.values.firstOrNull { (it.group == groupId || it.dmId == groupId) && it.id == memberId }
+    val runtime = RuntimeHelpers.memberRuntimeInTopic(state, groupId, topicId, memberId)
+    val displayName = (member?.let { MemberConstants.memberDisplayName(it.name, it.handle, it.id) } ?: memberId)
+        .ifEmpty { Loc.t("未命名成员", "Unnamed member") }
+    val subtitle = member?.handle?.trim()?.trimStart('@')?.takeIf { it.isNotEmpty() }?.let { "@$it" }
+    val statePair = RuntimeHelpers.stateLabel(runtime?.state.orEmpty())
+    val statusColor = runtimeStatusColor(palette, runtime)
+    val queueSize = maxOf(runtime?.queue?.size ?: 0, runtime?.queued ?: 0)
+    val stateName = runtime?.state.orEmpty()
+    val canInterrupt = stateName == "running" || stateName == "needs_input"
+    MgmtSheetContainer(
+        title = displayName,
+        subtitle = subtitle,
+        onDismiss = actions::closeSheet,
+    ) {
+        IosInfoRow(
+            Loc.t("当前状态", "Current status"),
+            Loc.t(statePair.first, statePair.second),
+            valueColor = statusColor,
+        )
+        if (queueSize > 0) {
+            HLine(modifier = Modifier.padding(start = 16.dp))
+            IosRow(
+                title = Loc.t("排队任务", "Queued tasks"),
+                value = Loc.t("$queueSize 项", "$queueSize"),
+                modifier = Modifier.testTag("runtime-queue-$memberId"),
+                onClick = { actions.openQueue(groupId, topicId, memberId) },
+            )
+        }
+        if (canInterrupt) {
+            HLine(modifier = Modifier.padding(start = 16.dp))
+            IosRow(
+                title = Loc.t("中断当前任务", "Stop current task"),
+                danger = true,
+                showChevron = false,
+                enabled = !rt.busy,
+                modifier = Modifier.testTag("runtime-cancel-member-$memberId"),
+                onClick = {
+                    actions.closeSheet()
+                    actions.requestCancelMember(groupId, topicId, memberId)
+                },
+            )
+        }
+        HLine(modifier = Modifier.padding(start = 16.dp))
+        IosRow(
+            title = Loc.t("重置会话", "Reset session"),
+            danger = true,
+            showChevron = false,
+            enabled = !rt.busy,
+            modifier = Modifier.testTag("runtime-reset-member-$memberId"),
+            onClick = {
+                actions.closeSheet()
+                actions.requestResetMember(groupId, topicId, memberId)
+            },
+        )
+        if (!runtime?.lastError.isNullOrBlank()) {
+            HLine(modifier = Modifier.padding(start = 16.dp))
+            AppText(
+                runtime.lastError,
+                color = palette.red,
+                size = 12.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+        IosFootnote(Loc.t("重置后，下次对话将开启新会话。", "After reset, the next message starts a new session."))
     }
 }
 

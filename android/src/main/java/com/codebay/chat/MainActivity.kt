@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
                 LanDiscovery(applicationContext),
                 File(applicationContext.cacheDir, "updates"),
                 AndroidApkInspector(applicationContext),
+                AndroidBackgroundSyncHost(applicationContext),
             ),
         )[ChatViewModel::class.java]
     }

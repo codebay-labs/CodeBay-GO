@@ -62,9 +62,14 @@ object AvatarLogic {
 
     fun agentIconName(agentKind: String): String {
         val icon = agentKind.removePrefix("custom:").lowercase()
+            .filter { it.isLetterOrDigit() }
         return when (icon) {
-            "claude" -> "claudecode"
-            "agy" -> "antigravity"
+            "claude", "claudecode", "claudecodecli" -> "claudecode"
+            "agy", "antigravity" -> "antigravity"
+            "opencode", "opencodecli" -> "opencode"
+            "deepseek" -> "deepseek"
+            "codex", "codexcli" -> "codex"
+            "omp" -> "omp"
             else -> icon
         }
     }

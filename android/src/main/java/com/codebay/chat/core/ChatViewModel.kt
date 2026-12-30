@@ -16,6 +16,7 @@ import com.codebay.chat.PairingProof
 import com.codebay.chat.PairRoute
 import com.codebay.chat.PairRouteKind
 import com.codebay.chat.RelayE2ee
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +64,8 @@ class ChatViewModel internal constructor(
     private val mainPost: ((() -> Unit) -> Unit)?,
     private val ioDispatcher: CoroutineDispatcher,
     private val unpairRemote: (suspend () -> Unit)?,
+    private val backgroundSyncHost: BackgroundSyncHost? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     constructor(
         prefs: SharedPreferences,
@@ -71,6 +74,7 @@ class ChatViewModel internal constructor(
         lan: LanDiscovery? = null,
         updateDir: File? = null,
         apkInspector: ApkInspector? = null,
+        backgroundSyncHost: BackgroundSyncHost? = null,
         updateHttp: UpdateHttpClient = HttpUpdateClient(),
     ) : this(
         prefs,
@@ -85,6 +89,7 @@ class ChatViewModel internal constructor(
         null,
         Dispatchers.IO,
         null,
+        backgroundSyncHost,
     )
 
     class Factory(
@@ -94,10 +99,11 @@ class ChatViewModel internal constructor(
         private val lan: LanDiscovery? = null,
         private val updateDir: File? = null,
         private val apkInspector: ApkInspector? = null,
+        private val backgroundSyncHost: BackgroundSyncHost? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ChatViewModel(prefs, sessions, cache, lan, updateDir, apkInspector) as T
+            ChatViewModel(prefs, sessions, cache, lan, updateDir, apkInspector, backgroundSyncHost) as T
     }
 
     @Volatile
@@ -108,10 +114,20 @@ class ChatViewModel internal constructor(
     private var generation = 0
     private var previewSeq = 0L
     private var highlightJob: Job? = null
+    private var refreshJob: Job? = null
+    private var refreshSeq = 0L
+    private val messageLoadJobs = HashMap<String, Job>()
+    private val messageLoadSeq = HashMap<String, Long>()
+    private var pollLoopJob: Job? = null
     private var refreshing = false
     private var creating = false
     private var opening = false
     private var foreground = false
+    private var hadForeground = false
+    private var backgroundSince = 0L
+    private var lastActiveWorkAt = 0L
+    private var backgroundKeepAliveActive = false
+    private var backgroundKeepAliveRunning = -1
     private var delayMs = 0L
     private var retryAt = 0L
     private var ticks = 0
@@ -174,6 +190,8 @@ class ChatViewModel internal constructor(
             themeMode = ThemeMode.fromKey(prefs.getString("theme", "system")),
             pairedBefore = prefs.getBoolean("pairedBefore", false),
             updateProxy = initialUpdateProxy,
+            update = UpdateUiState(lastCheckedAt = prefs.getLong("updateLastCheckedAt", 0L)),
+            backgroundSyncEnabled = prefs.getBoolean("backgroundSync", true),
         ),
     )
         private set
@@ -182,12 +200,25 @@ class ChatViewModel internal constructor(
 
     init {
         restoreSession()
-        viewModelScope.launch {
+        restartPollLoop()
+    }
+
+    private fun restartPollLoop() {
+        pollLoopJob?.cancel()
+        pollLoopJob = viewModelScope.launch {
             while (isActive) {
-                delay(2500)
+                delay(nextPollIntervalMs())
                 poll()
             }
         }
+    }
+
+    override fun onCleared() {
+        pollLoopJob?.cancel()
+        pollLoopJob = null
+        cancelSyncRequests()
+        syncKeepAlive(false, 0)
+        super.onCleared()
     }
 
     private fun routesForSaved(saved: SavedSession): List<PairRoute> {
@@ -288,7 +319,94 @@ class ChatViewModel internal constructor(
         applyRestored(saved, restored, savedRoutesForRestore)
     }
 
-    private fun now(): Long = System.currentTimeMillis()
+    private fun now(): Long = clock()
+
+    private fun cancelSyncRequests() {
+        refreshJob?.cancel()
+        refreshJob = null
+        refreshSeq++
+        refreshing = false
+        for (job in messageLoadJobs.values) {
+            job.cancel()
+        }
+        messageLoadJobs.clear()
+        messageLoadSeq.clear()
+        runtimeActions.cancelInflight()
+    }
+
+    private fun recordActiveWorkIfNeeded() {
+        if (BackgroundSyncPolicy.hasActiveWork(state)) {
+            lastActiveWorkAt = now()
+        }
+    }
+
+    private fun shouldBackgroundSync(nowMs: Long = now()): Boolean =
+        BackgroundSyncPolicy.shouldSyncInBackground(
+            active = state.active,
+            unpairing = state.unpairing,
+            enabled = state.backgroundSyncEnabled,
+            backgroundSince = backgroundSince,
+            lastActiveWorkAt = lastActiveWorkAt,
+            hasActiveWork = BackgroundSyncPolicy.hasActiveWork(state),
+            now = nowMs,
+        )
+
+    private fun nextPollIntervalMs(): Long {
+        val hasWork = BackgroundSyncPolicy.hasActiveWork(state)
+        val bgSync = !foreground && shouldBackgroundSync()
+        return BackgroundSyncPolicy.pollIntervalMs(foreground, bgSync, hasWork)
+    }
+
+    private fun syncKeepAlive(active: Boolean, runningCount: Int = 0) {
+        val normalizedCount = if (active) runningCount.coerceAtLeast(0) else 0
+        if (backgroundKeepAliveActive == active && backgroundKeepAliveRunning == normalizedCount) return
+        backgroundKeepAliveActive = active
+        backgroundKeepAliveRunning = normalizedCount
+        backgroundSyncHost?.setKeepAlive(active, normalizedCount)
+    }
+
+    private fun updateBackgroundKeepAlive() {
+        if (foreground || !shouldBackgroundSync()) {
+            syncKeepAlive(false, 0)
+        } else {
+            syncKeepAlive(true, BackgroundSyncPolicy.runningWorkCount(state))
+        }
+    }
+
+    fun setBackgroundSyncEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("backgroundSync", enabled).apply()
+        state = state.copy(backgroundSyncEnabled = enabled)
+        if (!enabled) {
+            syncKeepAlive(false, 0)
+        } else if (!foreground) {
+            updateBackgroundKeepAlive()
+        }
+    }
+
+    fun onPrepareBackground() {
+        if (!state.active || state.unpairing || !state.backgroundSyncEnabled) return
+        recordActiveWorkIfNeeded()
+        if (backgroundSince <= 0L) {
+            val ts = now()
+            if (BackgroundSyncPolicy.hasActiveWork(state)) {
+                lastActiveWorkAt = ts
+            }
+        }
+        syncKeepAlive(true, BackgroundSyncPolicy.runningWorkCount(state))
+    }
+
+    fun onResumed() {
+        if (foreground) {
+            syncKeepAlive(false, 0)
+        }
+    }
+
+    internal fun onRuntimeSnapshotUpdated() {
+        recordActiveWorkIfNeeded()
+        if (!foreground) {
+            updateBackgroundKeepAlive()
+        }
+    }
 
     private fun toast(text: String) {
         state = state.copy(toast = ToastMessage(++toastSeq, text))
@@ -299,15 +417,32 @@ class ChatViewModel internal constructor(
     }
 
     fun onForegroundChanged(active: Boolean) {
+        val wasForeground = foreground
         foreground = active
         if (active) {
+            hadForeground = true
+            backgroundSince = 0L
             ticks = 0
+            delayMs = 0L
             retryAt = 0L
-            poll()
+            syncKeepAlive(false, 0)
+            if (ChatHelpers.showingMessages(state)) {
+                applyPreviewForKey(ChatHelpers.currentChatKey(state))
+            }
+            triggerImmediateSync(interruptStale = true)
+            if (!wasForeground) restartPollLoop()
             startPairedDiscovery()
             maybeAutoCheckUpdate()
         } else {
+            if (wasForeground || (hadForeground && backgroundSince == 0L)) {
+                val ts = now()
+                backgroundSince = ts
+                if (BackgroundSyncPolicy.hasActiveWork(state)) {
+                    lastActiveWorkAt = ts
+                }
+            }
             stopPairedDiscovery()
+            updateBackgroundKeepAlive()
         }
     }
 
@@ -330,7 +465,10 @@ class ChatViewModel internal constructor(
         downloadJob?.cancel()
         updateOp++
         downloadCancelled = true
-        refreshing = false
+        cancelSyncRequests()
+        syncKeepAlive(false, 0)
+        backgroundSince = 0L
+        lastActiveWorkAt = 0L
         creating = false
         opening = false
         delayMs = 0L
@@ -417,9 +555,18 @@ class ChatViewModel internal constructor(
     }
 
     fun openManualRelay() {
+        val returnScreen = if (bridge != null) {
+            when (state.screen) {
+                Screen.ConnectionSettings, Screen.Me -> state.screen
+                else -> Screen.Me
+            }
+        } else {
+            Screen.Connect
+        }
         state = state.copy(
             screen = Screen.ManualRelay,
             overlay = Overlay.None,
+            manualRelayReturn = returnScreen,
             manualRelayBusy = false,
             manualRelayError = "",
         )
@@ -434,9 +581,15 @@ class ChatViewModel internal constructor(
         return PairingProof(saved.token, saved.endpoint, saved.desktopFingerprintValue())
     }
 
-    fun onNetworkChanged() {
+    fun onNetworkChanged(available: Boolean = true) {
         repository.onNetworkChanged()
-        if (!foreground || bridge == null) return
+        if (bridge == null) return
+        if (available && (foreground || shouldBackgroundSync())) {
+            delayMs = 0L
+            retryAt = 0L
+            triggerImmediateSync(interruptStale = foreground)
+        }
+        if (!foreground) return
         stopPairedDiscovery()
         startPairedDiscovery()
     }
@@ -649,6 +802,14 @@ class ChatViewModel internal constructor(
         if (!guardUnauthorized()) openScreen(Screen.Me)
     }
 
+    fun openConnectionSettings() {
+        if (!guardUnauthorized()) openScreen(Screen.ConnectionSettings)
+    }
+
+    fun openAboutUpdate() {
+        if (!guardUnauthorized()) openScreen(Screen.AboutUpdate)
+    }
+
     fun openSettings() {
         // Handled by the Activity through the screen callback.
     }
@@ -848,7 +1009,12 @@ class ChatViewModel internal constructor(
 
     fun openUpdateProxy() {
         if (!guardUnauthorized()) {
-            state = state.copy(screen = Screen.UpdateProxy, overlay = Overlay.None)
+            val returnScreen = if (state.screen == Screen.AboutUpdate) Screen.AboutUpdate else Screen.Me
+            state = state.copy(
+                screen = Screen.UpdateProxy,
+                overlay = Overlay.None,
+                updateProxyReturn = returnScreen,
+            )
         }
     }
 
@@ -902,6 +1068,8 @@ class ChatViewModel internal constructor(
             }
             prefs.edit().putLong("updateLastCheckedAt", now()).apply()
             if (op != updateOp) return@launch
+            val checkedAt = now()
+            state = state.copy(update = state.update.copy(lastCheckedAt = checkedAt))
             result.fold(
                 onSuccess = { info ->
                     state = state.copy(
@@ -1054,8 +1222,14 @@ class ChatViewModel internal constructor(
     }
 
     fun setUpdateInstalling(installing: Boolean) {
-        if (state.update.installing != installing) {
-            state = state.copy(update = state.update.copy(installing = installing))
+        if (state.update.installing != installing || (installing && state.update.errorKind.isNotEmpty())) {
+            state = state.copy(
+                update = state.update.copy(
+                    installing = installing,
+                    errorKind = if (installing) "" else state.update.errorKind,
+                    errorDetail = if (installing) "" else state.update.errorDetail,
+                ),
+            )
         }
     }
 
@@ -1083,23 +1257,29 @@ class ChatViewModel internal constructor(
         }"
     }
 
-    private fun refresh(manual: Boolean = false) {
+    private fun refresh(manual: Boolean = false, interruptStale: Boolean = false) {
         if (!state.active) return
         if (manual || !state.inboxLoaded) state = state.copy(showInboxRefresh = true)
-        if (refreshing) return
+        if (refreshing) {
+            if (!interruptStale) return
+            refreshJob?.cancel()
+            refreshJob = null
+            refreshing = false
+        }
         val gen = generation
+        val seq = ++refreshSeq
         val fingerprint = pageFingerprint()
         refreshing = true
-        viewModelScope.launch {
+        refreshJob = viewModelScope.launch {
             try {
                 val load = repository.loadChannelsWithRaw()
                 val inbox = load.inbox
-                if (gen != generation || creating || opening) return@launch
+                if (gen != generation || refreshSeq != seq || creating || opening) return@launch
                 // The first index is shared by all tabs, even if a search started in flight.
                 if (state.inboxLoaded && pageFingerprint() != fingerprint) return@launch
                 if (state.inboxLoaded && !state.showInboxRefresh && state.variant == Variant.Normal && focusedInputs.isNotEmpty()) return@launch
                 applyIndex(inbox)
-                if (gen != generation) return@launch
+                if (gen != generation || refreshSeq != seq) return@launch
                 if (load.raw != null && load.raw != cachedInboxRaw) {
                     cachedInboxRaw = load.raw
                     persistCache()
@@ -1117,27 +1297,34 @@ class ChatViewModel internal constructor(
                 if (missingRoute || missingTopic) {
                     state = state.copy(screen = Screen.Home, overlay = Overlay.None)
                 }
+                recordActiveWorkIfNeeded()
                 delayMs = 0L
                 retryAt = 0L
                 state = state.copy(pageError = 0, variant = Variant.Normal)
+                if (!foreground) {
+                    updateBackgroundKeepAlive()
+                }
                 if (ChatHelpers.showingMessages(state)) loadMessages()
+            } catch (err: CancellationException) {
+                throw err
             } catch (failure: HttpFailure) {
-                if (gen != generation) return@launch
+                if (gen != generation || refreshSeq != seq) return@launch
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                     return@launch
                 }
-                if (gen == generation && (!state.inboxLoaded || pageFingerprint() == fingerprint)) {
+                if (foreground && (!state.inboxLoaded || pageFingerprint() == fingerprint)) {
                     backoff()
                     state = state.copy(variant = Variant.Offline)
                 }
             } catch (_: Exception) {
-                if (gen == generation && (!state.inboxLoaded || pageFingerprint() == fingerprint)) {
+                if (gen == generation && refreshSeq == seq && foreground && (!state.inboxLoaded || pageFingerprint() == fingerprint)) {
                     backoff()
                     state = state.copy(variant = Variant.Offline)
                 }
             } finally {
-                if (gen == generation) {
+                if (gen == generation && refreshSeq == seq) {
+                    refreshJob = null
                     refreshing = false
                     if (state.showInboxRefresh) state = state.copy(showInboxRefresh = false)
                 }
@@ -1535,6 +1722,10 @@ class ChatViewModel internal constructor(
         repository.clearPairing()
         stopPairedDiscovery()
         clearCache()
+        cancelSyncRequests()
+        syncKeepAlive(false, 0)
+        backgroundSince = 0L
+        lastActiveWorkAt = 0L
         if (showingMessages) {
             generation++
             bridge = null
@@ -1551,43 +1742,51 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun loadMessages(older: Boolean = false, force: Boolean = false) {
+    fun loadMessages(older: Boolean = false, force: Boolean = false, interruptStale: Boolean = false) {
         val key = ChatHelpers.currentChatKey(state)
         if (!state.active || !ChatHelpers.showingMessages(state)) return
         if (!older && !force && workspaceActions.isAnchored(key)) return
         val route = state.routes[key]
         if (route == null) {
-            refresh(manual = true)
+            refresh(manual = true, interruptStale = interruptStale)
             return
         }
         val page = state.pages[key] ?: PageState()
         if (page.busy) {
-            if (force) {
-                state = state.copy(pages = state.pages + (key to page.copy(again = true)))
+            if (interruptStale && !older) {
+                messageLoadJobs.remove(key)?.cancel()
+            } else {
+                if (force) {
+                    state = state.copy(pages = state.pages + (key to page.copy(again = true)))
+                }
+                return
             }
-            return
         }
+        val seq = (messageLoadSeq[key] ?: 0L) + 1L
+        messageLoadSeq[key] = seq
         state = state.copy(pages = state.pages + (key to page.copy(busy = true)))
         val gen = generation
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             try {
                 val before = if (older && (state.pages[key]?.list?.isNotEmpty() == true)) {
                     state.pages.getValue(key).list.first().id
                 } else 0L
                 val isCurrent = {
-                    gen == generation && ChatHelpers.currentChatKey(state) == key
+                    gen == generation &&
+                        ChatHelpers.currentChatKey(state) == key &&
+                        messageLoadSeq[key] == seq
                 }
                 var load = repository.fetchPageWithRaw(route, before, isCurrent) ?: return@launch
                 var data: MessagePageDto = load.page
                 var rawList: MutableList<JValue>? = load.rawMessages?.toMutableList()
-                if (gen != generation || ChatHelpers.currentChatKey(state) != key) return@launch
+                if (!isCurrent()) return@launch
                 val incoming = data.messages.toMutableList()
                 val currentPage = state.pages[key] ?: PageState()
                 val boundary = currentPage.list.lastOrNull()?.id
                 if (!older && boundary != null && incoming.isNotEmpty()) {
                     var cursor = incoming.minOf { it.id }
                     while (data.hasMore && cursor > boundary) {
-                        if (!foreground || gen != generation || ChatHelpers.currentChatKey(state) != key) {
+                        if ((!foreground && !shouldBackgroundSync()) || !isCurrent()) {
                             return@launch
                         }
                         load = repository.fetchPageWithRaw(route, cursor, isCurrent) ?: return@launch
@@ -1631,6 +1830,10 @@ class ChatViewModel internal constructor(
                     },
                 )
                 applyPreviewForKey(key)
+                recordActiveWorkIfNeeded()
+                if (!foreground) {
+                    updateBackgroundKeepAlive()
+                }
                 if (!older && rawList != null && rawList.isNotEmpty()) {
                     val raw = Json.stringify(rawList)
                     if (cachedPageRaw[key] != raw) {
@@ -1645,13 +1848,15 @@ class ChatViewModel internal constructor(
                         state = state.copy(variant = Variant.Normal, pageError = 0)
                     }
                 }
+            } catch (err: CancellationException) {
+                throw err
             } catch (failure: HttpFailure) {
-                if (gen != generation) return@launch
+                if (gen != generation || messageLoadSeq[key] != seq) return@launch
                 if (failure.status == 401) {
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                     return@launch
                 }
-                if (key == ChatHelpers.currentChatKey(state)) {
+                if (foreground && key == ChatHelpers.currentChatKey(state)) {
                     state = state.copy(pageError = failure.status)
                     backoff()
                     if (state.variant != Variant.Offline) {
@@ -1659,7 +1864,7 @@ class ChatViewModel internal constructor(
                     }
                 }
             } catch (_: Exception) {
-                if (gen == generation && key == ChatHelpers.currentChatKey(state)) {
+                if (gen == generation && messageLoadSeq[key] == seq && foreground && key == ChatHelpers.currentChatKey(state)) {
                     state = state.copy(pageError = 0)
                     backoff()
                     if (state.variant != Variant.Offline) {
@@ -1667,7 +1872,8 @@ class ChatViewModel internal constructor(
                     }
                 }
             } finally {
-                if (gen == generation) {
+                if (gen == generation && messageLoadSeq[key] == seq) {
+                    messageLoadJobs.remove(key)
                     val latest = state.pages[key]
                     if (latest != null) {
                         val again = latest.again
@@ -1681,6 +1887,7 @@ class ChatViewModel internal constructor(
                 }
             }
         }
+        messageLoadJobs[key] = job
     }
 
     fun sendMessage() {
@@ -2509,16 +2716,17 @@ class ChatViewModel internal constructor(
             if (current.topicFromHome) openScreen(Screen.Home) else openGroupTopics(current.groupId)
             return true
         }
+        if (current.screen == Screen.ConnectionSettings || current.screen == Screen.AboutUpdate) {
+            state = current.copy(screen = Screen.Me, overlay = Overlay.None)
+            return true
+        }
         if (current.screen == Screen.ManualRelay) {
-            if (bridge != null) {
-                state = current.copy(screen = Screen.Me, overlay = Overlay.None, manualRelayError = "")
-            } else {
-                openScreen(Screen.Connect)
-            }
+            val back = if (bridge != null) current.manualRelayReturn else Screen.Connect
+            state = current.copy(screen = back, overlay = Overlay.None, manualRelayError = "")
             return true
         }
         if (current.screen == Screen.UpdateProxy) {
-            state = current.copy(screen = Screen.Me, overlay = Overlay.None)
+            state = current.copy(screen = current.updateProxyReturn, overlay = Overlay.None)
             return true
         }
         if (current.screen == Screen.NewTopic) {
@@ -2539,15 +2747,8 @@ class ChatViewModel internal constructor(
         return true
     }
 
-    private fun poll() {
-        if (!state.active || !foreground || state.unpairing || creating || opening) return
-        if (now() < retryAt) return
-        runtimeActions.poll()
-        val showing = ChatHelpers.showingMessages(state)
-        if (showing) {
-            loadMessages()
-        } else if ((state.variant == Variant.Offline || ++ticks % 6 == 0) &&
-            state.overlay == Overlay.None &&
+    private fun canPollListPage(): Boolean =
+        state.overlay == Overlay.None &&
             state.screen != Screen.NewTopic &&
             state.screen != Screen.FilePreview &&
             state.screen != Screen.MemberEditor &&
@@ -2562,14 +2763,59 @@ class ChatViewModel internal constructor(
             state.workspaceMgmt.sheet == WorkspaceSheetState.None &&
             state.quota.sheet == QuotaSheetState.None &&
             focusedInputs.isEmpty()
-        ) {
-            refresh()
+
+    private fun triggerImmediateSync(interruptStale: Boolean) {
+        if (!state.active || state.unpairing || creating || opening) return
+        val hasWork = BackgroundSyncPolicy.hasActiveWork(state)
+        val minInterval = if (foreground && hasWork) {
+            BackgroundSyncPolicy.FOREGROUND_ACTIVE_POLL_MS
+        } else {
+            BackgroundSyncPolicy.FOREGROUND_IDLE_POLL_MS
+        }
+        runtimeActions.poll(force = interruptStale, minIntervalMs = minInterval)
+        if (ChatHelpers.showingMessages(state)) {
+            loadMessages(older = false, force = false, interruptStale = interruptStale)
+        } else if (canPollListPage()) {
+            refresh(manual = false, interruptStale = interruptStale)
+        }
+    }
+
+    private fun poll() {
+        if (!state.active || state.unpairing || creating || opening) return
+        recordActiveWorkIfNeeded()
+        if (!foreground) {
+            if (!shouldBackgroundSync()) {
+                updateBackgroundKeepAlive()
+                return
+            }
+            updateBackgroundKeepAlive()
+        }
+        if (foreground && now() < retryAt) return
+        val hasWork = BackgroundSyncPolicy.hasActiveWork(state)
+        val minInterval = if (foreground && hasWork) {
+            BackgroundSyncPolicy.FOREGROUND_ACTIVE_POLL_MS
+        } else {
+            BackgroundSyncPolicy.FOREGROUND_IDLE_POLL_MS
+        }
+        runtimeActions.poll(force = false, minIntervalMs = minInterval)
+        val showing = ChatHelpers.showingMessages(state)
+        if (showing) {
+            loadMessages()
+        } else if (canPollListPage()) {
+            val shouldRefresh = if (!foreground) {
+                ++ticks % 2 == 0
+            } else {
+                state.variant == Variant.Offline || ++ticks % 6 == 0
+            }
+            if (shouldRefresh) refresh()
         }
     }
 
     val memberActions: MemberController by lazy { MemberController(this) }
     val workspaceActions: WorkspaceManageController by lazy { WorkspaceManageController(this) }
     val quotaActions: QuotaController by lazy { QuotaController(this) }
+
+    internal fun isForeground(): Boolean = foreground
 
     internal fun currentRuntimeGeneration(): Int = generation
 
@@ -2583,9 +2829,8 @@ class ChatViewModel internal constructor(
         state = state.copy(runtime = transform(state.runtime))
     }
 
-    internal fun launchRuntime(block: suspend () -> Unit) {
+    internal fun launchRuntime(block: suspend () -> Unit): Job =
         viewModelScope.launch { block() }
-    }
 
     internal suspend fun callRuntimeRaw(action: String, args: Map<String, Any?>): JValue =
         repository.callRaw(action, args)

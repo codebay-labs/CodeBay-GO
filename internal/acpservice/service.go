@@ -572,6 +572,8 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	// initialize timeout so first-time Node/bili installation on bare hosts
 	// can finish cleanly and expose the freshly installed npx/node in PATH.
 	argv := p.Argv
+	var modelProxy string
+	launchEnv := p.Env
 	var sessionMeta map[string]any
 	useBuiltin := p.BillionContext && p.ContextEngine == ContextEngineBuiltin
 	if useBuiltin {
@@ -599,6 +601,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			if origin, rootCA, combinedCA, ok := mitm.MITMTarget(); ok && origin != "" {
 				target.MITM = true
 				target.ProxyOrigin = origin
+				modelProxy = origin
 				target.RootCA = rootCA
 				target.CombinedCA = combinedCA
 			}
@@ -704,6 +707,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 				p.Env = append(append([]string(nil), p.Env...), "npm_config_registry="+reg)
 			}
 		}
+		p.Env = builtinNPXEnv(p.Env, launchEnv, modelProxy)
 	}
 	var unlockNPX func()
 	if isNPX {

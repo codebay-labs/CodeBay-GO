@@ -127,12 +127,23 @@ func (s *retrievalState) finish(text string) string {
 // forcing a terminal response. A fresh user request starts a new budget.
 func (s *retrievalState) guide(p *parsedRequest, apply map[string]string) {
 	hint := s.advice()
-	if hint == "" {
-		for _, v := range apply {
-			if strings.HasPrefix(v, "[context-engine] Source excerpts") {
-				hint = "Source excerpts already contain numbered contract comments and declarations. Check them first. If inputs, constraints and expected output are known, implement the requested change directly. Only retrieve a concrete missing fact, not general confirmation. Before submitting code, trace a normal case and a boundary case through the implementation, checking types, state changes and progress against the latest contract."
-				break
-			}
+	var traits constraints
+	source := false
+	for _, v := range apply {
+		if strings.HasPrefix(v, "[context-engine] Source excerpts") {
+			source = true
+			traits |= classifyConstraints(v)
+		}
+	}
+	if source {
+		if hint == "" {
+			hint = "Use the numbered excerpts first. When the contract is available, implement directly. Retrieve only a specific missing fact, not general confirmation."
+		}
+		traits |= classifyConstraints(p.Query)
+		if traits == 0 {
+			hint += " Before submitting code, check types, progress and boundary cases against the latest contract."
+		} else {
+			hint += traits.review()
 		}
 	}
 	if hint != "" {

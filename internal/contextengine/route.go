@@ -801,10 +801,13 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	// Dense repetitive dialogue benefits from a larger fold while sparse
 	// conversation and recent tool batches retain their normal protection.
 	if shouldFold {
-		noisy, sourceTokens := 0, 0
+		noisy, sourceTokens, repeatedTokens := 0, 0, 0
 		for _, u := range parsed.Units {
 			if !u.Dialogue && u.Foldable && !matchedUnitKeys[u.Key] && sourcePreview("", u.Text) != "" {
 				sourceTokens += u.Tokens
+				if repeatedSource(u.Text) {
+					repeatedTokens += u.Tokens
+				}
 			}
 			if u.Dialogue && repeatedLayout(u.Text) && !matchedUnitKeys[u.Key] {
 				noisy += u.Tokens
@@ -812,6 +815,10 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 		}
 		if sourceTokens > baseEst/2 {
 			target = budget * 34 / scale
+			res.Target = target
+		}
+		if repeatedTokens > baseEst/2 {
+			target = budget * 18 / scale
 			res.Target = target
 		}
 		if noisy > baseEst/2 {

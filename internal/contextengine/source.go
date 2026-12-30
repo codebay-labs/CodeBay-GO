@@ -27,12 +27,17 @@ func sourcePreview(ref, raw string) string {
 	var picks []excerpt
 	seen := map[string]bool{}
 	declarations := 0
+	guardBody := -1
 	for i, src := range lines {
 		line := strings.TrimSpace(src)
 		if line == "" {
 			continue
 		}
 		rank := 0
+		var traits constraints
+		if len(line) <= 2048 {
+			traits = classifyConstraints(line)
+		}
 		switch {
 		case declaration.MatchString(line):
 			declarations++
@@ -41,7 +46,7 @@ func sourcePreview(ref, raw string) string {
 			rank = 2
 		case strings.HasPrefix(line, "//"), strings.HasPrefix(line, "#"), strings.HasPrefix(line, "/*"), strings.HasPrefix(line, "-- "), strings.HasPrefix(line, "* "):
 			rank = 4
-			if sourceRule.MatchString(line) {
+			if sourceRule.MatchString(line) || traits != 0 {
 				rank = 7
 			}
 			if i == 0 {
@@ -50,6 +55,14 @@ func sourcePreview(ref, raw string) string {
 		case strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "diff --git "):
 			declarations++
 			rank = 6
+		case traits != 0 && strings.ContainsAny(line, "=():{}<>"):
+			rank = 5
+			// Keep the first action of a state or timing guard next to the guard.
+			if strings.HasPrefix(line, "if ") || strings.HasPrefix(line, "case ") || strings.HasPrefix(line, "elif ") {
+				guardBody = i + 1
+			}
+		case i == guardBody:
+			rank = 5
 		case strings.HasPrefix(line, "assert ") || strings.HasPrefix(line, "raise ") || strings.HasPrefix(line, "throw "):
 			rank = 2
 		default:
@@ -59,7 +72,7 @@ func sourcePreview(ref, raw string) string {
 		if rank <= 3 {
 			key = numberRun.ReplaceAllString(line, "#")
 		}
-		if seen[key] {
+		if rank != 5 && seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -132,7 +145,7 @@ func sourceNotes(p *parsedRequest, apply map[string]string, limit int) {
 			if !(strings.HasPrefix(body, "#") || strings.HasPrefix(body, "//") || strings.HasPrefix(body, "/*") || strings.HasPrefix(body, "-- ")) {
 				continue
 			}
-			if len(body) < 24 && !sourceRule.MatchString(body) {
+			if len(body) < 24 && !sourceRule.MatchString(body) && classifyConstraints(body) == 0 {
 				continue
 			}
 			freq[body]++
@@ -148,7 +161,10 @@ func sourceNotes(p *parsedRequest, apply map[string]string, limit int) {
 		if freq[n.text] != 1 {
 			continue
 		}
-		s := n.where + " | " + n.text
+		s := n.where + " | " + classifyConstraints(n.text).label() + n.text
+		if order := fieldOrder(n.text); order != "" {
+			s += "\nDeclared fields in source order: " + order
+		}
 		cost := EstimateTokens(s) + 2
 		if cost <= limit {
 			result = append(result, s)

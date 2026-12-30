@@ -323,7 +323,7 @@ class LinkPreviewTest {
         vm.openFilePreview("backend/api/handler.go", 0, 0, 0L)
         settle()
         assertEquals(Screen.Group, vm.state.screen)
-        assertEquals("消息发送后可预览文件", vm.state.toast?.text)
+        assertEquals(Loc.t("消息发送后可预览文件", "Preview is available after the message is sent"), vm.state.toast?.text)
     }
 
     @Test
@@ -334,11 +334,11 @@ class LinkPreviewTest {
         settle()
 
         vm.insertMention("off")
-        assertEquals("该成员已停用", vm.state.toast?.text)
+        assertEquals(Loc.t("该成员已停用", "This member is disabled"), vm.state.toast?.text)
         assertEquals("", vm.state.drafts["group:g1"].orEmpty())
 
         vm.openDmChat(vm.state.members.values.first { it.handle == "off" }.key)
-        assertEquals("该成员已停用", vm.state.toast?.text)
+        assertEquals(Loc.t("该成员已停用", "This member is disabled"), vm.state.toast?.text)
         assertNull(vm.state.routes["dm:" + vm.state.members.values.first { it.handle == "off" }.key])
 
         vm.clearToast(vm.state.toast?.id ?: 0L)
@@ -349,7 +349,7 @@ class LinkPreviewTest {
         )
         val idle = vm(allDisabled)
         idle.openDmPicker()
-        assertEquals("暂无可私聊的启用成员", idle.state.toast?.text)
+        assertEquals(Loc.t("暂无可私聊的启用成员", "No enabled members yet"), idle.state.toast?.text)
     }
 
     @Test
@@ -483,7 +483,7 @@ class LinkPreviewTest {
         assertEquals(content, vm.state.preview.content)
         assertFalse(vm.state.preview.loadingMore)
         assertEquals("", vm.state.preview.error)
-        assertEquals("无法预览该文件", vm.state.toast?.text)
+        assertEquals(Loc.t("无法预览该文件", "Could not preview this file"), vm.state.toast?.text)
     }
 
     @Test

@@ -1236,11 +1236,19 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
         } else {
             "$enabledCount ${Loc.t("位成员 · ", "members · ")}$hosts"
         }
+        val key = "group:${group.id}"
+        val route = state.routes[key]
+        val statusAccessory: (@Composable () -> Unit)? = if (tabMessages && group.id.isNotEmpty()) {
+            { RuntimeStatusAccessory(state, vm, group.id, route?.topicId.orEmpty()) }
+        } else {
+            null
+        }
         NavBar(
             title = group.name,
             subtitle = groupSubtitle,
             onBack = vm::openHome,
             onMenu = { vm.openOverlay(Overlay.GroupInfo) },
+            subtitleAccessory = statusAccessory,
         )
         val topicCount = state.topics[group.id]?.size ?: 0
         SegTabs(if (tabMessages) "messages" else "topics", topicCount) { key ->
@@ -1249,8 +1257,6 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
         if (!tabMessages) {
             GroupTopics(state, vm, group, Modifier.weight(1f))
         } else {
-            val key = "group:${group.id}"
-            val route = state.routes[key]
             SearchContextBanner(state, vm)
             ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
             RuntimeBar(state, vm, group.id, route?.topicId.orEmpty())
@@ -1482,12 +1488,22 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
     val found = ChatHelpers.findTopic(state, state.topicId)
     val topic = found?.first
     val group = found?.second
+    val key = "topic:${state.topicId}"
+    val route = state.routes[key]
+    val runtimeGroupId = group?.id.orEmpty()
+    val runtimeTopicId = topic?.rawId ?: state.topicId
+    val statusAccessory: (@Composable () -> Unit)? = if (runtimeGroupId.isNotEmpty()) {
+        { RuntimeStatusAccessory(state, vm, runtimeGroupId, runtimeTopicId) }
+    } else {
+        null
+    }
     Column(Modifier.fillMaxSize().background(palette.chatBg).testTag("screen-topic-chat")) {
         NavBar(
             title = topic?.title?.ifEmpty { Loc.t("话题", "Topic") } ?: Loc.t("话题", "Topic"),
             subtitle = "${group?.name ?: ""} · ${Loc.t("话题", "Topic")}",
             onBack = { vm.goBack() },
             onMenu = { vm.openOverlay(Overlay.GroupInfo) },
+            subtitleAccessory = statusAccessory,
         )
         if (topic != null && (topic.doneMeans.isNotEmpty() || topic.verify.isNotEmpty())) {
             Row(
@@ -1512,10 +1528,6 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
             }
             HLine()
         }
-        val key = "topic:${state.topicId}"
-        val route = state.routes[key]
-        val runtimeGroupId = group?.id.orEmpty()
-        val runtimeTopicId = topic?.rawId ?: state.topicId
         SearchContextBanner(state, vm)
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
         RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)
@@ -1538,17 +1550,23 @@ fun DmChatScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val key = ChatHelpers.memberKeyOf(state, state.dmKey)
     val peer = ChatHelpers.memberOf(state, key)
+    val chatKey = "dm:$key"
+    val route = state.routes[chatKey]
+    val runtimeGroupId = peer.dmId.orEmpty()
+    val runtimeTopicId = route?.topicId.orEmpty()
+    val statusAccessory: (@Composable () -> Unit)? = if (runtimeGroupId.isNotEmpty()) {
+        { RuntimeStatusAccessory(state, vm, runtimeGroupId, runtimeTopicId) }
+    } else {
+        null
+    }
     Column(Modifier.fillMaxSize().background(palette.chatBg).testTag("screen-dm-chat")) {
         NavBar(
             title = peer.name,
             subtitle = "${peer.host} · ${peer.model}",
             onBack = vm::openHome,
             onMenu = { vm.openOverlay(Overlay.DmInfo) },
+            subtitleAccessory = statusAccessory,
         )
-        val chatKey = "dm:$key"
-        val route = state.routes[chatKey]
-        val runtimeGroupId = peer.dmId.orEmpty()
-        val runtimeTopicId = route?.topicId.orEmpty()
         SearchContextBanner(state, vm)
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
         RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,6 +50,7 @@ import com.codebay.chat.core.RuntimeElicitFieldDto
 import com.codebay.chat.core.RuntimeHelpers
 import com.codebay.chat.core.RuntimePendingDto
 import com.codebay.chat.core.RuntimeSheet
+import com.codebay.chat.core.RuntimeTopicSummary
 
 @Composable
 private fun RuntimeIconButton(
@@ -178,53 +184,91 @@ private fun runtimeStatusColor(palette: Palette, runtime: com.codebay.chat.core.
     }
 }
 
+private data class RuntimeStatusVisual(val dotColor: Color, val label: String)
+
 @Composable
-fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: String) {
+private fun runtimeStatusVisual(palette: Palette, summary: RuntimeTopicSummary): RuntimeStatusVisual = when {
+    summary.needsInput > 0 || summary.pending > 0 -> RuntimeStatusVisual(
+        palette.warning,
+        Loc.t("待响应", "Needs input") + " ${maxOf(summary.needsInput, summary.pending)}",
+    )
+    summary.paused -> RuntimeStatusVisual(palette.warning, Loc.t("已暂停接力", "Relay paused"))
+    summary.errors > 0 -> RuntimeStatusVisual(palette.red, Loc.t("异常", "Error") + " ${summary.errors}")
+    summary.running > 0 -> RuntimeStatusVisual(
+        palette.green,
+        Loc.t("运行中 · ${summary.running} 人", "Running · ${summary.running}"),
+    )
+    summary.queued > 0 -> RuntimeStatusVisual(palette.primary, Loc.t("排队中", "Queued") + " ${summary.queued}")
+    summary.primaryOffline -> RuntimeStatusVisual(
+        palette.red,
+        Loc.t("远端断连", "Remote offline") + " · " + summary.offlineHosts.joinToString(", "),
+    )
+    else -> RuntimeStatusVisual(palette.text3, Loc.t("空闲", "Idle"))
+}
+
+@Composable
+fun RuntimeStatusChip(
+    label: String,
+    dotColor: Color,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .widthIn(max = 124.dp)
+            .clip(CircleShape)
+            .background(palette.surface2.copy(alpha = if (palette.dark) 0.9f else 1f))
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            }
+            .testTag("runtime-status")
+            .tap(onClick = onClick)
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+        AppText(
+            label,
+            color = palette.text2,
+            size = 11.sp,
+            weight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        UiIcon("chevron-right", 11.dp, palette.text3.copy(alpha = 0.7f))
+    }
+}
+
+@Composable
+fun RuntimeStatusAccessory(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: String) {
     if (groupId.isEmpty()) return
     val palette = LocalPalette.current
     val actions = vm.runtimeActions
-    val paused = RuntimeHelpers.topicPaused(state, groupId, topicId)
-    val members = RuntimeHelpers.topicMembers(state, groupId, topicId)
-    val running = members.values.count { it.state == "running" }
-    val needs = members.values.count { it.state == "needs_input" }
-    val errors = members.values.count { it.state == "error" || it.state == "quota_exhausted" }
-    val queued = members.values.sumOf { it.queue.size.coerceAtLeast(it.queued) }
-    val pendingCount = RuntimeHelpers.pendingForTopic(state, groupId, topicId).size
-    val offline = RuntimeHelpers.disconnectedRemote(state, groupId)
+    val summary = RuntimeHelpers.topicSummary(state, groupId, topicId)
     LaunchedEffect(groupId, topicId) { actions.ensure(groupId) }
-    val primaryOffline = needs == 0 && pendingCount == 0 && !paused && errors == 0 && running == 0 && queued == 0 && offline.isNotEmpty()
-    val dotColor: Color
-    val label: String
-    when {
-        needs > 0 || pendingCount > 0 -> {
-            dotColor = palette.warning
-            label = Loc.t("待响应", "Needs input") + " ${maxOf(needs, pendingCount)}"
-        }
-        paused -> {
-            dotColor = palette.warning
-            label = Loc.t("已暂停接力", "Relay paused")
-        }
-        errors > 0 -> {
-            dotColor = palette.red
-            label = Loc.t("异常", "Error") + " $errors"
-        }
-        running > 0 -> {
-            dotColor = palette.green
-            label = Loc.t("运行中 · $running 人", "Running · $running")
-        }
-        queued > 0 -> {
-            dotColor = palette.primary
-            label = Loc.t("排队中", "Queued") + " $queued"
-        }
-        primaryOffline -> {
-            dotColor = palette.red
-            label = Loc.t("远端断连", "Remote offline") + " · " + offline.joinToString(", ") { it.host }
-        }
-        else -> {
-            dotColor = palette.text3
-            label = Loc.t("空闲", "Idle")
-        }
-    }
+    val visual = runtimeStatusVisual(palette, summary)
+    RuntimeStatusChip(
+        label = visual.label,
+        dotColor = visual.dotColor,
+        description = Loc.t("运行控制：${visual.label}", "Runtime controls: ${visual.label}"),
+        onClick = { actions.openActions(groupId, topicId) },
+    )
+}
+
+@Composable
+fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: String) {
+    if (groupId.isEmpty()) return
+    val summary = RuntimeHelpers.topicSummary(state, groupId, topicId)
+    if (!summary.attentionRequired) return
+    val palette = LocalPalette.current
+    val actions = vm.runtimeActions
+    val visual = runtimeStatusVisual(palette, summary)
     Box(Modifier.fillMaxWidth().testTag("runtime-bar").padding(top = 4.dp, bottom = 2.dp)) {
         ListCard {
             Row(
@@ -236,14 +280,14 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(visual.dotColor))
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AppText(
-                        label,
+                        visual.label,
                         color = palette.text2,
                         size = 13.5.sp,
                         weight = FontWeight.Medium,
@@ -251,9 +295,9 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("runtime-bar-status"),
                     )
-                    if (offline.isNotEmpty() && !primaryOffline) {
+                    if (summary.offlineHosts.isNotEmpty() && !summary.primaryOffline) {
                         AppText(
-                            Loc.t("远端断连", "Offline") + " " + offline.joinToString(",") { it.host },
+                            Loc.t("远端断连", "Offline") + " " + summary.offlineHosts.joinToString(","),
                             color = palette.red,
                             size = 11.sp,
                             maxLines = 1,
@@ -263,8 +307,9 @@ fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: 
                     }
                 }
                 AppText(
-                    if (queued > 0) Loc.t("排队 $queued", "Queued $queued") else Loc.t("运行控制", "Runtime"),
-                    color = if (queued > 0) palette.primary else palette.text3,
+                    if (summary.queued > 0) Loc.t("排队 ${summary.queued}", "Queued ${summary.queued}")
+                    else Loc.t("运行控制", "Runtime"),
+                    color = if (summary.queued > 0) palette.primary else palette.text3,
                     size = 13.sp,
                     maxLines = 1,
                 )

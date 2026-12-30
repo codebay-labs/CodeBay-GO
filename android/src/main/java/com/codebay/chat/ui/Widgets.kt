@@ -1869,12 +1869,13 @@ fun NavBar(
     modifier: Modifier = Modifier,
     backIcon: String = "chevron-left",
     backLabel: String = Loc.t("返回消息", "Back to chats"),
+    subtitleAccessory: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .background(palette.bg)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1900,14 +1901,36 @@ fun NavBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (subtitle.isNotEmpty()) {
-                AppText(
-                    subtitle,
-                    color = palette.text3,
-                    size = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (subtitleAccessory == null) {
+                if (subtitle.isNotEmpty()) {
+                    AppText(
+                        subtitle,
+                        color = palette.text3,
+                        size = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    if (subtitle.isNotEmpty()) {
+                        AppText(
+                            subtitle,
+                            color = palette.text3,
+                            size = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    Box(Modifier.padding(start = if (subtitle.isNotEmpty()) 6.dp else 0.dp)) {
+                        subtitleAccessory()
+                    }
+                }
             }
         }
         GlassNavButton(

@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -535,45 +537,69 @@ fun IosSegmented(
     selectedTextColor: Color = LocalPalette.current.text,
 ) {
     val palette = LocalPalette.current
-    Row(
+    val gap = 3.dp
+    val selectedIndex = options.indexOfFirst { it.first == selectedKey }
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(11.dp))
             .background(palette.surface2.copy(alpha = if (palette.dark) 0.9f else 1f))
             .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        options.forEach { (key, label) ->
-            val active = selectedKey == key
-            val pill by animateColorAsState(
-                targetValue = if (active) palette.surface else Color.Transparent,
+        BoxWithConstraints(Modifier.fillMaxWidth().height(34.dp)) {
+            val count = options.size
+            val segmentWidth = if (count > 0) {
+                ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
+            } else {
+                0.dp
+            }
+            val pillOffset by animateDpAsState(
+                targetValue = if (selectedIndex >= 0) (segmentWidth + gap) * selectedIndex else 0.dp,
                 animationSpec = tween(180),
                 label = "segment pill",
             )
-            val tag = tagFor(key)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .then(if (tag != null) Modifier.testTag(tag) else Modifier)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(pill)
-                    .then(
-                        if (active) Modifier.border(0.5.dp, palette.hairline, RoundedCornerShape(9.dp))
-                        else Modifier,
-                    )
-                    .tap { onSelect(key) },
-                contentAlignment = Alignment.Center,
-            ) {
-                AppText(
-                    label,
-                    color = if (active) selectedTextColor else palette.text2,
-                    size = 13.sp,
-                    weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
+            if (selectedIndex >= 0 && segmentWidth > 0.dp) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = pillOffset)
+                        .width(segmentWidth)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.surface)
+                        .border(0.5.dp, palette.hairline, RoundedCornerShape(9.dp))
+                        .testTag("ios-segmented-pill"),
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                options.forEachIndexed { index, (key, label) ->
+                    val active = index == selectedIndex
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val tag = tagFor(key)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+                            .clip(RoundedCornerShape(9.dp))
+                            .selectable(active, interaction, null, role = Role.Tab) { onSelect(key) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AppText(
+                            label,
+                            color = if (active) selectedTextColor else palette.text2,
+                            size = 13.sp,
+                            weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.alpha(if (pressed) 0.62f else 1f),
+                        )
+                    }
+                }
             }
         }
     }

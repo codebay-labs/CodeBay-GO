@@ -17,6 +17,10 @@ import com.codebay.chat.core.RuntimeBridgeActions
 import com.codebay.chat.core.RuntimeConfirm
 import com.codebay.chat.core.RuntimeConfirmKind
 import com.codebay.chat.core.RuntimeHelpers
+import com.codebay.chat.core.RuntimeMemberDto
+import com.codebay.chat.core.RuntimePendingDto
+import com.codebay.chat.core.RuntimeRemoteHostDto
+import com.codebay.chat.core.RuntimeTopicDto
 import com.codebay.chat.core.RuntimeSnapshotDto
 import com.codebay.chat.core.RuntimeUiState
 import com.codebay.chat.core.SavedSession
@@ -406,6 +410,92 @@ class RuntimeControlTest {
             failed = true
         }
         assertTrue(failed)
+    }
+
+    @Test
+    fun topicSummaryOnlyKeepsAttentionBarForExceptionalStates() {
+        fun stateWith(
+            memberState: String = "idle",
+            queued: Int = 0,
+            paused: Boolean = false,
+            pending: Boolean = false,
+            offline: Boolean = false,
+        ): ChatUiState = ChatUiState(
+            runtime = RuntimeUiState(
+                snapshots = mapOf(
+                    "g1" to RuntimeSnapshotDto(
+                        topics = mapOf(
+                            "t1" to RuntimeTopicDto(
+                                groupId = "g1",
+                                paused = paused,
+                                members = mapOf("m1" to RuntimeMemberDto(state = memberState, queued = queued)),
+                            ),
+                        ),
+                        remote = if (offline) {
+                            listOf(RuntimeRemoteHostDto(host = "dev-server", connected = false, reconnecting = true))
+                        } else {
+                            emptyList()
+                        },
+                        pending = if (pending) {
+                            listOf(
+                                RuntimePendingDto(
+                                    groupId = "g1",
+                                    topicId = "t1",
+                                    memberId = "m1",
+                                    kind = "permission",
+                                    requestId = 7L,
+                                ),
+                            )
+                        } else {
+                            emptyList()
+                        },
+                    ),
+                ),
+            ),
+        )
+
+        val idle = RuntimeHelpers.topicSummary(stateWith(), "g1", "t1")
+        assertFalse(idle.attentionRequired)
+        assertFalse(idle.primaryOffline)
+
+        val running = RuntimeHelpers.topicSummary(stateWith(memberState = "running"), "g1", "t1")
+        assertEquals(1, running.running)
+        assertFalse(running.attentionRequired)
+
+        val queued = RuntimeHelpers.topicSummary(stateWith(queued = 2), "g1", "t1")
+        assertEquals(2, queued.queued)
+        assertTrue(queued.attentionRequired)
+
+        val needs = RuntimeHelpers.topicSummary(stateWith(memberState = "needs_input"), "g1", "t1")
+        assertEquals(1, needs.needsInput)
+        assertTrue(needs.attentionRequired)
+
+        val pending = RuntimeHelpers.topicSummary(stateWith(pending = true), "g1", "t1")
+        assertEquals(1, pending.pending)
+        assertTrue(pending.attentionRequired)
+
+        val paused = RuntimeHelpers.topicSummary(stateWith(paused = true), "g1", "t1")
+        assertTrue(paused.paused)
+        assertTrue(paused.attentionRequired)
+
+        val error = RuntimeHelpers.topicSummary(stateWith(memberState = "quota_exhausted"), "g1", "t1")
+        assertEquals(1, error.errors)
+        assertTrue(error.attentionRequired)
+
+        val offline = RuntimeHelpers.topicSummary(stateWith(offline = true), "g1", "t1")
+        assertEquals(listOf("dev-server"), offline.offlineHosts)
+        assertTrue(offline.attentionRequired)
+        assertTrue(offline.primaryOffline)
+
+        val runningOffline = RuntimeHelpers.topicSummary(
+            stateWith(memberState = "running", offline = true),
+            "g1",
+            "t1",
+        )
+        assertEquals(1, runningOffline.running)
+        assertEquals(listOf("dev-server"), runningOffline.offlineHosts)
+        assertTrue(runningOffline.attentionRequired)
+        assertFalse(runningOffline.primaryOffline)
     }
 
     @Test

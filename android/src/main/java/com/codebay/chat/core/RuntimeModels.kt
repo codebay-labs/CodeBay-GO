@@ -112,6 +112,23 @@ data class RuntimeUiState(
     val elicitError: String = "",
 )
 
+data class RuntimeTopicSummary(
+    val running: Int = 0,
+    val needsInput: Int = 0,
+    val errors: Int = 0,
+    val queued: Int = 0,
+    val pending: Int = 0,
+    val paused: Boolean = false,
+    val offlineHosts: List<String> = emptyList(),
+) {
+    val attentionRequired: Boolean
+        get() = needsInput > 0 || pending > 0 || paused || errors > 0 || queued > 0 || offlineHosts.isNotEmpty()
+
+    val primaryOffline: Boolean
+        get() = needsInput == 0 && pending == 0 && !paused && errors == 0 &&
+            running == 0 && queued == 0 && offlineHosts.isNotEmpty()
+}
+
 object RuntimeApiParsing {
     private fun objOrNull(value: JValue?): JValue.Obj? = value as? JValue.Obj
 
@@ -333,6 +350,19 @@ object RuntimeHelpers {
 
     fun disconnectedRemote(state: ChatUiState, groupId: String): List<RuntimeRemoteHostDto> =
         snapshot(state, groupId)?.remote.orEmpty().filter { !it.connected || it.reconnecting }
+
+    fun topicSummary(state: ChatUiState, groupId: String, topicId: String): RuntimeTopicSummary {
+        val members = topicMembers(state, groupId, topicId)
+        return RuntimeTopicSummary(
+            running = members.values.count { it.state == "running" },
+            needsInput = members.values.count { it.state == "needs_input" },
+            errors = members.values.count { it.state == "error" || it.state == "quota_exhausted" },
+            queued = members.values.sumOf { it.queue.size.coerceAtLeast(it.queued) },
+            pending = pendingForTopic(state, groupId, topicId).size,
+            paused = topicPaused(state, groupId, topicId),
+            offlineHosts = disconnectedRemote(state, groupId).map { it.host },
+        )
+    }
 
     fun stateLabel(state: String): Pair<String, String> = when (state) {
         "running" -> "运行中" to "Running"

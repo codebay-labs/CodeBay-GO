@@ -1424,21 +1424,15 @@ func (a *App) agentAttach(tab *Tab, att agentAttachment) {
 func (a *App) fetchRemoteImage(tab *Tab, project projects.Project, path, mime string) {
 	go func() {
 		att := agentAttachment{Path: path, Name: filepath.Base(path)}
-		if b, err := a.ensureRemoteBackend(project.Remote); err == nil {
-			var out struct {
-				Data string `json:"data"`
-			}
+		if rel, ok := projectFileTarget(project.Path, path); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			rel := strings.TrimPrefix(path, project.Path+"/")
-			if err := b.transport.rpc(ctx, protocol.MethodFilesRead, map[string]any{
-				"directory": project.Path, "path": rel, "base64": true,
-			}, &out); err == nil && out.Data != "" {
-				if raw, derr := base64.StdEncoding.DecodeString(out.Data); derr == nil {
-					raw, mime = compressImage(raw, mime)
-					out.Data = base64.StdEncoding.EncodeToString(raw)
+			b64, err := a.filesForProject(project).ReadBase64(ctx, project.Path, rel)
+			if err == nil {
+				if raw, derr := base64.StdEncoding.DecodeString(b64); derr == nil {
+					raw, compressedMime := compressImage(raw, mime)
+					att.IsImage, att.MimeType, att.Data = true, compressedMime, base64.StdEncoding.EncodeToString(raw)
 				}
-				att.IsImage, att.MimeType, att.Data = true, mime, out.Data
 			}
 		}
 		a.post(func() { a.agentAttach(tab, att) })

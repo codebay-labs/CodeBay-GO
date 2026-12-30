@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/gitx"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 const (
@@ -28,70 +29,14 @@ const (
 )
 
 // Commit is one commit as git reports it.
-type Commit struct {
-	Hash string
-	// Parents is empty for a root commit and in git's order otherwise: the first
-	// parent is the branch a merge was made into.
-	Parents     []string
-	AuthorName  string
-	AuthorEmail string
-	// AuthoredAt is when the change was written, CommittedAt when it landed:
-	// rebase and cherry-pick keep the former and rewrite the latter.
-	AuthoredAt     time.Time
-	CommitterName  string
-	CommitterEmail string
-	CommittedAt    time.Time
-	Subject        string
-	// Body is everything after the subject, without the newline git prints as
-	// part of %b. Empty for a subject-only commit.
-	Body string
-	// Refs are the commit's decorations with their prefixes stripped: "HEAD ->
-	// main" becomes "main", "tag: v1" becomes "v1".
-	Refs []string
-}
+type Commit = protocol.GitCommit
 
 // Options is one log query. Every field is optional; the zero value is the most
 // recent page of HEAD.
-type Options struct {
-	// Revision is the history to walk: "" for HEAD, a branch or tag name, or
-	// "--all" for every ref.
-	Revision string
-	// Limit is the page size; zero or negative means DefaultLimit.
-	Limit int
-	// Skip is how many commits to walk past; the next page starts at Skip+Limit.
-	Skip int
-	// Paths restricts the log to commits touching them. They are literal
-	// pathspecs, so a file named "a[1].txt" is not read as a glob.
-	Paths []string
-	// Author matches author names and emails, in git's own pattern language.
-	Author string
-	// Grep matches commit messages.
-	Grep string
-	// Since and Until bound the committer date; the zero time leaves that end
-	// open.
-	Since time.Time
-	Until time.Time
-	// NoMerges hides commits with more than one parent.
-	NoMerges bool
-	// Regex reads Grep as a regular expression; the default is a fixed string.
-	Regex bool
-	// IgnoreCase makes Grep case-insensitive.
-	IgnoreCase bool
-	// Topo orders parents after their children; the default is date order, which
-	// keeps branch tips near the top of the page.
-	Topo bool
-}
+type Options = protocol.GitLogOptions
 
 // Page is one read of the log.
-type Page struct {
-	Commits []Commit
-	// HasMore reports that a further page exists: one more commit was requested
-	// than the page holds.
-	HasMore bool
-	// Truncated reports that the read reached LogLimit and was cut, so the page
-	// is not the whole answer even when no further commit was seen.
-	Truncated bool
-}
+type Page = protocol.GitLogPage
 
 // Reader runs the log reads through one executable.
 type Reader struct{ Runner gitx.Runner }
@@ -108,9 +53,9 @@ func New() (*Reader, error) {
 // Log reads one page of history, newest first. A repository with no commits is
 // an empty page, not an error: that is the empty state the log panel draws.
 func (r Reader) Log(ctx context.Context, repoRoot string, opt Options) (Page, error) {
-	limit := opt.limit()
+	limit := logLimit(opt)
 	output, err := r.Runner.QueryLimited(
-		ctx, repoRoot, gitx.TierRead, LogLimit, opt.args()...)
+		ctx, repoRoot, gitx.TierRead, LogLimit, logArgs(opt)...)
 	if err != nil {
 		return Page{}, err
 	}
@@ -230,8 +175,8 @@ func (r Reader) Unpushed(
 	return ParseLog(output.Stdout), nil
 }
 
-// args is the whole command line for one log read.
-func (o Options) args() []string {
+// logArgs is the whole command line for one log read.
+func logArgs(o Options) []string {
 	args := make([]string, 0, 24)
 	if len(o.Paths) > 0 {
 		// A pathspec is a glob unless it says otherwise; a path with brackets in
@@ -245,7 +190,7 @@ func (o Options) args() []string {
 		args = append(args, "--date-order")
 	}
 	// One more than the page, so HasMore is an answer rather than a guess.
-	args = append(args, fmt.Sprintf("--max-count=%d", o.limit()+1))
+	args = append(args, fmt.Sprintf("--max-count=%d", logLimit(o)+1))
 	if o.Skip > 0 {
 		args = append(args, fmt.Sprintf("--skip=%d", o.Skip))
 	}
@@ -280,8 +225,8 @@ func (o Options) args() []string {
 	return args
 }
 
-// limit is the page size the caller gets, with the default filled in.
-func (o Options) limit() int {
+// logLimit is the page size the caller gets, with the default filled in.
+func logLimit(o Options) int {
 	if o.Limit > 0 {
 		return o.Limit
 	}

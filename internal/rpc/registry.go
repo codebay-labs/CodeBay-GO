@@ -32,7 +32,12 @@ type MethodMeta struct {
 	Public      bool
 	Mutating    bool
 	Idempotent  bool
-	Declared    bool
+	// HostRoutable marks a method whose params may carry a "host" field naming
+	// an SSH machine. HostRouteMiddleware forwards such calls to the daemon on
+	// that host and strips "host" before the local handler runs. Methods that
+	// already interpret a "host" param themselves must leave this false.
+	HostRoutable bool
+	Declared     bool
 }
 
 // LocalOnlyMeta builds metadata for a host-only method. LocalOnly methods are
@@ -66,6 +71,15 @@ func ScopedAnyMeta(mutating, idempotent bool, scopes ...string) MethodMeta {
 		Mutating:    mutating,
 		Idempotent:  idempotent,
 	}
+}
+
+// HostRouted marks meta as eligible for forwarding when params carry a host
+// machine name. LocalOnly metadata may be routed too: the local daemon checks
+// the caller (rejecting paired devices) and the remote daemon receives the
+// forwarded call over its local stdio transport.
+func (m MethodMeta) HostRouted() MethodMeta {
+	m.HostRoutable = true
+	return m
 }
 
 // Registry maps method names to handlers and owns the event sequence counter.

@@ -54,6 +54,26 @@ const (
 	EventWorkspaceChanged = "workspace.changed"
 	EventTabsChanged      = "tabs.changed"
 	EventDiffnotesChanged = "diffnotes.changed"
+
+	// Host router events. They describe SSH links managed by the local daemon
+	// and are delivered to local IPC callers only: password challenges never
+	// cross the paired-device event stream.
+	EventHostStatus       = "host.status"
+	EventHostProgress     = "host.progress"
+	EventHostAuthRequired = "host.auth.required"
+	EventHostAuthFailed   = "host.auth.failed"
+	EventHostAuthResolved = "host.auth.resolved"
+	EventHostAuthClosed   = "host.auth.closed"
+	EventHostLog          = "host.log"
+
+	// Language server events. Diagnostics and server state are desktop-local
+	// projections; paired devices do not subscribe to editor sessions.
+	EventLSPDiagnostics = "lsp.diagnostics"
+	EventLSPStatus      = "lsp.status"
+	EventLSPInstall     = "lsp.install"
+
+	// EventVFSStatusChanged reports mounted remote filesystems.
+	EventVFSStatusChanged = "vfs.status.changed"
 )
 
 // EventReason distinguishes genuine turn transitions from state resets,

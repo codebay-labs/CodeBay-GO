@@ -10,32 +10,15 @@ import (
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // AddWorktreeOptions is one worktree to add. The caller names the path and the
 // branch; nothing here invents either.
-type AddWorktreeOptions struct {
-	RepositoryRoot string
-	// Path is where the worktree's directory goes; it must be absolute.
-	Path string
-	// Branch is checked out, created at StartPoint when it does not exist.
-	Branch string
-	// StartPoint is where a new branch starts; empty means HEAD.
-	StartPoint string
-}
+type AddWorktreeOptions = protocol.GitAddWorktreeOptions
 
 // AddedWorktree is what one add produced.
-type AddedWorktree struct {
-	RepositoryRoot string
-	Path           string
-	Branch         string
-	// CreatedBranch reports that this call made the branch, so a rollback knows it
-	// may remove it.
-	CreatedBranch bool
-	// Reused reports that an existing registered worktree at Path was returned
-	// instead of creating another one.
-	Reused bool
-}
+type AddedWorktree = protocol.GitAddedWorktree
 
 const (
 	// ManagedWorktreeDir is the per-repository directory whose CodeBay-managed
@@ -343,23 +326,11 @@ func findWorktree(table []gitread.Worktree, path string) (gitread.Worktree, bool
 }
 
 // GroupMember is one repository of a worktree group.
-type GroupMember struct {
-	RepositoryRoot string
-	// Path is where this member's worktree goes; empty means Root/Directory.
-	Path string
-	// Directory is the leaf name under the group root.
-	Directory string
-}
+type GroupMember = protocol.GitGroupMember
 
 // GroupOptions is one worktree group: several repositories on one branch under
 // one directory.
-type GroupOptions struct {
-	// Root is the directory the members go under; the caller names it.
-	Root       string
-	Branch     string
-	StartPoint string
-	Members    []GroupMember
-}
+type GroupOptions = protocol.GitGroupOptions
 
 // PlanWorktreeGroup plans adding one worktree per repository, all or nothing.
 // Every repository is checked before anything is created: a group whose sixth

@@ -32,8 +32,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/diffnotesapi"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/filesapi"
-	"github.com/codebay-labs/codebay-go/internal/gitapi"
-	"github.com/codebay-labs/codebay-go/internal/gitwriteapi"
+	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/lock"
@@ -45,7 +44,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/quota"
 	"github.com/codebay-labs/codebay-go/internal/remotecache"
-	"github.com/codebay-labs/codebay-go/internal/remotessh"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/sessionapi"
 	"github.com/codebay-labs/codebay-go/internal/settings"
@@ -228,6 +226,7 @@ func serve(socket string, localPairing bool) {
 	if daemonHandler.channels != nil {
 		daemonHandler.channels.Close()
 	}
+	daemonHandler.runShutdownHooks()
 	if daemonHandler.idem != nil {
 		_ = daemonHandler.idem.Close()
 	}
@@ -322,7 +321,8 @@ type handler struct {
 	agents        *acpservice.Service
 	agentsAPI     *agentsapi.Service
 	channels      *channelsapi.Service
-	remoteBridge  *remotessh.Bridge
+	remoteBridge  *hostrouter.Router
+	hosts         *hostService
 	quota         *quotaCoordinator
 	remoteCache   *remotecache.Store
 	projectsStore *projects.Store
@@ -368,8 +368,31 @@ type handler struct {
 	subMu               sync.Mutex
 	internalSubs        map[int]*internalSub
 	internalSubSeq      int
+	shutdownMu          sync.Mutex
+	shutdownHooks       []func()
 
 	metaErr error
+}
+
+// onShutdown registers cleanup for a service created by an RPC hook. Hooks run
+// once in registration order during daemon shutdown.
+func (h *handler) onShutdown(fn func()) {
+	if fn == nil {
+		return
+	}
+	h.shutdownMu.Lock()
+	h.shutdownHooks = append(h.shutdownHooks, fn)
+	h.shutdownMu.Unlock()
+}
+
+func (h *handler) runShutdownHooks() {
+	h.shutdownMu.Lock()
+	hooks := append([]func(){}, h.shutdownHooks...)
+	h.shutdownHooks = nil
+	h.shutdownMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
 }
 
 type ringEvent struct {
@@ -571,17 +594,17 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.RegisterWithMeta(protocol.MethodAgentTurnDiff, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.TurnDiff)
 
 	filesAPI := filesapi.New(files.New())
-	h.rpc.RegisterWithMeta(protocol.MethodFilesList, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.List)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesListDir, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.ListDir)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesSearch, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.Search)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesRead, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.Read)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesWrite, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), filesAPI.Write)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesStat, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.Stat)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesRemove, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), filesAPI.Remove)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesRename, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), filesAPI.Rename)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesMkdir, rpc.ScopedMeta(true, true, protocol.ScopeFilesWrite), filesAPI.Mkdir)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesCopy, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), filesAPI.Copy)
-	h.rpc.RegisterWithMeta(protocol.MethodFilesPreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.Preview)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesList, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.List)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesListDir, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.ListDir)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesSearch, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Search)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesRead, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Read)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesWrite, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Write)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesStat, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Stat)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesRemove, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Remove)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesRename, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Rename)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesMkdir, rpc.ScopedMeta(true, true, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Mkdir)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesCopy, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Copy)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesPreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Preview)
 
 	syncSettingsSideEffects := func() {
 		if h.power != nil {
@@ -723,41 +746,16 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		return map[string]any{"id": body.ID, "seconds": body.Seconds}, nil
 	})
 
-	var gitWrites *gitwriteapi.Service
-	if writes, err := gitwriteapi.New(); err == nil {
-		gitWrites = writes
-		h.rpc.RegisterWithMeta(protocol.MethodGitStage, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Stage)
-		h.rpc.RegisterWithMeta(protocol.MethodGitUnstage, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Unstage)
-		h.rpc.RegisterWithMeta(protocol.MethodGitCommit, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Commit)
-		h.rpc.RegisterWithMeta("git.discard.plan", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.PlanDiscard)
-		h.rpc.RegisterWithMeta("git.plan.apply", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Apply)
-		h.rpc.RegisterWithMeta("workspaces.create", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.AddWorktree)
-		h.rpc.RegisterWithMeta("workspaces.remove.plan", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.PlanRemoveWorktree)
-		h.rpc.RegisterWithMeta("branches.create", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.CreateBranch)
-		h.rpc.RegisterWithMeta("branches.checkout", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Checkout)
-		h.rpc.RegisterWithMeta(protocol.MethodBranchesRename, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.RenameBranch)
-		h.rpc.RegisterWithMeta(protocol.MethodBranchesFetch, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Fetch)
-		h.rpc.RegisterWithMeta(protocol.MethodBranchesDeletePlan, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.PlanDeleteBranch)
-		h.rpc.RegisterWithMeta(protocol.MethodWorkspacesPrune, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.PruneWorktrees)
-		h.rpc.RegisterWithMeta("branches.fastForward", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.MergeFastForward)
-	} else {
-		fmt.Fprintln(os.Stderr, "daemon: git writes disabled:", err)
-	}
+	gitReads, gitWrites := h.registerGitRPCs()
 
-	// Git is optional: a machine without git still serves sessions, and only
-	// these methods report the missing executable.
-	var gitReads *gitapi.Service
-	if git, err := gitapi.New(); err == nil {
-		gitReads = git
-		h.rpc.RegisterWithMeta("git.run", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), git.Run)
-		h.rpc.RegisterWithMeta("git.repos", rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), git.Repos)
-		h.rpc.RegisterWithMeta(protocol.MethodGitStatus, rpc.ScopedMeta(false, true, protocol.ScopeGitRead), git.Status)
-		h.rpc.RegisterWithMeta(protocol.MethodGitDiff, rpc.ScopedMeta(false, true, protocol.ScopeGitRead), git.Diff)
-		h.rpc.RegisterWithMeta(protocol.MethodBranchesList, rpc.ScopedMeta(false, true, protocol.ScopeGitRead), git.Branches)
-		h.rpc.RegisterWithMeta(protocol.MethodWorkspacesList, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), git.Worktrees)
-	} else {
-		fmt.Fprintln(os.Stderr, "daemon: git reads disabled:", err)
-	}
+	// The host router owns all remote SSH transport and exposes hosts.* RPCs
+	// even when the channels service is unavailable. Channel callbacks are wired
+	// lazily through h.channels.
+	h.hosts = newHostService(h, settingsStore, projectStore)
+	h.remoteBridge = h.hosts.router
+	h.registerHostRPCs()
+	h.onShutdown(func() { h.remoteBridge.Close() })
+	h.remoteBridge.SyncDisabledHosts(disabledMachineHosts(settingsStore))
 
 	if chSvc, err := channelsapi.New(channelsapi.Options{
 		DBPath:     paths.ChannelsDB(),
@@ -770,15 +768,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		Projects:   projectStore,
 	}); err == nil {
 		h.channels = chSvc
-		remoteBridge := remotessh.NewBridge(remotessh.Options{
-			Settings:       settingsStore,
-			OnEvent:        chSvc.OnAgentEvent,
-			OnTool:         chSvc.Hub().ChannelTool,
-			OnInputChanged: chSvc.NotifyTopic,
-		})
-		h.remoteBridge = remoteBridge
-		remoteBridge.SyncDisabledHosts(disabledMachineHosts(settingsStore))
-		chSvc.SetRemoteBridge(remoteBridge)
+		chSvc.SetRemoteBridge(h.remoteBridge)
 		chSvc.Register(h.rpc)
 		go chSvc.PrewarmRemotes()
 	} else {
@@ -800,6 +790,8 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		fmt.Fprintln(os.Stderr, "daemon: cron scheduler disabled:", err)
 	}
 	h.registerPairingRPCs()
+	h.registerLSPRPCs()
+	h.registerVFSRPCs()
 	for _, m := range chatbridge.MobileProjections {
 		h.rpc.RegisterWithMeta(m.Method(), rpc.ScopedMeta(m.Write, !m.Write, m.Scope), func(ctx context.Context, raw json.RawMessage) (any, error) {
 			return m.Run(ctx, raw, rpc.IdempotencyKeyFromContext(ctx))
@@ -808,6 +800,10 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	// Every control-plane call is authenticated and authorized by method
 	// metadata. An undeclared or invalid method fails closed in the middleware.
 	h.rpc.Use(rpc.AuthMiddleware(h.rpc, h.deviceSnapshot))
+	// Host routing runs after authentication so a paired device without the
+	// method scopes is rejected before any remote daemon is contacted, and
+	// before idempotency so forwarded calls keep the caller's request identity.
+	h.rpc.Use(rpc.HostRouteMiddleware(h.rpc, h.hosts))
 	var idemErr error
 	if idemStore, err := rpc.OpenIdempotencyStore(paths.RPCIdempotencyDB()); err == nil {
 		h.idem = idemStore

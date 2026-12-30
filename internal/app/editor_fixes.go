@@ -335,11 +335,14 @@ func (a *App) applyQuickFix(action lsp.CodeAction) {
 		}
 		return
 	}
-	if _, err := a.applyWorkspaceEdit(*action.Edit); err != nil {
-		a.err = err.Error()
-		return
-	}
-	a.status = action.Title
+	edit, title := *action.Edit, action.Title
+	a.applyWorkspaceEdit(edit, func(_ int, err error) {
+		if err != nil {
+			a.err = err.Error()
+			return
+		}
+		a.status = title
+	})
 }
 
 // quickFixDialog renders the ⌘. Quick Fix popover anchored at the caret.

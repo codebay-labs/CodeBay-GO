@@ -4,26 +4,25 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 const (
 	// DefaultRepoScanDepth is the default max directory depth used when
 	// auto-discovering Git repositories inside a project folder.
-	DefaultRepoScanDepth = 2
+	DefaultRepoScanDepth = protocol.DefaultRepoScanDepth
 	// MinRepoScanDepth is the minimum allowed auto-discovery depth.
-	MinRepoScanDepth = 1
+	MinRepoScanDepth = protocol.MinRepoScanDepth
 	// MaxRepoScanDepth is the maximum allowed auto-discovery depth.
-	MaxRepoScanDepth = 5
+	MaxRepoScanDepth = protocol.MaxRepoScanDepth
 	// MaxDiscoveredRepos caps auto-discovered repositories per project root.
-	MaxDiscoveredRepos = 64
+	MaxDiscoveredRepos = protocol.MaxDiscoveredRepos
 )
 
 // DiscoveredRepo describes one Git checkout found under a project root or
 // explicitly configured by the user.
-type DiscoveredRepo struct {
-	Path string `json:"path"`
-	Name string `json:"name"`
-}
+type DiscoveredRepo = protocol.GitDiscoveredRepo
 
 var defaultRepoIgnoreDirs = map[string]bool{
 	"node_modules": true,
@@ -37,37 +36,11 @@ var defaultRepoIgnoreDirs = map[string]bool{
 
 // NormalizeRepoScanDepth clamps depth into [MinRepoScanDepth, MaxRepoScanDepth],
 // falling back to DefaultRepoScanDepth when depth <= 0.
-func NormalizeRepoScanDepth(depth int) int {
-	if depth <= 0 {
-		return DefaultRepoScanDepth
-	}
-	if depth < MinRepoScanDepth {
-		return MinRepoScanDepth
-	}
-	if depth > MaxRepoScanDepth {
-		return MaxRepoScanDepth
-	}
-	return depth
-}
+func NormalizeRepoScanDepth(depth int) int { return protocol.NormalizeRepoScanDepth(depth) }
 
 // ParseCustomRepos splits newline- or comma-separated repository paths,
 // trimming whitespace and removing duplicates while preserving order.
-func ParseCustomRepos(raw string) []string {
-	fields := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == '\n' || r == '\r' || r == ','
-	})
-	var out []string
-	seen := map[string]bool{}
-	for _, f := range fields {
-		s := strings.TrimSpace(f)
-		if s == "" || seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	return out
-}
+func ParseCustomRepos(raw string) []string { return protocol.ParseCustomRepos(raw) }
 
 func isGitCheckout(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, ".git"))

@@ -109,7 +109,21 @@ func fileOpsHarness(t *testing.T, fake *fileOpsFake) (*App, projects.Project) {
 	})
 	a := &App{}
 	a.remotes = map[string]*remoteBackend{"h": {host: "h", transport: transport, staleChecked: true}}
+	wireTestHostRoute(a)
 	return a, projects.Project{ID: "p1", Path: "/srv/remote-only", Remote: "h"}
+}
+
+// waitRemoteFileOp waits until the fileOp callback has finished and reported
+// the wanted outcome. The post callback updates dock state under stateMu, so
+// every read of those fields goes through the same lock.
+func waitRemoteFileOp(t *testing.T, a *App, failed bool, msg string) {
+	t.Helper()
+	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		st := a.dockSt()
+		return !st.busy && st.failed == failed
+	}, msg)
 }
 
 // TestRemoteDeleteCallsRemoveRPC: the delete must cross the wire and only then
@@ -122,12 +136,15 @@ func TestRemoteDeleteCallsRemoveRPC(t *testing.T) {
 	a.readerTabs = []*readerTab{tab}
 	a.deleteEntry(project, "x.go")
 	waitFor(t, func() bool { return fake.saw("remove:x.go") }, "remove never crossed the wire")
-	waitFor(t, func() bool { return !a.dockSt().busy }, "delete never finished")
-	if a.dockSt().failed {
-		t.Fatalf("delete failed: %q", a.dockSt().status)
+	waitRemoteFileOp(t, a, false, "delete never finished")
+	a.stateMu.Lock()
+	failed, status, tabs := a.dockSt().failed, a.dockSt().status, len(a.readerTabs)
+	a.stateMu.Unlock()
+	if failed {
+		t.Fatalf("delete failed: %q", status)
 	}
-	if len(a.readerTabs) != 0 {
-		t.Fatalf("deleted file kept its tab: %v", a.readerTabs)
+	if tabs != 0 {
+		t.Fatalf("deleted file kept %d tab(s)", tabs)
 	}
 }
 
@@ -139,9 +156,12 @@ func TestRemoteDeleteFailureKeepsTab(t *testing.T) {
 	tab := &readerTab{projectID: "p1", path: "x.go"}
 	a.readerTabs = []*readerTab{tab}
 	a.deleteEntry(project, "x.go")
-	waitFor(t, func() bool { return !a.dockSt().busy && a.dockSt().failed }, "failure never reported")
-	if len(a.readerTabs) != 1 || a.readerTabs[0] != tab {
-		t.Fatalf("failed delete closed tabs: %v", a.readerTabs)
+	waitRemoteFileOp(t, a, true, "failure never reported")
+	a.stateMu.Lock()
+	kept := len(a.readerTabs) == 1 && a.readerTabs[0] == tab
+	a.stateMu.Unlock()
+	if !kept {
+		t.Fatalf("failed delete closed the tab")
 	}
 }
 
@@ -151,7 +171,7 @@ func TestOldDaemonMethodNotFoundShowsError(t *testing.T) {
 	fake := &fileOpsFake{removeFail: true, removeCode: protocol.CodeMethodNotFound}
 	a, project := fileOpsHarness(t, fake)
 	a.deleteEntry(project, "x.go")
-	waitFor(t, func() bool { return !a.dockSt().busy && a.dockSt().failed }, "stale daemon never reported")
+	waitRemoteFileOp(t, a, true, "stale daemon never reported")
 }
 
 // TestRemoteRenameRekeysTabsAndDirs: a server rename carries the open tab and
@@ -164,12 +184,15 @@ func TestRemoteRenameRekeysTabsAndDirs(t *testing.T) {
 	a.readerTabs = []*readerTab{tab}
 	a.renameEntry(project, "old/x.go", "y.go")
 	waitFor(t, func() bool { return fake.saw("rename:old/x.go>old/y.go") }, "rename never crossed the wire")
-	waitFor(t, func() bool { return !a.dockSt().busy && !a.dockSt().failed }, "rename never finished")
-	if tab.path != "old/y.go" {
-		t.Fatalf("tab path = %q, want old/y.go", tab.path)
+	waitRemoteFileOp(t, a, false, "rename never finished")
+	a.stateMu.Lock()
+	path, open := tab.path, a.openDirs["old"]
+	a.stateMu.Unlock()
+	if path != "old/y.go" {
+		t.Fatalf("tab path = %q, want old/y.go", path)
 	}
-	if !a.openDirs["old"] {
-		t.Fatalf("expanded folder lost: %v", a.openDirs)
+	if !open {
+		t.Fatal("expanded folder lost")
 	}
 }
 
@@ -180,7 +203,7 @@ func TestRemoteCreateCallsMkdir(t *testing.T) {
 	a, project := fileOpsHarness(t, fake)
 	a.createEntry(project, "sub", "d", true)
 	waitFor(t, func() bool { return fake.saw("mkdir:sub/d") }, "mkdir never crossed the wire")
-	waitFor(t, func() bool { return !a.dockSt().busy && !a.dockSt().failed }, "create never finished")
+	waitRemoteFileOp(t, a, false, "create never finished")
 	if _, err := os.Stat("/srv/remote-only"); err == nil {
 		t.Fatal("create touched this Mac's filesystem")
 	}
@@ -193,7 +216,7 @@ func TestRemoteDuplicateCopiesOnServer(t *testing.T) {
 	a, project := fileOpsHarness(t, fake)
 	a.duplicateEntry(project, "x.go", false)
 	waitFor(t, func() bool { return fake.saw("copy:x.go>x copy.go") }, "copy never crossed the wire")
-	waitFor(t, func() bool { return !a.dockSt().busy && !a.dockSt().failed }, "duplicate never finished")
+	waitRemoteFileOp(t, a, false, "duplicate never finished")
 }
 
 // TestRemotePasteCopiesOnServer: the in-app clipboard pastes through the
@@ -204,8 +227,11 @@ func TestRemotePasteCopiesOnServer(t *testing.T) {
 	a.fileClip = &fileClipEntry{projectID: "p1", rel: "x.go"}
 	a.pasteEntry(project, "dst")
 	waitFor(t, func() bool { return fake.saw("copy:x.go>dst/x.go") }, "paste never crossed the wire")
-	waitFor(t, func() bool { return !a.dockSt().busy && !a.dockSt().failed }, "paste never finished")
-	if !a.openDirs["dst"] {
-		t.Fatalf("paste target not opened: %v", a.openDirs)
+	waitRemoteFileOp(t, a, false, "paste never finished")
+	a.stateMu.Lock()
+	open := a.openDirs["dst"]
+	a.stateMu.Unlock()
+	if !open {
+		t.Fatal("paste target not opened")
 	}
 }

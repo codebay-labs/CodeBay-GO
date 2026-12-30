@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // Stage puts paths into the index; an empty list is a no-op.
@@ -207,19 +208,10 @@ func discardTargets(changes []gitread.FileChange, paths []string) ([]string, err
 }
 
 // Commit is what a successful commit published.
-type Commit struct {
-	Hash string
-	// Summary is git's own first line, e.g. "[main abc1234] add a file".
-	Summary string
-}
+type Commit = protocol.GitCommitResult
 
 // CommitOptions is one commit's message and the flags git offers around it.
-type CommitOptions struct {
-	Message    string
-	Amend      bool
-	SignOff    bool
-	AllowEmpty bool
-}
+type CommitOptions = protocol.GitCommitOptions
 
 // Commit commits the index and nothing else. git's refusal arrives as *Error, so
 // "nothing to commit" and a failing hook reach the caller in git's own words.
@@ -250,6 +242,9 @@ func (w *Writer) CommitWith(
 		}
 		if opt.AllowEmpty {
 			args = append(args, "--allow-empty")
+		}
+		if opt.Author != "" {
+			args = append(args, "--author="+opt.Author)
 		}
 		output, err := w.write(ctx, repo.root, append(args, "--")...)
 		if err != nil {

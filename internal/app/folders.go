@@ -1,11 +1,11 @@
 package app
 
 import (
+	"context"
 	"fmt"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -41,6 +41,36 @@ func (a *App) openFolderPanel(dir, root string) {
 	a.setFolderDir(dir)
 }
 
+// openFolderPanelForRender opens the card synchronously for the render harness,
+// which takes its shot outside any UI thread. Interactive callers use
+// openFolderPanel so listing never blocks a frame.
+func (a *App) openFolderPanelForRender(dir, root string) {
+	if dir == "" {
+		return
+	}
+	a.folderOpen = true
+	a.folderDir = dir
+	a.folderRoot = root
+	a.folderAnchor = ui.Element{}
+	a.setFolderAnchor(dir)
+	svc, directory, rel, msg := a.folderTarget(dir, root)
+	if msg != "" {
+		a.folderEntries = nil
+		a.folderErr = msg
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	entries, err := svc.ListDir(ctx, directory, rel)
+	if err != nil {
+		a.folderEntries = nil
+		a.folderErr = err.Error()
+		return
+	}
+	a.folderErr = ""
+	a.folderEntries = folderRows(entries)
+}
+
 // setFolderDir records the browsed folder and keeps the card tied to a visible
 // breadcrumb piece, falling back to the nearest enclosing one when the new
 // folder is off the open file's path.
@@ -64,35 +94,57 @@ func (a *App) setFolderAnchor(dir string) {
 	}
 }
 
-// readFolderPanel lists folderDir for the card.
+// folderTarget resolves the daemon file service and the project-relative path
+// for a folder of the card. A missing project or a folder outside it returns a
+// user-facing message instead of falling back to local disk.
+func (a *App) folderTarget(dir, root string) (fileService, string, string, string) {
+	var svc fileService
+	project, ok := a.projectForDirectory(root)
+	if !ok || !folderWithin(project.Path, dir) {
+		return nil, "", "", t("项目不存在或尚未加载。", "The project is not available.")
+	}
+	rel, err := filepath.Rel(project.Path, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, "", "", t("文件夹不在项目内。", "The folder is outside the project.")
+	}
+	if rel == "." {
+		rel = ""
+	}
+	svc = a.filesForProject(project)
+	return svc, project.Path, rel, ""
+}
+
+// readFolderPanel lists folderDir for the card through the project's daemon
+// file service. Results land on the UI thread only when the card still points
+// at the folder that asked, so fast navigation cannot show stale rows.
 func (a *App) readFolderPanel() {
-	entries, err := os.ReadDir(a.folderDir)
-	if err != nil {
-		a.folderEntries = nil
-		a.folderErr = err.Error()
+	dir, root := a.folderDir, a.folderRoot
+	// Drop the previous folder's rows before the RPC starts so a click under
+	// the old list cannot land in the newly selected folder.
+	a.folderEntries = nil
+	a.folderErr = ""
+	svc, directory, rel, msg := a.folderTarget(dir, root)
+	if msg != "" {
+		a.folderErr = msg
 		return
 	}
-	a.folderErr = ""
-	dirs := make([]folderEntry, 0, len(entries))
-	files := make([]folderEntry, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == ".git" || name == ".DS_Store" {
-			continue
-		}
-		if len(dirs)+len(files) >= folderRowLimit {
-			break
-		}
-		if entry.IsDir() {
-			dirs = append(dirs, folderEntry{name: name, dir: true})
-			continue
-		}
-		files = append(files, folderEntry{name: name})
-	}
-	// ReadDir sorts by name; the two halves are sorted on their own so folders
-	// still come first.
-	sort.Slice(dirs, func(i, j int) bool { return dirs[i].name < dirs[j].name })
-	a.folderEntries = append(dirs, files...)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		entries, lerr := svc.ListDir(ctx, directory, rel)
+		a.post(func() {
+			if !a.folderOpen || a.folderDir != dir || a.folderRoot != root {
+				return
+			}
+			if lerr != nil {
+				a.folderEntries = nil
+				a.folderErr = lerr.Error()
+				return
+			}
+			a.folderErr = ""
+			a.folderEntries = folderRows(entries)
+		})
+	}()
 }
 
 // CloseFolderPanelForRender hides the card, for the render harness.

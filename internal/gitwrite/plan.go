@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // DefaultPlanTTL is how long a plan stays applicable: enough to read a
@@ -16,135 +18,71 @@ import (
 const DefaultPlanTTL = 5 * time.Minute
 
 // Action names one operation a plan describes.
-type Action string
+type Action = protocol.GitAction
 
 const (
 	// ActionDiscard restores paths to HEAD, throwing uncommitted work away.
-	ActionDiscard Action = "discard"
+	ActionDiscard = protocol.GitActionDiscard
 	// ActionClean deletes untracked files and directories from disk.
-	ActionClean Action = "clean"
+	ActionClean = protocol.GitActionClean
 	// ActionWorktreeRemove deletes a worktree's directory and admin entry.
-	ActionWorktreeRemove Action = "worktree.remove"
+	ActionWorktreeRemove = protocol.GitActionWorktreeRemove
 	// ActionWorktreeGroupAdd creates one worktree per repository, all or nothing.
-	ActionWorktreeGroupAdd Action = "worktree.groupAdd"
+	ActionWorktreeGroupAdd = protocol.GitActionWorktreeGroupAdd
 	// ActionBranchDelete deletes a branch ref.
-	ActionBranchDelete Action = "branch.delete"
+	ActionBranchDelete = protocol.GitActionBranchDelete
 	// ActionMergeFastForward moves a checkout forward, without a merge commit.
-	ActionMergeFastForward Action = "branch.mergeFastForward"
+	ActionMergeFastForward = protocol.GitActionMergeFastForward
 	// ActionMerge brings a branch into the current checkout, with a merge commit
 	// when the histories diverged.
-	ActionMerge Action = "branch.merge"
+	ActionMerge = protocol.GitActionMerge
 	// ActionRebase replays the current branch onto another revision.
-	ActionRebase Action = "branch.rebase"
+	ActionRebase = protocol.GitActionRebase
 	// ActionPush publishes a branch to a remote.
-	ActionPush Action = "network.push"
+	ActionPush = protocol.GitActionPush
 	// ActionPull brings a remote branch in.
-	ActionPull Action = "network.pull"
+	ActionPull = protocol.GitActionPull
 	// ActionOperationContinue resumes a stopped merge, rebase, cherry-pick or revert.
-	ActionOperationContinue Action = "operation.continue"
+	ActionOperationContinue = protocol.GitActionOperationContinue
 	// ActionOperationAbort abandons one and returns the worktree to where it started.
-	ActionOperationAbort Action = "operation.abort"
+	ActionOperationAbort = protocol.GitActionOperationAbort
 	// ActionOperationSkip drops the commit the operation stopped on and resumes.
-	ActionOperationSkip Action = "operation.skip"
+	ActionOperationSkip = protocol.GitActionOperationSkip
 	// ActionCherryPick applies one commit onto the current branch.
-	ActionCherryPick Action = "history.cherryPick"
+	ActionCherryPick = protocol.GitActionCherryPick
 	// ActionRevert reverses one commit with a new commit.
-	ActionRevert Action = "history.revert"
+	ActionRevert = protocol.GitActionRevert
 	// ActionReset moves the branch to another commit, keeping what the mode keeps.
-	ActionReset Action = "history.reset"
+	ActionReset = protocol.GitActionReset
 	// ActionUncommit undoes the newest commit and keeps its changes staged.
-	ActionUncommit Action = "history.uncommit"
+	ActionUncommit = protocol.GitActionUncommit
 	// ActionStashPush stashes the tracked changes.
-	ActionStashPush Action = "stash.push"
+	ActionStashPush = protocol.GitActionStashPush
 	// ActionStashPop restores the newest stash.
-	ActionStashPop Action = "stash.pop"
+	ActionStashPop = protocol.GitActionStashPop
 	// ActionStashApply applies a stash entry without dropping it.
-	ActionStashApply Action = "stash.apply"
+	ActionStashApply = protocol.GitActionStashApply
 	// ActionStashDrop deletes a stash entry.
-	ActionStashDrop Action = "stash.drop"
+	ActionStashDrop = protocol.GitActionStashDrop
 	// ActionTagCreate creates a tag, lightweight or annotated.
-	ActionTagCreate Action = "tag.create"
+	ActionTagCreate = protocol.GitActionTagCreate
 	// ActionTagDelete deletes a tag locally.
-	ActionTagDelete Action = "tag.delete"
+	ActionTagDelete = protocol.GitActionTagDelete
 )
 
 // Impact is what a plan says the action would touch.
-type Impact struct {
-	// Branch is HEAD's branch, empty on a detached HEAD.
-	Branch     string
-	Dirty      bool
-	Tracked    int
-	Untracked  int
-	Conflicted int
-	// Paths are the paths the action rewrites or deletes.
-	Paths []string
-	// Creates are the worktrees and branches the action would add.
-	Creates []string
-	// WorktreePath and WorktreeBranch name the worktree a removal is about.
-	WorktreePath   string
-	WorktreeBranch string
-	// RunningSessions belongs to the caller: a session holding files open in the
-	// worktree is a reason to hesitate, and only the caller can count them.
-	RunningSessions int
-	// Moves are the refs the action would move, spelled "ref -> target".
-	Moves []string
-	// LostCommits counts the commits the action would leave unreachable.
-	LostCommits int
-}
-
-// Total is every changed path the impact counted.
-func (i Impact) Total() int { return i.Tracked + i.Untracked + i.Conflicted }
+type Impact = protocol.GitImpact
 
 // Command is one git invocation a plan would run. It is data, never a shell
 // string: the same words reach exec as separate arguments.
-type Command struct {
-	Dir  string
-	Args []string
-}
-
-// String renders the command for display only; nothing here is handed to a shell.
-func (c Command) String() string {
-	parts := []string{"git"}
-	if c.Dir != "" {
-		parts = append(parts, "-C", quoteForDisplay(c.Dir))
-	}
-	for _, arg := range c.Args {
-		parts = append(parts, quoteForDisplay(arg))
-	}
-	return strings.Join(parts, " ")
-}
-
-func quoteForDisplay(arg string) string {
-	if arg == "" {
-		return "''"
-	}
-	if strings.ContainsAny(arg, " \t\n\"'$&|;<>()*?[]{}") {
-		return "'" + strings.ReplaceAll(arg, "'", "'\\\\''") + "'"
-	}
-	return arg
-}
+type Command = protocol.GitCommand
 
 // Plan is a destructive operation described but not performed. Applying it needs
 // the token, which is good for exactly one call.
-type Plan struct {
-	Token          string
-	Action         Action
-	RepositoryRoot string
-	// Destructive is always true: only operations that can lose work are planned.
-	Destructive bool
-	Impact      Impact
-	Commands    []Command
-	ExpiresAt   time.Time
-}
+type Plan = protocol.GitPlan
 
 // Result is what applying a plan did.
-type Result struct {
-	Action Action
-	// Detail is git's own summary text, trimmed; empty for a silent command.
-	Detail string
-	// Paths are the worktrees or paths the action touched.
-	Paths []string
-}
+type Result = protocol.GitResult
 
 type planEntry struct {
 	keys    []string

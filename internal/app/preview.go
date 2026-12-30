@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -395,47 +394,60 @@ func (a *App) loadPreviewImageForMarkdown(url string) (ui.ImageSource, error) {
 		return nil, fmt.Errorf("%s", t("没有项目目录", "No project directory"))
 	}
 	path := url
-	if !filepath.IsAbs(path) {
+	external := filepath.IsAbs(url)
+	rel := ""
+	if !external {
 		path = filepath.Join(project.Path, filepath.Dir(a.previewPath), url)
-	}
-	if project.Remote != "" && !filepath.IsAbs(url) {
-		// The picture lives on the server: fetch off the frame and show it
-		// when it lands; markdown asks again on the next draw.
-		// shortcut: the cache never invalidates -- a replaced remote picture
-		// shows until the tab closes; key it by mtime if that ever bites.
-		if src, ok := a.mdImages[url]; ok {
-			return src, nil
+		relative, err := filepath.Rel(project.Path, path)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("%s", t("图片不在项目内。", "The image is outside the project."))
 		}
-		if !a.mdImageBusy[url] {
-			if a.mdImageBusy == nil {
-				a.mdImageBusy = map[string]bool{}
-			}
-			a.mdImageBusy[url] = true
-			rel := strings.TrimPrefix(path, project.Path+"/")
-			go func() {
-				data, err := a.readRemoteImage(project, rel)
-				var src ui.ImageSource
-				if err == nil {
-					src, err = ui.DecodeImage(data)
-				}
-				a.post(func() {
-					delete(a.mdImageBusy, url)
-					if err == nil && src != nil {
-						if a.mdImages == nil {
-							a.mdImages = map[string]ui.ImageSource{}
-						}
-						a.mdImages[url] = src
-					}
-				})
-			}()
-		}
-		return nil, nil
+		rel = filepath.ToSlash(relative)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	// The picture is read off the frame and shown when it lands; markdown asks
+	// again on the next draw. shortcut: the cache never invalidates -- a
+	// replaced picture shows until the tab closes; key it by mtime if that
+	// ever bites.
+	if err, ok := a.mdImageErr[url]; ok {
 		return nil, err
 	}
-	return ui.DecodeImage(data)
+	if src, ok := a.mdImages[url]; ok {
+		return src, nil
+	}
+	if !a.mdImageBusy[url] {
+		if a.mdImageBusy == nil {
+			a.mdImageBusy = map[string]bool{}
+		}
+		a.mdImageBusy[url] = true
+		go func() {
+			var data []byte
+			var err error
+			if external {
+				data, err = a.readExternalFileBytes(context.Background(), path)
+			} else {
+				data, err = a.readProjectImage(project, rel)
+			}
+			var src ui.ImageSource
+			if err == nil {
+				src, err = ui.DecodeImage(data)
+			}
+			a.post(func() {
+				delete(a.mdImageBusy, url)
+				if err != nil {
+					if a.mdImageErr == nil {
+						a.mdImageErr = map[string]error{}
+					}
+					a.mdImageErr[url] = err
+					return
+				}
+				if a.mdImages == nil {
+					a.mdImages = map[string]ui.ImageSource{}
+				}
+				a.mdImages[url] = src
+			})
+		}()
+	}
+	return nil, nil
 }
 
 // previewAutosaveDelay is how long typing must stop before the file is saved.

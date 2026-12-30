@@ -1,4 +1,4 @@
-package remotessh
+package hostrouter
 
 import (
 	"context"
@@ -15,15 +15,15 @@ import (
 //
 // A missing or dead tunnel is not an error: that session is already offline and
 // its next turn picks up the latest channel policies from the store.
-func (b *Bridge) SetPolicies(_ context.Context, remote, sessionKey string, policies []policy.Rule, policyHost string) error {
-	if b == nil {
+func (r *Router) SetPolicies(_ context.Context, remote, sessionKey string, policies []policy.Rule, policyHost string) error {
+	if r == nil {
 		return nil
 	}
 	host := strings.TrimSpace(remote)
 	if host == "" || strings.TrimSpace(sessionKey) == "" {
 		return nil
 	}
-	link := b.getLink(host)
+	link := r.getLink(host)
 	if link == nil {
 		return nil
 	}

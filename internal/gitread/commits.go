@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitx"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // ErrNoCommit reports that a revision names no commit: a row of a log that was
@@ -15,19 +17,7 @@ import (
 var ErrNoCommit = errors.New("gitread: no such commit")
 
 // CommitFile is one file a commit touched, as its detail list draws it.
-type CommitFile struct {
-	// Path is relative to the repository root, as git prints it. For a rename or
-	// a copy it is the destination.
-	Path string
-	// OriginalPath is set only for a rename or a copy.
-	OriginalPath string
-	Status       ChangeKind
-	// Added and Removed are nil when git did not count the file: a binary one, or
-	// a shape this read does not count.
-	Added   *int
-	Removed *int
-	Binary  bool
-}
+type CommitFile = protocol.GitCommitFile
 
 // CommitFiles is the file list of one commit, counted.
 //
@@ -135,15 +125,36 @@ func ParseCommitFiles(text string) []CommitFile {
 func (r Reader) CommitPatch(
 	ctx context.Context, repositoryRoot, hash, path string,
 ) (gitdiff.Patch, error) {
+	return r.CommitPatchWithOptions(ctx, repositoryRoot, hash, path, FilePatchOptions{})
+}
+
+// CommitPatchWithOptions is CommitPatch with the whitespace and context flags a
+// reader can ask for. A context count below one is git's default rather than a
+// request for a patch with no context at all.
+func (r Reader) CommitPatchWithOptions(
+	ctx context.Context, repositoryRoot, hash, path string, opt FilePatchOptions,
+) (gitdiff.Patch, error) {
 	parents, err := r.commitParents(ctx, repositoryRoot, hash)
 	if err != nil {
 		return gitdiff.Patch{}, err
 	}
-	args := []string{"diff", "--no-color", "--no-ext-diff", "-U3"}
+	contextLines := opt.ContextLines
+	if contextLines <= 0 {
+		contextLines = 3
+	}
+	contextFlag := "-U" + strconv.Itoa(contextLines)
+	args := []string{"diff", "--no-color", "--no-ext-diff", contextFlag}
+	if opt.IgnoreWhitespace {
+		args = append(args, "--ignore-all-space")
+	}
 	if len(parents) > 0 {
 		args = append(args, parents[0])
 	} else {
-		args = []string{"show", "--no-color", "--no-ext-diff", "--format=", "-U3"}
+		args = []string{"show", "--no-color", "--no-ext-diff", "--format="}
+		if opt.IgnoreWhitespace {
+			args = append(args, "--ignore-all-space")
+		}
+		args = append(args, contextFlag)
 	}
 	args = append(args, hash, "--", path)
 

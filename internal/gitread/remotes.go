@@ -5,29 +5,14 @@ import (
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitx"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // Remote is one named place git fetches from.
-type Remote struct {
-	Name string
-	// URL is the fetch URL. A remote configured with a separate push URL still
-	// fetches from this one, and pushing is a different question.
-	URL string
-}
+type Remote = protocol.GitRemote
 
 // Tag is one ref under refs/tags.
-type Tag struct {
-	Name string
-	// Hash is the object the tag names: the tag object for an annotated tag,
-	// which git peels when asked to walk history, and the commit for a
-	// lightweight one.
-	Hash string
-	// Message is the first line of the tag's own message, or of the commit for a
-	// lightweight tag, which has no message of its own.
-	Message string
-	// Annotated reports a tag object rather than a bare ref.
-	Annotated bool
-}
+type Tag = protocol.GitTag
 
 // TagFormat is the for-each-ref format: four %1f-separated fields.
 //

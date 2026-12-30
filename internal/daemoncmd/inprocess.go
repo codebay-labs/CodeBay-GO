@@ -10,6 +10,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/diffnotes"
 	"github.com/codebay-labs/codebay-go/internal/diffnotesapi"
+	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/paths"
@@ -44,6 +45,7 @@ type InProcess struct {
 	index       *indexdb.Store
 	quota       *quotaCoordinator
 	remoteCache *remotecache.Store
+	hosts       *hostrouter.Router
 	closed      bool
 }
 
@@ -155,17 +157,28 @@ func NewInProcess() (*InProcess, error) {
 		settingsStore: settingsStore,
 		agentsAPI:     agents,
 		skillsAPI:     skillsapi.New(),
+		rpc:           reg,
 	}
 	registerAgentOptionsRPCs(reg, optionsHandler)
 
+	// The in-process plane has no SSH transport, but it registers the same
+	// hosts.* metadata shape as the daemon so metadata and contract checks stay
+	// uniform. With no configured hosts every host-addressed call fails with
+	// host_unavailable instead of touching the network.
+	hostSvc := &hostService{broadcast: noBroadcast}
+	hostSvc.router = hostrouter.New(hostrouter.Options{PulseInterval: -1})
+	optionsHandler.hosts = hostSvc
+	optionsHandler.registerHostRPCs()
+
 	reg.Use(rpc.AuthMiddleware(reg, nil))
+	reg.Use(rpc.HostRouteMiddleware(reg, hostSvc))
 	if err := reg.ValidateAllMeta(); err != nil {
 		_ = index.Close()
 		_ = quotaCoord.Close()
 		_ = quotaCache.Close()
 		return nil, err
 	}
-	return &InProcess{reg: reg, index: index, quota: quotaCoord, remoteCache: quotaCache}, nil
+	return &InProcess{reg: reg, index: index, quota: quotaCoord, remoteCache: quotaCache, hosts: hostSvc.router}, nil
 }
 
 // Close releases the stores held by the in-process control plane and makes
@@ -191,6 +204,10 @@ func (p *InProcess) Close() {
 	if p.remoteCache != nil {
 		_ = p.remoteCache.Close()
 		p.remoteCache = nil
+	}
+	if p.hosts != nil {
+		p.hosts.Close()
+		p.hosts = nil
 	}
 }
 

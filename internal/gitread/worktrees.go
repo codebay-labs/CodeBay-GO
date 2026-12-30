@@ -1,18 +1,13 @@
 package gitread
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+)
 
 // Worktree is one entry of git worktree list --porcelain.
-type Worktree struct {
-	Path string
-	// Head is empty for a bare entry.
-	Head string
-	// Branch is empty when the entry is detached or bare.
-	Branch string
-	Bare   bool
-	// Prunable reports that git flagged the entry: its directory is gone.
-	Prunable bool
-}
+type Worktree = protocol.GitWorktree
 
 // ParseWorktrees reads git worktree list --porcelain.
 //

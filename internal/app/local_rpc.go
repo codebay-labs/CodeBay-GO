@@ -347,6 +347,8 @@ func (a *App) applyLocalEvent(ev protocol.Event) {
 		if err := a.refreshQuotaFromEvent(quotaEventHost(ev)); err != nil {
 			a.err = err.Error()
 		}
+	case protocol.EventVFSStatusChanged:
+		a.applyVFSStatusEvent(ev)
 	}
 }
 
@@ -356,7 +358,8 @@ func isLocalDataEvent(ev protocol.Event) bool {
 	switch ev.Type {
 	case protocol.EventSettingsChanged, protocol.EventProjectsChanged,
 		protocol.EventWorkspaceChanged, protocol.EventTabsChanged,
-		protocol.EventDiffnotesChanged, protocol.EventQuotaChanged:
+		protocol.EventDiffnotesChanged, protocol.EventQuotaChanged,
+		protocol.EventVFSStatusChanged:
 		return true
 	}
 	return false

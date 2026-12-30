@@ -1,29 +1,38 @@
 package app
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/codebay-labs/codebay-go/internal/cbvfsserver"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
-type vfsStatus string
+// vfsStatus is the shared-directory lifecycle state surfaced in the UI. The
+// daemon owns the local SFTP server, reverse SSH tunnel and remote FUSE agent;
+// the desktop only mirrors status through daemon RPCs and vfs.status.changed
+// events.
+type vfsStatus = protocol.VFSState
 
 const (
-	vfsStatusMounting     vfsStatus = "mounting"
-	vfsStatusMounted      vfsStatus = "mounted"
-	vfsStatusDisconnected vfsStatus = "disconnected"
-	vfsStatusError        vfsStatus = "error"
+	vfsStatusMounting     = protocol.VFSStateMounting
+	vfsStatusMounted      = protocol.VFSStateMounted
+	vfsStatusDisconnected = protocol.VFSStateDisconnected
+	vfsStatusError        = protocol.VFSStateError
+	vfsStatusUnmounted    = protocol.VFSStateUnmounted
+)
+
+const (
+	// vfsMountTimeout covers install + tunnel + mount on a slow host; the daemon
+	// enforces its own 3m mount deadline inside this client bound.
+	vfsMountTimeout   = 4 * time.Minute
+	vfsUnmountTimeout = 15 * time.Second
 )
 
 // vfsProjectState is the shared-directory state of one project. Kept apart
@@ -34,58 +43,6 @@ type vfsProjectState struct {
 	Host   string
 	Path   string
 	Mirror string
-}
-
-// vfsMount is one live shared-directory mount: the Mac sftp server, the ssh -R
-// tunnel exposing it as a unix socket on the server, and the remote paths. The
-// remote FUSE agent is not owned here: it exits by itself once unmounted.
-type vfsMount struct {
-	srv    *cbvfsserver.Server
-	fwd    *exec.Cmd
-	host   string
-	mnt    string
-	sock   string
-	mirror string
-	done   chan struct{}
-}
-
-// ponytail: zero-copy, zero first transfer; metadata is cached for 1s in
-// cbvfsagent, but bulk reads still cost one ssh RTT per request. Upgrade path:
-// run rg/git on the server side if traversal ever becomes the bottleneck.
-
-// installVFSAgent ensures the remote linux daemon (which carries --vfs-agent)
-// matches the bundled version, and returns the invocation prefix for mounting.
-func (a *App) installVFSAgent(ctx context.Context, host string) (string, error) {
-	out, err := sshOutput(ctx, host, "uname -m")
-	if err != nil {
-		return "", err
-	}
-	arch := linuxArchFromUname(out)
-	localSHA := remoteDaemonSHA(arch)
-	if localSHA == "" {
-		return "", fmt.Errorf("%s", t("安装包里缺少 linux 组件，请先 make build", "the bundle carries no linux component; run make build first"))
-	}
-	const bin = "~/.codebay/codebay-go"
-	if remote, err := remoteFileSHA(ctx, host, bin); err != nil || remote != localSHA {
-		if err := a.installRemoteDaemon(host, arch); err != nil {
-			return "", err
-		}
-	}
-	return bin + " --vfs-agent", nil
-}
-
-func (a *App) projectVFSLock(id string) *sync.Mutex {
-	a.vfsMu.Lock()
-	defer a.vfsMu.Unlock()
-	if a.vfsLocks == nil {
-		a.vfsLocks = map[string]*sync.Mutex{}
-	}
-	mu := a.vfsLocks[id]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		a.vfsLocks[id] = mu
-	}
-	return mu
 }
 
 // setProjectVFSState records the visible state and repaints. Invalidating does
@@ -127,26 +84,34 @@ func (a *App) projectVFSStatus(id string) (vfsStatus, string) {
 	return st.Status, st.Err
 }
 
-// vfsProjectIDs lists every project with a live or in-flight mount so callers
-// never iterate a map that unmount may mutate.
+// vfsProjectIDs lists every project with a known mount state so callers never
+// iterate a map that unmount may mutate.
 func (a *App) vfsProjectIDs() []string {
 	a.vfsMu.Lock()
 	defer a.vfsMu.Unlock()
-	seen := map[string]bool{}
-	var ids []string
-	for id := range a.vfs {
-		if !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
+	ids := make([]string, 0, len(a.vfsStates))
 	for id := range a.vfsStates {
-		if !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
+		ids = append(ids, id)
 	}
 	return ids
+}
+
+// beginVFSOp invalidates any in-flight mount RPC result for id; a stale result
+// from a superseded attempt must not overwrite the newer state.
+func (a *App) beginVFSOp(id string) uint64 {
+	a.vfsMu.Lock()
+	defer a.vfsMu.Unlock()
+	if a.vfsOps == nil {
+		a.vfsOps = map[string]uint64{}
+	}
+	a.vfsOps[id]++
+	return a.vfsOps[id]
+}
+
+func (a *App) vfsOpCurrent(id string, token uint64) bool {
+	a.vfsMu.Lock()
+	defer a.vfsMu.Unlock()
+	return a.vfsOps[id] == token
 }
 
 // prepareSharedMirror validates the Mac folder chosen for sharing. An empty
@@ -221,245 +186,182 @@ func (a *App) projectUsingMirror(mirror, excludeID string) string {
 	return ""
 }
 
-// mountProjectVFS brings up the shared-directory mount for a remote project.
-// Call off the main thread; UI errors go through a.post. It is idempotent for
-// the same host/path/mirror so re-selecting a project never drops a live mount.
+// mountProjectVFS asks the daemon to bring up the shared-directory mount for a
+// remote project. Call off the main thread; UI errors go through a.post. The
+// daemon is idempotent for the same host/path/mirror so re-selecting a project
+// never drops a live mount.
 func (a *App) mountProjectVFS(p projects.Project) {
 	if p.Remote == "" || !p.Shared || p.LocalMirror == "" {
 		a.unmountProjectVFS(p.ID)
 		return
 	}
-	mu := a.projectVFSLock(p.ID)
-	mu.Lock()
-	defer mu.Unlock()
-
-	state := vfsProjectState{Host: p.Remote, Path: p.Path, Mirror: p.LocalMirror}
-	a.vfsMu.Lock()
-	existing := a.vfs[p.ID]
-	a.vfsMu.Unlock()
-	if existing != nil && existing.host == p.Remote && existing.mnt == p.Path && existing.mirror == p.LocalMirror {
-		alive := false
-		if existing.done != nil {
-			select {
-			case <-existing.done:
-			default:
-				alive = true
-			}
-		}
-		if alive {
-			state.Status = vfsStatusMounted
-			a.setProjectVFSState(p.ID, &state)
-			return
-		}
-	}
-	a.unmountProjectVFSLocked(p.ID)
-
-	fail := func(err error) {
-		msg := err.Error()
-		st := state
-		st.Status = vfsStatusError
-		st.Err = msg
-		a.setProjectVFSState(p.ID, &st)
-		a.post(func() { a.err = msg })
-	}
-
-	// The local server first: a missing Mac folder fails here, before any ssh
-	// handshake is spent on a mount that cannot exist.
-	info, err := os.Stat(p.LocalMirror)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			fail(fmt.Errorf("%s%s", t("共享目录不存在：", "Shared folder does not exist: "), p.LocalMirror))
-		} else {
-			fail(fmt.Errorf("%s%v", t("无法读取共享目录：", "Cannot read the shared folder: "), err))
-		}
-		return
-	}
-	if !info.IsDir() {
-		fail(fmt.Errorf("%s%s", t("共享目录不是文件夹：", "Shared path is not a folder: "), p.LocalMirror))
-		return
-	}
-	srv, err := cbvfsserver.New(p.LocalMirror)
-	if err != nil {
-		fail(err)
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	a.vfsMu.Lock()
-	if a.vfsCancels == nil {
-		a.vfsCancels = map[string]context.CancelFunc{}
-	}
-	a.vfsCancels[p.ID] = cancel
-	a.vfsMu.Unlock()
-	defer func() {
-		a.vfsMu.Lock()
-		delete(a.vfsCancels, p.ID)
-		a.vfsMu.Unlock()
-	}()
-	state.Status = vfsStatusMounting
-	a.setProjectVFSState(p.ID, &state)
-
-	// Password-auth hosts authenticate through the askpass helper, exactly like
-	// the -L websocket tunnel; the master only carries execs.
-	if err := ensureSSHMaster(ctx, p.Remote, a.remoteConnectTimeout()); err != nil {
-		_ = srv.Close()
-		fail(err)
-		return
-	}
-	rollback := func(err error) { _ = srv.Close(); fail(err) }
-	bin, err := a.installVFSAgent(ctx, p.Remote)
-	if err != nil {
-		rollback(err)
-		return
-	}
-	sock := "/tmp/cbvfs-" + p.ID + ".sock"
-	q := shellQuote(p.Path)
-	// A previous app run may have left a mount and socket behind; clear both so
-	// ssh -R can bind and the agent mounts fresh.
-	_, _ = sshOutput(ctx, p.Remote, "fusermount3 -u "+q+" 2>/dev/null; fusermount -u "+q+" 2>/dev/null; rm -f "+shellQuote(sock))
-	// Refuse to mount over an existing server directory: FUSE would shadow its
-	// files, making them look deleted until the share is unmounted.
-	out, err := sshOutput(ctx, p.Remote, "if [ -d "+q+" ] && [ -n \"$(ls -A "+q+" 2>/dev/null)\" ]; then echo CBVFS_NONEMPTY; else echo CBVFS_EMPTY; fi")
-	if err != nil {
-		rollback(err)
-		return
-	}
-	if strings.Contains(out, "CBVFS_NONEMPTY") {
-		rollback(fmt.Errorf("%s", fmt.Sprintf(t("服务器挂载点不是空目录，已取消共享挂载：%s（请先清空该目录或换一个空目录）", "The server mount point is not empty; sharing was not mounted: %s (empty it or pick an empty folder first)"), p.Path)))
-		return
-	}
-	_, port, err := net.SplitHostPort(srv.Addr())
-	if err != nil {
-		rollback(err)
-		return
-	}
-	// Own connection, like the -L websocket tunnel: a mux client hands -R to the
-	// master, so killing fwd would leave the master forwarding the socket to a
-	// dead Mac port — every later mount then dies on the sftp version packet.
-	fwdArgs := sshForwardArgsBase(p.Remote)
-	dest := fwdArgs[len(fwdArgs)-1]
-	fwdArgs = append([]string{}, fwdArgs[:len(fwdArgs)-1]...)
-	fwdArgs = append(fwdArgs, "-o", "ExitOnForwardFailure=yes", "-o", "ControlPath=none", "-N", "-R", sock+":127.0.0.1:"+port)
-	fwd := exec.Command("ssh", append(fwdArgs, dest)...)
-	sshAskpassEnv(fwd, p.Remote)
-	var fwdErr bytes.Buffer
-	fwd.Stderr = &fwdErr
-	if err := fwd.Start(); err != nil {
-		rollback(err)
-		return
-	}
-	stopFwd := func() {
-		if fwd.Process != nil {
-			_ = fwd.Process.Kill()
-			_ = fwd.Wait()
-		}
-	}
-	if !waitRemoteMarker(ctx, p.Remote, "test -S "+shellQuote(sock)+" && echo CBVFS_READY", 40) {
-		stopFwd()
-		rollback(fmt.Errorf("ssh -R socket never appeared: %s", strings.TrimSpace(fwdErr.String())))
-		return
-	}
-	if _, err := sshOutput(ctx, p.Remote, "nohup "+bin+" "+shellQuote(sock)+" "+q+" >/tmp/cbvfs-"+p.ID+".log 2>&1 & echo CBVFS_STARTED"); err != nil {
-		stopFwd()
-		rollback(err)
-		return
-	}
-	if !waitRemoteMarker(ctx, p.Remote, "grep -F "+shellQuote(" "+p.Path+" ")+" /proc/mounts >/dev/null && echo CBVFS_READY", 20) {
-		log, _ := sshOutput(ctx, p.Remote, "tail -3 /tmp/cbvfs-"+p.ID+".log")
-		stopFwd()
-		rollback(fmt.Errorf("%s%s", t("服务器挂载失败：", "the server mount failed: "), strings.TrimSpace(log)))
-		return
-	}
-	m := &vfsMount{srv: srv, fwd: fwd, host: p.Remote, mnt: p.Path, sock: sock, mirror: p.LocalMirror, done: make(chan struct{})}
-	a.vfsMu.Lock()
-	if a.vfs == nil {
-		a.vfs = map[string]*vfsMount{}
-	}
-	a.vfs[p.ID] = m
-	a.vfsMu.Unlock()
-	state.Status = vfsStatusMounted
-	a.setProjectVFSState(p.ID, &state)
-	go a.watchProjectVFS(p.ID, m)
-	a.post(func() { a.reload() })
+	token := a.beginVFSOp(p.ID)
+	base := vfsProjectState{Host: p.Remote, Path: p.Path, Mirror: p.LocalMirror}
+	a.setProjectVFSState(p.ID, &vfsProjectState{Status: vfsStatusMounting, Host: base.Host, Path: base.Path, Mirror: base.Mirror})
+	a.runProjectVFSMount(protocol.MethodVFSMount, p, base, token)
 }
 
-// watchProjectVFS notices a dropped ssh -R tunnel and flips the project into a
-// retryable disconnected state instead of leaving an EIO mount on the server.
-func (a *App) watchProjectVFS(id string, m *vfsMount) {
-	err := m.fwd.Wait()
-	close(m.done)
-	a.vfsMu.Lock()
-	current := a.vfs[id] == m
-	if current {
-		delete(a.vfs, id)
-	}
-	a.vfsMu.Unlock()
-	if !current {
+// callProjectVFSMount runs one mount/remount RPC and applies the terminal
+// status when it still belongs to the latest attempt for the project.
+func (a *App) runProjectVFSMount(method string, p projects.Project, base vfsProjectState, token uint64) {
+	ctx, cancel := context.WithTimeout(context.Background(), vfsMountTimeout)
+	defer cancel()
+	var st protocol.VFSStatus
+	params := protocol.VFSMountParams{ProjectID: p.ID, Host: p.Remote, Path: p.Path, Mirror: p.LocalMirror}
+	if err := a.daemonCall(ctx, method, params, &st); err != nil {
+		if !a.vfsOpCurrent(p.ID, token) {
+			return
+		}
+		fail := st
+		fail.ProjectID, fail.Host, fail.Path, fail.Mirror = p.ID, p.Remote, p.Path, p.LocalMirror
+		fail.State = protocol.VFSStateError
+		if errors.Is(err, errLocalDaemonUnavailable) {
+			fail.Reason = protocol.VFSReasonDaemonUnavailable
+			fail.Error = err.Error()
+		} else {
+			var pe *protocol.Error
+			if errors.As(err, &pe) {
+				fail.Error = pe.Message
+			} else {
+				fail.Error = err.Error()
+			}
+		}
+		a.applyVFSStatus(fail, base, false)
 		return
 	}
-	_ = m.srv.Close()
-	msg := t("共享目录连接已断开，请在项目菜单里重新挂载", "Shared directory connection dropped; remount it from the project menu")
-	if err != nil && !errors.Is(err, os.ErrProcessDone) {
-		msg = fmt.Sprintf("%s (%v)", msg, err)
+	if !a.vfsOpCurrent(p.ID, token) {
+		return
 	}
-	a.setProjectVFSState(id, &vfsProjectState{Status: vfsStatusDisconnected, Err: msg, Host: m.host, Path: m.mnt, Mirror: m.mirror})
-	a.post(func() { a.err = msg })
+	if st.ProjectID == "" {
+		st.ProjectID = p.ID
+	}
+	a.applyVFSStatus(st, base, false)
+}
+
+// applyVFSStatus installs one daemon status snapshot for the UI. onUI must be
+// true when the caller already runs on the UI goroutine (events, snapshot
+// apply) so error reporting never posts into the same UI lock twice.
+func (a *App) applyVFSStatus(st protocol.VFSStatus, base vfsProjectState, onUI bool) {
+	id := st.ProjectID
+	if id == "" {
+		return
+	}
+	if st.Host != "" {
+		base.Host = st.Host
+	}
+	if st.Path != "" {
+		base.Path = st.Path
+	}
+	if st.Mirror != "" {
+		base.Mirror = st.Mirror
+	}
+	switch st.State {
+	case protocol.VFSStateUnmounted:
+		a.setProjectVFSState(id, nil)
+		return
+	case protocol.VFSStateError, protocol.VFSStateDisconnected:
+		msg := vfsReasonMessage(st, base)
+		a.setProjectVFSState(id, &vfsProjectState{Status: st.State, Err: msg, Host: base.Host, Path: base.Path, Mirror: base.Mirror})
+		if onUI {
+			a.err = msg
+		} else {
+			a.post(func() { a.err = msg })
+		}
+		return
+	}
+	prev, _ := a.projectVFSStatus(id)
+	a.setProjectVFSState(id, &vfsProjectState{Status: st.State, Host: base.Host, Path: base.Path, Mirror: base.Mirror})
+	if st.State == protocol.VFSStateMounted && prev != vfsStatusMounted {
+		if a.win != nil || a.currentModelContext() != nil {
+			a.reloadAsync(nil)
+		}
+	}
+}
+
+// applyVFSStatusEvent handles a vfs.status.changed event payload.
+func (a *App) applyVFSStatusEvent(ev protocol.Event) {
+	var st protocol.VFSStatus
+	if err := json.Unmarshal(ev.Payload, &st); err != nil || st.ProjectID == "" || st.State == "" {
+		return
+	}
+	a.applyVFSStatus(st, vfsProjectState{}, true)
+}
+
+// vfsReasonMessage localizes a daemon-side VFS failure. Reason is the stable
+// machine code; Error carries details such as the remote mount log tail.
+func vfsReasonMessage(st protocol.VFSStatus, base vfsProjectState) string {
+	detail := strings.TrimSpace(st.Error)
+	mirror := base.Mirror
+	if mirror == "" {
+		mirror = st.Mirror
+	}
+	path := base.Path
+	if path == "" {
+		path = st.Path
+	}
+	switch st.Reason {
+	case protocol.VFSReasonMirrorMissing:
+		return fmt.Sprintf("%s%s", t("共享目录不存在：", "Shared folder does not exist: "), mirror)
+	case protocol.VFSReasonMirrorNotDir:
+		return fmt.Sprintf("%s%s", t("共享目录不是文件夹：", "Shared path is not a folder: "), mirror)
+	case protocol.VFSReasonRemoteNonEmpty:
+		return fmt.Sprintf(t("服务器挂载点不是空目录，已取消共享挂载：%s（请先清空该目录或换一个空目录）", "The server mount point is not empty; sharing was not mounted: %s (empty it or pick an empty folder first)"), path)
+	case protocol.VFSReasonConnectionDropped:
+		msg := t("共享目录连接已断开，请在项目菜单里重新挂载", "Shared directory connection dropped; remount it from the project menu")
+		if detail != "" {
+			msg = fmt.Sprintf("%s (%s)", msg, detail)
+		}
+		return msg
+	case protocol.VFSReasonCanceled:
+		return t("共享目录挂载已取消", "Shared directory mount was canceled")
+	case protocol.VFSReasonDaemonUnavailable:
+		msg := t("本地 Daemon 不可用，无法挂载共享目录", "The local daemon is unavailable; cannot mount the shared directory")
+		if detail != "" {
+			msg = fmt.Sprintf("%s (%s)", msg, detail)
+		}
+		return msg
+	}
+	if detail != "" {
+		return fmt.Sprintf("%s%s", t("共享目录挂载失败：", "Shared directory mount failed: "), detail)
+	}
+	return t("共享目录挂载失败", "Shared directory mount failed")
 }
 
 // remountProjectVFS forces a fresh mount for a project, canceling any in-flight
 // attempt first. It never blocks the render thread.
 func (a *App) remountProjectVFS(p projects.Project) {
-	go func() {
+	if p.Remote == "" || !p.Shared || p.LocalMirror == "" {
 		a.unmountProjectVFS(p.ID)
-		a.mountProjectVFS(p)
+		return
+	}
+	go func() {
+		token := a.beginVFSOp(p.ID)
+		base := vfsProjectState{Host: p.Remote, Path: p.Path, Mirror: p.LocalMirror}
+		a.setProjectVFSState(p.ID, &vfsProjectState{Status: vfsStatusMounting, Host: base.Host, Path: base.Path, Mirror: base.Mirror})
+		a.runProjectVFSMount(protocol.MethodVFSRemount, p, base, token)
 	}()
 }
 
-// waitRemoteMarker polls a remote probe until it prints CBVFS_READY (250ms).
-func waitRemoteMarker(ctx context.Context, host, script string, tries int) bool {
-	for i := 0; i < tries; i++ {
-		if out, err := sshOutput(ctx, host, script); err == nil && strings.Contains(out, "CBVFS_READY") {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-	return false
-}
-
-// unmountProjectVFS tears the mount down: cancel a pending mount, wait for the
-// per-project lock, remote unmount (the agent then exits), tunnel kill, Mac
-// server close. Best-effort: a dead server must not block quit.
+// unmountProjectVFS asks the daemon to tear the mount down: cancel a pending
+// mount, wait for the per-project lock, remote unmount, tunnel kill and Mac
+// server close. Best-effort: a dead daemon must not block quit.
 func (a *App) unmountProjectVFS(id string) {
-	a.vfsMu.Lock()
-	if cancel := a.vfsCancels[id]; cancel != nil {
-		cancel()
+	if id == "" {
+		return
 	}
-	a.vfsMu.Unlock()
-	mu := a.projectVFSLock(id)
-	mu.Lock()
-	defer mu.Unlock()
-	a.unmountProjectVFSLocked(id)
-}
-
-func (a *App) unmountProjectVFSLocked(id string) {
-	a.vfsMu.Lock()
-	m := a.vfs[id]
-	delete(a.vfs, id)
-	a.vfsMu.Unlock()
-	if m != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _ = sshOutput(ctx, m.host, "fusermount3 -u "+shellQuote(m.mnt)+" 2>/dev/null; fusermount -u "+shellQuote(m.mnt)+" 2>/dev/null; rm -f "+shellQuote(m.sock))
-		cancel()
-		if m.fwd.Process != nil {
-			_ = m.fwd.Process.Kill()
-		}
-		_ = m.srv.Close()
+	token := a.beginVFSOp(id)
+	ctx, cancel := context.WithTimeout(context.Background(), vfsUnmountTimeout)
+	var out struct{}
+	err := a.daemonCall(ctx, protocol.MethodVFSUnmount, protocol.VFSUnmountParams{ProjectID: id}, &out)
+	cancel()
+	if err != nil && !errors.Is(err, errLocalDaemonUnavailable) {
+		// The daemon stays the owner of any live mount; a failed teardown must
+		// not leave a stale "mounting" state in the UI.
+		a.post(func() { a.err = err.Error() })
 	}
-	a.setProjectVFSState(id, nil)
+	if a.vfsOpCurrent(id, token) {
+		a.setProjectVFSState(id, nil)
+	}
 }
 
 // defaultLocalMirror places a project's suggested Mac folder under the root.
@@ -467,3 +369,25 @@ func defaultLocalMirror(root, name string) string { return filepath.Join(root, n
 
 // mirrorRoot is the suggested Mac folder root in the shared-directory dialog.
 func (a *App) mirrorRoot() string { return filepath.Join(homeDir(), "CodeBayMirrors") }
+
+// applyVFSList reconciles the mirrored shared-directory states with the
+// daemon's snapshot, dropping local entries the daemon no longer tracks.
+func (a *App) applyVFSList(mounts map[string]protocol.VFSStatus) {
+	for _, st := range mounts {
+		if st.State == protocol.VFSStateUnmounted {
+			continue
+		}
+		a.applyVFSStatus(st, vfsProjectState{}, true)
+	}
+	a.vfsMu.Lock()
+	var stale []string
+	for id := range a.vfsStates {
+		if _, ok := mounts[id]; !ok {
+			stale = append(stale, id)
+		}
+	}
+	a.vfsMu.Unlock()
+	for _, id := range stale {
+		a.setProjectVFSState(id, nil)
+	}
+}

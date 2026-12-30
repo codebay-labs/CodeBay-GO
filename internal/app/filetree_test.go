@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,9 +91,46 @@ func TestFolderCardBrowsesAwayFromTheFilePath(t *testing.T) {
 	state.activateReaderTab(tab)
 	tester := ui.NewTester(state.View, 1280, 820)
 	tester.Frame()
+	waitEntries := func(want ...string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			// Listing crosses the daemon boundary, so its reply lands in a
+			// posted callback that only runs when the tester draws a frame.
+			tester.Frame()
+			state.stateMu.Lock()
+			errText := state.folderErr
+			entries := append([]folderEntry(nil), state.folderEntries...)
+			state.stateMu.Unlock()
+			if errText != "" {
+				t.Fatalf("the folder card reported %q", errText)
+			}
+			foundAll := len(want) > 0
+			for _, name := range want {
+				found := false
+				for _, entry := range entries {
+					if entry.name == name {
+						found = true
+						break
+					}
+				}
+				if !found {
+					foundAll = false
+					break
+				}
+			}
+			if foundAll {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the folder card did not list %s: %+v", strings.Join(want, ","), entries)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 
 	state.openFolderPanel(filepath.Join(root, "internal"), root)
-	tester.Frame()
+	waitEntries("app")
 	if !tester.HasText("app") {
 		t.Fatalf("the card did not list internal: %v", tester.Texts())
 	}
@@ -102,7 +140,7 @@ func TestFolderCardBrowsesAwayFromTheFilePath(t *testing.T) {
 	if err := tester.Click("lsp"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	waitEntries("client.txt")
 	if !state.folderOpen || state.folderDir != filepath.Join(root, "internal", "lsp") {
 		t.Fatalf("after lsp: open:%v dir:%q", state.folderOpen, state.folderDir)
 	}
@@ -114,7 +152,7 @@ func TestFolderCardBrowsesAwayFromTheFilePath(t *testing.T) {
 	if err := tester.Click("↑ 上级"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	waitEntries("app")
 	if !state.folderOpen || state.folderDir != filepath.Join(root, "internal") {
 		t.Fatalf("going back up: open:%v dir:%q", state.folderOpen, state.folderDir)
 	}
@@ -124,7 +162,7 @@ func TestFolderCardBrowsesAwayFromTheFilePath(t *testing.T) {
 	if err := tester.Click("↑ 上级"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
+	waitEntries("README.md")
 	if !state.folderOpen || state.folderDir != root {
 		t.Fatalf("after the parent row: open:%v dir:%q", state.folderOpen, state.folderDir)
 	}

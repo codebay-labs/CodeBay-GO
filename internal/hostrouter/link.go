@@ -1,4 +1,4 @@
-package remotessh
+package hostrouter
 
 import (
 	"context"
@@ -14,15 +14,19 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
+// hostLink is one pair of IPC connections (call + event subscription) to the
+// remote daemon on host. Every callback it owns captures the attempt that
+// created it so late events are dropped once the attempt is replaced.
 type hostLink struct {
 	host    string
+	attempt uint64
 	mcp     *channelmcp.Router
 	cleanup func()
 
 	connMu  sync.Mutex
 	call    *ipc.Client
 	events  *ipc.Client
-	onEvent func(host string, kind string, raw json.RawMessage)
+	onEvent func(host string, attempt uint64, kind string, raw json.RawMessage)
 	onDead  func(host string, link *hostLink)
 
 	callMu sync.Mutex
@@ -35,10 +39,11 @@ type hostLink struct {
 func openHostLink(
 	ctx context.Context,
 	host string,
+	attempt uint64,
 	router *channelmcp.Router,
 	dial func() (*ipc.Client, error),
 	cleanup func(),
-	onEvent func(host, kind string, raw json.RawMessage),
+	onEvent func(host string, attempt uint64, kind string, raw json.RawMessage),
 	onDead func(host string, link *hostLink),
 ) (*hostLink, error) {
 	call, err := dial()
@@ -67,6 +72,7 @@ func openHostLink(
 	}
 	l := &hostLink{
 		host:    host,
+		attempt: attempt,
 		mcp:     router,
 		cleanup: cleanup,
 		call:    call,
@@ -152,52 +158,81 @@ func (l *hostLink) dispatch(ev protocol.Event) {
 	if ev.Type == channelmcp.Event {
 		l.mcp.Dispatch(ev.Payload, l.callRPC)
 	} else if l.onEvent != nil {
-		l.onEvent(l.host, ev.Type, ev.Payload)
+		l.onEvent(l.host, l.attempt, ev.Type, ev.Payload)
 	}
 }
 
 func (l *hostLink) callRPC(method string, params any, out any) error {
-	id := fmt.Sprintf("drem-%d", l.next.Add(1))
-	body, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+	raw, err := l.callRaw(method, mustRawJSON(params))
 	if err != nil {
 		return err
 	}
+	if out != nil && len(raw) > 0 && string(raw) != "null" {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+func mustRawJSON(params any) json.RawMessage {
+	if params == nil {
+		return nil
+	}
+	if raw, ok := params.(json.RawMessage); ok {
+		return raw
+	}
+	body, err := json.Marshal(params)
+	if err != nil {
+		return nil
+	}
+	return body
+}
+
+// callRaw sends one RPC over the call connection and returns the raw result.
+// Remote protocol errors are returned unchanged so callers can preserve their
+// code, message and data (including full *protocol.Error values).
+func (l *hostLink) callRaw(method string, params json.RawMessage) (json.RawMessage, error) {
 	l.callMu.Lock()
+	defer l.callMu.Unlock()
 	l.connMu.Lock()
 	conn := l.call
 	l.connMu.Unlock()
-	if conn == nil {
-		l.callMu.Unlock()
-		return errors.New("remote daemon link is closed")
+	if conn == nil || l.closed.Load() {
+		return nil, errors.New("remote daemon link is closed")
+	}
+	id := fmt.Sprintf("drem-%d", l.next.Add(1))
+	req := struct {
+		ID     string          `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params,omitempty"`
+	}{ID: id, Method: method, Params: params}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
 	}
 	frames, err := conn.Call(ipc.Frame{Type: ipc.TypeRPC, Payload: body}, func(typ ipc.Type) bool {
 		return typ == ipc.TypeRPC || typ == ipc.TypeError
 	})
-	l.callMu.Unlock()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(frames) == 0 {
-		return errors.New("remote daemon answered nothing")
+		return nil, errors.New("remote daemon answered nothing")
 	}
 	last := frames[len(frames)-1]
 	if last.Type == ipc.TypeError {
-		return errors.New(string(last.Payload))
+		return nil, fmt.Errorf("remote daemon: %s", string(last.Payload))
 	}
 	var resp struct {
 		Result json.RawMessage `json:"result"`
 		Error  *protocol.Error `json:"error"`
 	}
 	if err := json.Unmarshal(last.Payload, &resp); err != nil {
-		return err
+		return nil, err
 	}
 	if resp.Error != nil {
-		return resp.Error
+		return nil, resp.Error
 	}
-	if out != nil && len(resp.Result) > 0 {
-		return json.Unmarshal(resp.Result, out)
-	}
-	return nil
+	return resp.Result, nil
 }
 
 func (l *hostLink) alive() bool {

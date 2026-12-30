@@ -387,6 +387,39 @@ func SetCustom(specs []*ServerSpec) {
 	customSpecs = specs
 }
 
+// CustomSpecs lists the servers the user added by hand, in configured order.
+func CustomSpecs() []*ServerSpec {
+	customMu.RLock()
+	defer customMu.RUnlock()
+	return append([]*ServerSpec{}, customSpecs...)
+}
+
+// SpecByID returns the server spec with that id, including fallbacks and
+// custom entries, or nil when no spec carries it.
+func SpecByID(id string) *ServerSpec {
+	if id == "" {
+		return nil
+	}
+	customMu.RLock()
+	custom := append([]*ServerSpec{}, customSpecs...)
+	customMu.RUnlock()
+	for _, spec := range custom {
+		for current := spec; current != nil; current = current.Fallback {
+			if current.ID == id {
+				return current
+			}
+		}
+	}
+	for _, spec := range serverSpecs {
+		for current := spec; current != nil; current = current.Fallback {
+			if current.ID == id {
+				return current
+			}
+		}
+	}
+	return nil
+}
+
 // customSpecFor is the user's server for ext, if one matches.
 func customSpecFor(ext string) *ServerSpec {
 	customMu.RLock()

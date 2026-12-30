@@ -81,6 +81,17 @@ var Events = []string{
 	protocol.EventWorkspaceChanged,
 	protocol.EventTabsChanged,
 	protocol.EventDiffnotesChanged,
+	protocol.EventHostStatus,
+	protocol.EventHostProgress,
+	protocol.EventHostAuthRequired,
+	protocol.EventHostAuthFailed,
+	protocol.EventHostAuthResolved,
+	protocol.EventHostAuthClosed,
+	protocol.EventHostLog,
+	protocol.EventLSPDiagnostics,
+	protocol.EventLSPStatus,
+	protocol.EventLSPInstall,
+	protocol.EventVFSStatusChanged,
 	channelmcp.Event,
 }
 

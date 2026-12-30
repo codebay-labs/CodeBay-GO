@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -157,7 +156,9 @@ func (a *App) agentOpenInspectorFile(tab *Tab, path string, line int) {
 	}
 	if external {
 		go func() {
-			data, err := os.ReadFile(path)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			text, err := a.readExternalText(ctx, path)
 			a.post(func() {
 				if tab.agentPreviewPath != path {
 					return
@@ -167,7 +168,7 @@ func (a *App) agentOpenInspectorFile(tab *Tab, path string, line int) {
 					tab.agentPreviewErr = err.Error()
 					return
 				}
-				tab.agentPreviewText = externalText(path, data)
+				tab.agentPreviewText = text
 				tab.agentPreviewEditor = nil
 			})
 		}()
@@ -223,13 +224,13 @@ func (a *App) loadAgentInspectorImage(tab *Tab, projectID, dir, path, rel string
 	var data []byte
 	var err error
 	if !external {
-		if p, ok := a.project(projectID); ok && p.Remote != "" {
-			data, err = a.readRemoteImage(p, rel)
+		if p, ok := a.project(projectID); ok {
+			data, err = a.readProjectImageAt(p, dir, rel)
 		} else {
-			data, err = os.ReadFile(full)
+			err = errProjectUnavailable
 		}
 	} else {
-		data, err = os.ReadFile(full)
+		data, err = a.readExternalFileBytes(context.Background(), full)
 	}
 	if err != nil {
 		a.post(func() {

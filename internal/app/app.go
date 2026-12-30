@@ -185,13 +185,11 @@ type App struct {
 	agentPulseWake   chan struct{}
 
 	vfsMu sync.Mutex
-	vfs   map[string]*vfsMount
-	// vfsStates keeps the last shared-directory status per project, including
-	// errors after a mount attempt failed; vfsLocks serializes mount/unmount per
-	// project and vfsCancels aborts an in-flight mount when settings change.
-	vfsStates  map[string]vfsProjectState
-	vfsLocks   map[string]*sync.Mutex
-	vfsCancels map[string]context.CancelFunc
+	// vfsStates mirrors the daemon-owned shared-directory status per project,
+	// including errors after a mount attempt failed; vfsOps invalidates stale
+	// mount RPC results when the user unmounts or remounts mid-flight.
+	vfsStates map[string]vfsProjectState
+	vfsOps    map[string]uint64
 	// remoteBoots are in-flight bootstraps, so a second caller waits on the
 	// first instead of starting a duplicate tunnel.
 	remoteBoots map[string]*remoteBoot
@@ -334,10 +332,12 @@ type App struct {
 	// fileClip is the tree's in-app copy: one entry waiting to be pasted into
 	// a folder of the same project. The OS clipboard carries files separately.
 	fileClip *fileClipEntry
-	// mdImages caches remote pictures a markdown page asked for: the fetch
-	// runs off the frame, the next draw shows what landed.
+	// mdImages caches project and external pictures a markdown page asked for:
+	// the fetch runs off the frame, the next draw shows what landed or reports
+	// the cached failure.
 	mdImages    map[string]ui.ImageSource
 	mdImageBusy map[string]bool
+	mdImageErr  map[string]error
 	// fileHits is the current query's answer: the files that matched, and which
 	// of them matched on their content rather than their name.
 	fileHits    []string
@@ -1055,6 +1055,7 @@ type localSnapshot struct {
 	workspaces workspace.States
 	diffNotes  map[string][]diffNote
 	tabs       map[string][]terminalTab
+	vfs        map[string]protocol.VFSStatus
 }
 
 // fetchLocalSnapshot reads every desktop data class over the given control
@@ -1110,6 +1111,17 @@ func fetchLocalSnapshot(ctx context.Context, call localRPCFunc) (localSnapshot, 
 		tabs.Workspaces = map[string][]terminalTab{}
 	}
 	snap.tabs = tabs.Workspaces
+	// Shared-directory mounts are owned by the daemon; older fixtures may not
+	// register vfs.list, so a failed read leaves the snapshot untouched.
+	var vfsOut protocol.VFSListResult
+	if err := call(ctx, protocol.MethodVFSList, map[string]any{}, &vfsOut); err == nil {
+		snap.vfs = make(map[string]protocol.VFSStatus, len(vfsOut.Mounts))
+		for _, st := range vfsOut.Mounts {
+			if st.ProjectID != "" {
+				snap.vfs[st.ProjectID] = st
+			}
+		}
+	}
 	return snap, nil
 }
 
@@ -1123,6 +1135,9 @@ func (a *App) applyLocalSnapshot(snap localSnapshot) {
 	diffNotesLoaded = true
 	diffNotesMu.Unlock()
 	a.tabsStrips = snap.tabs
+	if snap.vfs != nil {
+		a.applyVFSList(snap.vfs)
+	}
 }
 
 // loadLocalSnapshot fetches every desktop data class from the daemon and
@@ -1140,6 +1155,10 @@ func (a *App) loadLocalSnapshot(ctx context.Context) error {
 // a background goroutine and applies the result on the UI goroutine.
 func (a *App) applyLocalEventAsync(ev protocol.Event) {
 	if !isLocalDataEvent(ev) {
+		return
+	}
+	if ev.Type == protocol.EventVFSStatusChanged {
+		a.applyVFSStatusEvent(ev)
 		return
 	}
 	call := a.rpcFunc()

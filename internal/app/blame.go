@@ -302,6 +302,6 @@ func (a *App) OpenFolderCardForRender(rel string) bool {
 	if !folderWithin(project.Path, dir) {
 		return false
 	}
-	a.openFolderPanel(dir, project.Path)
+	a.openFolderPanelForRender(dir, project.Path)
 	return true
 }

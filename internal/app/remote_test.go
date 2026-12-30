@@ -13,6 +13,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
+	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -72,7 +73,8 @@ func (filesFake) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
 	return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, result, nil)}}, nil
 }
 
-// TestRemoteFilesOverRPC proves the browser adapter decodes the daemon's answer.
+// TestRemoteFilesOverRPC proves the RPC-backed browser adapter decodes the
+// daemon's answer and fails closed when the daemon is unavailable.
 func TestRemoteFilesOverRPC(t *testing.T) {
 	dir := t.TempDir()
 	socket := dir + "/d.sock"
@@ -84,16 +86,19 @@ func TestRemoteFilesOverRPC(t *testing.T) {
 	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
 		return dialDaemon(ctx, socket)
 	})
-	text, err := remoteFiles{transport}.Read(context.Background(), "/srv", "a.go")
+	a := &App{remotes: map[string]*remoteBackend{"h": {host: "h", transport: transport}}}
+	wireTestHostRoute(a)
+	text, err := a.filesForProject(projects.Project{ID: "p", Path: "/srv", Remote: "h"}).Read(context.Background(), "/srv", "a.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if text.Text != "package main" {
 		t.Fatalf("text = %q", text.Text)
 	}
-	// A nil transport (no tunnel yet) fails loud instead of reading local disk.
-	if _, err := (remoteFiles{}).Read(context.Background(), "/srv", "a.go"); err == nil {
-		t.Fatal("nil transport read succeeded")
+	// No daemon link: fail closed instead of reading this machine's disk.
+	down := &App{localRPCFn: func(context.Context, string, any, any) error { return errLocalDaemonUnavailable }}
+	if _, err := down.filesForProject(projects.Project{ID: "p", Path: "/srv"}).Read(context.Background(), "/srv", "a.go"); err == nil {
+		t.Fatal("unavailable daemon read succeeded")
 	}
 }
 

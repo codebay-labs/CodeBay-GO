@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -245,16 +247,33 @@ func TestReaderTabHintFollowsTheActiveTab(t *testing.T) {
 // TestExternalTextMatchesTheReaderCeiling proves a definition's target outside
 // the project is read with the same binary, truncation and line rules.
 func TestExternalTextMatchesTheReaderCeiling(t *testing.T) {
-	text := externalText("/tmp/x.go", []byte("package x\n\nfunc f() {}\n"))
-	if text.Binary || text.Truncated || text.Lines != 4 {
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	a := &App{}
+	goPath := write("x.go", []byte("package x\n\nfunc f() {}\n"))
+	text, err := a.readExternalText(context.Background(), goPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text.Path != goPath || text.Binary || text.Truncated || text.Lines != 4 {
 		t.Fatalf("external text = %+v", text)
 	}
-	if text := externalText("/tmp/x.bin", []byte{0, 1, 2}); !text.Binary {
-		t.Fatal("a NUL byte did not mark the file binary")
+	if text, err := a.readExternalText(context.Background(), write("x.bin", []byte{0, 1, 2})); err != nil || !text.Binary {
+		t.Fatalf("a NUL byte did not mark the file binary: %+v, err=%v", text, err)
 	}
-	long := []byte(strings.Repeat("x", files.MaxTextBytes+1))
-	if text := externalText("/tmp/long.txt", long); !text.Truncated || len(text.Text) != files.MaxTextBytes {
-		t.Fatalf("long external file was not cut at %d bytes", files.MaxTextBytes)
+	if text, err := a.readExternalText(context.Background(), write("x.raw", []byte{0xff, 0xfe})); err != nil || !text.Binary {
+		t.Fatalf("invalid UTF-8 did not mark the file binary: %+v, err=%v", text, err)
+	}
+	long := bytes.Repeat([]byte("x"), files.MaxTextBytes+1)
+	if text, err := a.readExternalText(context.Background(), write("long.txt", long)); err != nil || !text.Truncated || len(text.Text) != files.MaxTextBytes {
+		t.Fatalf("long external file was not cut at %d bytes: truncated=%v len=%d err=%v", files.MaxTextBytes, text.Truncated, len(text.Text), err)
 	}
 }
 
@@ -361,14 +380,19 @@ func TestFolderPanelListsFoldersThenFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a := &App{}
+	a := &App{projectList: []projects.Project{{ID: "p", Path: root}}}
 	a.openFolderPanel(inner, root)
 	if !a.folderOpen || a.folderDir != inner {
 		t.Fatalf("folder card = open:%v dir:%q", a.folderOpen, a.folderDir)
 	}
+	waitFor(t, func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		return len(a.folderEntries) > 0 || a.folderErr != ""
+	}, "folder entries never arrived")
 	if len(a.folderEntries) != 2 || !a.folderEntries[0].dir ||
 		a.folderEntries[0].name != "app" || a.folderEntries[1].name != "zebra.go" {
-		t.Fatalf("entries = %+v", a.folderEntries)
+		t.Fatalf("entries = %+v err=%q", a.folderEntries, a.folderErr)
 	}
 	// The parent row goes up, but the card cannot leave the project root.
 	a.folderDir = root

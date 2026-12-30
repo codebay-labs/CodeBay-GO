@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // StagePatch applies a patch to the index only, which is how one hunk is staged
@@ -104,14 +105,14 @@ func countDiffHeaders(patch []byte) int {
 }
 
 // ConflictSide is the version a conflicted path is resolved to.
-type ConflictSide int
+type ConflictSide = protocol.GitConflictSide
 
 const (
 	// Ours is this branch's version. During a rebase that is the branch being
 	// rebased onto, which is git's naming rather than the user's.
-	Ours ConflictSide = iota
+	Ours = protocol.GitConflictOurs
 	// Theirs is the incoming version.
-	Theirs
+	Theirs = protocol.GitConflictTheirs
 )
 
 // ResolveConflict takes one side of a conflicted path and stages it, which is the

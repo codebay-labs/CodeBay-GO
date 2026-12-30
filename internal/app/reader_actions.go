@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -145,58 +144,75 @@ func (a *App) readerReferences(tab *readerTab, state *editor.State, offset int, 
 	name := text[start:end]
 	client, uri := tab.lspWorkspace.client, tab.lspURI
 	version := state.Buffer.Version()
+	var usageSvc fileService
+	usageRoot := ""
+	if project, ok := a.project(tab.projectID); ok {
+		usageSvc, usageRoot = a.filesForProject(project), project.Path
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		locations, err := client.References(ctx, uri, position, includeDeclaration)
-		a.post(func() {
-			if tab.state != state || state.Buffer.Version() != version {
-				return
-			}
-			if err != nil {
+		if err != nil {
+			a.post(func() {
+				if tab.state != state || state.Buffer.Version() != version {
+					return
+				}
 				if explicit {
 					a.usages = nil
 					a.usagesError = t("查找使用处失败：", "Could not find usages: ") + err.Error()
 					a.usagesOpen = true
 				}
-				return
-			}
-			usages := make([]readerUsage, 0, len(locations))
-			seen := map[readerUsage]bool{}
-			for _, location := range locations {
-				path := lsp.PathForURI(location.URI)
-				if path == "" {
-					continue
-				}
-				usage := readerUsage{
-					Path:   filepath.Clean(path),
-					Line:   location.Range.Start.Line + 1,
-					Column: location.Range.Start.Character + 1,
-				}
-				if seen[usage] {
-					continue
-				}
-				seen[usage] = true
-				usages = append(usages, usage)
-			}
-			sort.Slice(usages, func(i, j int) bool {
-				if usages[i].Path != usages[j].Path {
-					return usages[i].Path < usages[j].Path
-				}
-				if usages[i].Line != usages[j].Line {
-					return usages[i].Line < usages[j].Line
-				}
-				return usages[i].Column < usages[j].Column
 			})
-			if !explicit && len(usages) == 0 {
-				// A Cmd+click that found neither a definition nor a usage says
-				// so in the file's head, rather than doing nothing at all.
+			return
+		}
+		usages := make([]readerUsage, 0, len(locations))
+		seen := map[readerUsage]bool{}
+		for _, location := range locations {
+			path := lsp.PathForURI(location.URI)
+			if path == "" {
+				continue
+			}
+			usage := readerUsage{
+				Path:   filepath.Clean(path),
+				Line:   location.Range.Start.Line + 1,
+				Column: location.Range.Start.Character + 1,
+			}
+			if seen[usage] {
+				continue
+			}
+			seen[usage] = true
+			usages = append(usages, usage)
+		}
+		sort.Slice(usages, func(i, j int) bool {
+			if usages[i].Path != usages[j].Path {
+				return usages[i].Path < usages[j].Path
+			}
+			if usages[i].Line != usages[j].Line {
+				return usages[i].Line < usages[j].Line
+			}
+			return usages[i].Column < usages[j].Column
+		})
+		if !explicit && len(usages) == 0 {
+			// A Cmd+click that found neither a definition nor a usage says
+			// so in the file's head, rather than doing nothing at all.
+			a.post(func() {
+				if tab.state != state || state.Buffer.Version() != version {
+					return
+				}
 				if a.readerActive == tab {
 					a.lspHint = t("没有找到定义或使用处。", "No definition or usage found.")
 				}
+			})
+			return
+		}
+		usageCtx, usageCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		a.usageLines(usageCtx, usages, name, usageSvc, usageRoot)
+		usageCancel()
+		a.post(func() {
+			if tab.state != state || state.Buffer.Version() != version {
 				return
 			}
-			usageLines(usages, name)
 			a.usages = usages
 			a.usagesName = name
 			a.usagesIndex = 0
@@ -318,7 +334,14 @@ func (a *App) ShowUsagesForRender(name string, places []UsageForRender) {
 	for _, p := range places {
 		usages = append(usages, readerUsage{Path: p.Path, Line: p.Line, Column: p.Column})
 	}
-	usageLines(usages, name)
+	var usageSvc fileService
+	usageRoot := ""
+	if project, ok := a.project(a.activeProject); ok {
+		usageSvc, usageRoot = a.filesForProject(project), project.Path
+	}
+	usageCtx, usageCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	a.usageLines(usageCtx, usages, name, usageSvc, usageRoot)
+	usageCancel()
 	a.usages = usages
 	a.usagesName = name
 	a.usagesIndex = 0
@@ -346,18 +369,20 @@ func (a *App) CloseUsagesForRender() {
 
 // usageLines fills in how the usage popup shows each usage: the file's name
 // and the line of code, split at the name found. The language server gives a
-// place, not its text, so the files are read once here.
-func usageLines(usages []readerUsage, name string) {
-	files := map[string][]string{}
+// place, not its text, so the files are read once here through the daemon.
+// svc/root are the active project's file service when there is one; places
+// outside it are read through the local daemon rooted at their own directory.
+func (a *App) usageLines(ctx context.Context, usages []readerUsage, name string, svc fileService, root string) {
+	read := map[string][]string{}
 	for i := range usages {
 		u := &usages[i]
 		u.File = filepath.Base(u.Path)
-		lines, read := files[u.Path]
-		if !read {
-			if data, err := os.ReadFile(u.Path); err == nil {
-				lines = strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+		lines, cached := read[u.Path]
+		if !cached {
+			if data, err := a.readUsageFile(ctx, u.Path, svc, root); err == nil {
+				lines = strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n")
 			}
-			files[u.Path] = lines
+			read[u.Path] = lines
 		}
 		if u.Line < 1 || u.Line > len(lines) || name == "" {
 			continue
@@ -375,6 +400,30 @@ func usageLines(usages []readerUsage, name string) {
 		expand := func(s string) string { return strings.ReplaceAll(s, "\t", "    ") }
 		u.Before, u.Match, u.After = expand(line[:offset]), expand(line[offset:end]), expand(line[end:])
 	}
+}
+
+// readUsageFile reads one usage's source text through the daemon, using the
+// active project when the path is inside it and the file's own directory
+// otherwise.
+func (a *App) readUsageFile(ctx context.Context, path string, svc fileService, root string) (string, error) {
+	path = filepath.Clean(path)
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	if svc != nil && root != "" {
+		if rel, ok := projectFileTarget(root, path); ok {
+			text, err := svc.Read(ctx, root, rel)
+			if err != nil {
+				return "", err
+			}
+			return text.Text, nil
+		}
+	}
+	text, err := a.readExternalText(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	return text.Text, nil
 }
 
 // usageSelection is the plate of the chosen usage row, as IDEA lights the
@@ -542,28 +591,30 @@ func (a *App) commitSymbolRename() {
 				a.renameStatus = t("文件在重命名期间被修改，未应用。", "The file changed during the rename; nothing was applied.")
 				return
 			}
-			count, err := a.applyWorkspaceEdit(edit)
-			if err != nil {
-				a.renameFailed = true
-				a.renameStatus = t("应用重命名失败：", "Could not apply the rename: ") + err.Error()
-				return
-			}
-			if count == 0 {
-				a.renameFailed = true
-				a.renameStatus = t("没有找到可重命名的位置。", "No places to rename were found.")
-				return
-			}
-			a.renameOpen = false
-			a.renameStatus = ""
-			a.status = fmt.Sprintf(t("已重命名 %d 处", "Renamed %d places"), count)
+			a.applyWorkspaceEdit(edit, func(count int, err error) {
+				if err != nil {
+					a.renameFailed = true
+					a.renameStatus = t("应用重命名失败：", "Could not apply the rename: ") + err.Error()
+					return
+				}
+				if count == 0 {
+					a.renameFailed = true
+					a.renameStatus = t("没有找到可重命名的位置。", "No places to rename were found.")
+					return
+				}
+				a.renameOpen = false
+				a.renameStatus = ""
+				a.status = fmt.Sprintf(t("已重命名 %d 处", "Renamed %d places"), count)
+			})
 		})
 	}()
 }
 
 // applyWorkspaceEdit applies a rename's edits to open buffers and files on
 // disk. Every file's text is computed before anything is written, so a failed
-// read leaves all of them untouched.
-func (a *App) applyWorkspaceEdit(edit lsp.WorkspaceEdit) (int, error) {
+// read leaves all of them untouched. Disk targets are read and written through
+// the daemon file service off the UI thread; done is called on the UI thread.
+func (a *App) applyWorkspaceEdit(edit lsp.WorkspaceEdit, done func(count int, err error)) {
 	edits := map[string][]lsp.TextEdit{}
 	for uri, list := range edit.Changes {
 		path := lsp.PathForURI(uri)
@@ -580,78 +631,125 @@ func (a *App) applyWorkspaceEdit(edit lsp.WorkspaceEdit) (int, error) {
 		edits[filepath.Clean(path)] = append(edits[filepath.Clean(path)], document.Edits...)
 	}
 	if len(edits) == 0 {
-		return 0, nil
+		done(0, nil)
+		return
 	}
 
-	type change struct {
-		tab    *readerTab
-		path   string
-		text   string
-		result string
+	type target struct {
+		tab     *readerTab
+		path    string
+		text    string
+		version uint64
+		svc     fileService
+		root    string
+		rel     string
 	}
-	changes := make([]change, 0, len(edits))
 	paths := make([]string, 0, len(edits))
 	for path := range edits {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
+	project, hasProject := a.project(a.activeProject)
+	targets := make([]target, 0, len(paths))
 	for _, path := range paths {
 		tab := a.readerTabForPath(path)
 		if tab != nil && tab.external {
-			return 0, fmt.Errorf("%s %s", tab.path, t("是只读文件，重命名已取消。", "is read only; the rename was cancelled."))
+			done(0, fmt.Errorf("%s %s", tab.path, t("是只读文件，重命名已取消。", "is read only; the rename was cancelled.")))
+			return
 		}
-		if project, ok := a.project(a.activeProject); ok {
-			rel, err := filepath.Rel(project.Path, path)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return 0, fmt.Errorf("%s %s", path, t("在项目外，重命名已取消。", "is outside the project; the rename was cancelled."))
+		item := target{tab: tab, path: path}
+		if hasProject {
+			rel, ok := projectFileTarget(project.Path, path)
+			if !ok {
+				done(0, fmt.Errorf("%s %s", path, t("在项目外，重命名已取消。", "is outside the project; the rename was cancelled.")))
+				return
 			}
+			item.svc, item.root, item.rel = a.filesForProject(project), project.Path, rel
+		} else {
+			dir, base, err := externalFileTarget(path)
+			if err != nil {
+				done(0, err)
+				return
+			}
+			item.svc, item.root, item.rel = daemonFiles{a: a}, dir, base
 		}
-		var text string
 		if tab != nil && tab.state != nil {
 			if tab.state.Buffer.Version() != tab.saved {
-				return 0, fmt.Errorf("%s %s", tab.path, t("有未保存的修改，请先保存。", "has unsaved changes; save it first."))
+				done(0, fmt.Errorf("%s %s", tab.path, t("有未保存的修改，请先保存。", "has unsaved changes; save it first.")))
+				return
 			}
 			if tab.lspOpen && tab.state.Buffer.Version() != tab.lspVersion {
-				return 0, fmt.Errorf("%s %s", tab.path, t("还没有和语言服务同步。", "is not synced with the language server yet."))
+				done(0, fmt.Errorf("%s %s", tab.path, t("还没有和语言服务同步。", "is not synced with the language server yet.")))
+				return
 			}
-			text = tab.state.Buffer.String()
-		} else {
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return 0, err
-			}
-			text = string(data)
+			item.text = tab.state.Buffer.String()
+			item.version = tab.state.Buffer.Version()
 		}
-		result, ok := applyTextEdits(text, edits[path])
-		if !ok {
-			return 0, fmt.Errorf("%s: %s", path, t("语言服务返回了无效的编辑。", "the language server returned an invalid edit."))
-		}
-		changes = append(changes, change{tab: tab, path: path, text: text, result: result})
+		targets = append(targets, item)
 	}
 
-	count := 0
-	for _, change := range changes {
-		count += len(edits[change.path])
-		if change.tab != nil && change.tab.state != nil {
-			buffer := change.tab.state.Buffer
-			buffer.Transact(func() {
-				buffer.Edit(editor.Edit{Start: 0, End: len(change.text), Text: change.result})
-			})
-			if !change.tab.external {
-				a.saveReaderTab(change.tab)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		type change struct {
+			target target
+			edits  []lsp.TextEdit
+			result string
+		}
+		changes := make([]change, len(targets))
+		for i, item := range targets {
+			text := item.text
+			if item.tab == nil || item.tab.state == nil {
+				read, err := item.svc.Read(ctx, item.root, item.rel)
+				if err != nil {
+					a.post(func() { done(0, err) })
+					return
+				}
+				text = read.Text
+			}
+			result, ok := applyTextEdits(text, edits[item.path])
+			if !ok {
+				path := item.path
+				a.post(func() {
+					done(0, fmt.Errorf("%s: %s", path, t("语言服务返回了无效的编辑。", "the language server returned an invalid edit.")))
+				})
+				return
+			}
+			changes[i] = change{target: item, edits: edits[item.path], result: result}
+		}
+		count := 0
+		for _, change := range changes {
+			count += len(change.edits)
+			if change.target.tab != nil && change.target.tab.state != nil {
 				continue
 			}
+			if err := change.target.svc.Write(ctx, change.target.root, change.target.rel, change.result); err != nil {
+				failed := count
+				a.post(func() { done(failed, err) })
+				return
+			}
 		}
-		info, err := os.Stat(change.path)
-		mode := os.FileMode(0o644)
-		if err == nil {
-			mode = info.Mode().Perm()
-		}
-		if err := os.WriteFile(change.path, []byte(change.result), mode); err != nil {
-			return count, err
-		}
-	}
-	return count, nil
+		a.post(func() {
+			for _, change := range changes {
+				tab := change.target.tab
+				if tab == nil || tab.state == nil {
+					continue
+				}
+				if tab.state.Buffer.Version() != change.target.version {
+					done(count, fmt.Errorf("%s %s", tab.path, t("在应用期间被修改，未应用。", "changed while the edit was being applied; nothing was applied to it.")))
+					return
+				}
+				buffer := tab.state.Buffer
+				buffer.Transact(func() {
+					buffer.Edit(editor.Edit{Start: 0, End: len(change.target.text), Text: change.result})
+				})
+				if !tab.external {
+					a.saveReaderTab(tab)
+				}
+			}
+			done(count, nil)
+		})
+	}()
 }
 
 // readerTabForPath finds the open tab for an absolute path.

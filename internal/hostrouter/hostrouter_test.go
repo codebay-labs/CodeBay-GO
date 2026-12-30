@@ -1,4 +1,4 @@
-package remotessh
+package hostrouter
 
 import (
 	"context"
@@ -29,15 +29,15 @@ func TestRemoteHelpers(t *testing.T) {
 	if got := safeHost("user@host:2222"); got != "user-host-2222" {
 		t.Fatalf("safeHost = %q", got)
 	}
-	if got := remoteWSPort(0); got != 30000 {
-		t.Fatalf("remoteWSPort(0) = %d", got)
+	if got := remoteDaemonResourceName("arm64"); got != "codebay-linux-arm64" {
+		t.Fatalf("remoteDaemonResourceName(aarch64) = %q", got)
 	}
-	if got := remoteWSPort(1000); got != 31000 {
-		t.Fatalf("remoteWSPort(1000) = %d", got)
+	if got := remoteDaemonResourceName("x86_64"); got != "codebay-linux" {
+		t.Fatalf("remoteDaemonResourceName(x86_64) = %q", got)
 	}
-	startScript := remoteStartScript(31000)
-	if !strings.Contains(startScript, "CODEBAY_WS_ADDR=127.0.0.1:31000") {
-		t.Fatal("remoteStartScript missing ws addr")
+	startScript := remoteStartScript()
+	if !strings.Contains(startScript, "--daemon") || strings.Contains(startScript, "CODEBAY_WS_ADDR") {
+		t.Fatalf("remoteStartScript unexpected: %s", startScript)
 	}
 	if !strings.Contains(startScript, "pgrep -u") {
 		t.Fatal("remoteStartScript missing live-daemon pgrep guard")
@@ -45,8 +45,8 @@ func TestRemoteHelpers(t *testing.T) {
 	if strings.Index(startScript, "pgrep -u") > strings.Index(startScript, "tmux kill-session") {
 		t.Fatal("remoteStartScript must check pgrep before tmux kill-session")
 	}
-	if !strings.Contains(remoteDaemonRestartScript(31000), "CODEBAY_WS_ADDR=127.0.0.1:31000") {
-		t.Fatal("remoteDaemonRestartScript missing ws addr")
+	if !strings.Contains(remoteRestartScript(), "--daemon") {
+		t.Fatal("remoteRestartScript missing daemon invocation")
 	}
 	if !sshNeedsPassword("Permission denied (publickey,password).") {
 		t.Fatal("expected password refusal detected")
@@ -58,12 +58,44 @@ func TestRemoteHelpers(t *testing.T) {
 	if wt != "/srv/repo/.codebay-worktrees/top-1-dev" || br != "cb/top-1/dev" {
 		t.Fatalf("remoteWorktreePath = (%q, %q)", wt, br)
 	}
-	b := NewBridge(Options{PulseInterval: -1})
+	b := New(Options{PulseInterval: -1})
 	defer b.Close()
-	fwd := b.sshForwardArgs("devbox:2222", 40001, 31000, readSSHConfig(nil))
-	joined := strings.Join(fwd, " ")
-	if !strings.Contains(joined, "ControlPath=none") || !strings.Contains(joined, "127.0.0.1:40001:127.0.0.1:31000") || fwd[len(fwd)-1] != "devbox" {
-		t.Fatalf("unexpected sshForwardArgs: %v", fwd)
+	args := b.sshArgs("devbox:2222", sshConfig{hostKeyPolicy: "accept-new", connectTimeout: 30 * time.Second})
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "ControlPath=") || !strings.Contains(joined, "-p 2222") || args[len(args)-1] != "devbox" {
+		t.Fatalf("unexpected sshArgs: %v", args)
+	}
+	if strings.Contains(joined, "ControlMaster=yes") || strings.Contains(joined, "-L ") {
+		t.Fatalf("sshArgs must not create a master or local forward: %v", args)
+	}
+}
+
+func TestValidateHostAndKnownHostSet(t *testing.T) {
+	valid := []string{"devbox", " devbox ", "user@devbox", "user@devbox:2222", "10.0.0.5:22"}
+	for _, in := range valid {
+		if _, err := ValidateHost(in); err != nil {
+			t.Fatalf("ValidateHost(%q) = %v", in, err)
+		}
+	}
+	invalid := []string{"", "-oProxyCommand=x", "user@", "@devbox", "a@b@c", "dev box", "devbox;rm", "devbox:0", "devbox:70000", "devbox:abc", "host/path", "host:22:23"}
+	for _, in := range invalid {
+		if _, err := ValidateHost(in); err == nil {
+			t.Fatalf("ValidateHost(%q) accepted", in)
+		}
+	}
+	known, disabled := KnownHostSet(HostSources{
+		Settings: map[string]any{
+			SettingMachineHosts:         []any{"devbox", "user@devbox", "bad host"},
+			SettingDisabledMachineHosts: []string{"devbox"},
+		},
+		ProjectRemotes: []string{"buildbox:2222"},
+		ChannelRemotes: []string{"devbox", "agentbox"},
+	})
+	if strings.Join(known, ",") != "agentbox,buildbox:2222,devbox,user@devbox" {
+		t.Fatalf("known = %v", known)
+	}
+	if strings.Join(disabled, ",") != "devbox" {
+		t.Fatalf("disabled = %v", disabled)
 	}
 }
 
@@ -90,6 +122,7 @@ type fakeRemoteDaemon struct {
 	capabilities     []string
 	lastPreview      files.PreviewRequest
 	preview          files.Preview
+	echoErr          *protocol.Error
 }
 
 func newFakeRemoteDaemon() *fakeRemoteDaemon {
@@ -188,6 +221,19 @@ func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
 			res = map[string]any{"settings": vals}
 		case protocol.MethodAgentsResolve:
 			res = map[string]any{"argv": []string{"fake-agent", "acp"}}
+		case "test.echo":
+			var p struct {
+				Value string `json:"value"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			f.mu.Lock()
+			echoErr := f.echoErr
+			f.mu.Unlock()
+			if echoErr != nil {
+				_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, echoErr)})
+				continue
+			}
+			res = map[string]any{"value": p.Value}
 		case protocol.MethodFilesPreview:
 			var p files.PreviewRequest
 			_ = json.Unmarshal(req.Params, &p)
@@ -343,7 +389,7 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 	}
 	var notifiedTopics []string
 	var notifyMu sync.Mutex
-	bridge := NewBridge(Options{
+	bridge := New(Options{
 		OnEvent: svc.OnAgentEvent,
 		OnTool:  svc.Hub().ChannelTool,
 		OnInputChanged: func(topicID string) {
@@ -582,7 +628,7 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 func TestBridgeAutoReconnectsAfterUnexpectedDrop(t *testing.T) {
 	fake := newFakeRemoteDaemon()
 	var dialCount atomic.Int32
-	bridge := NewBridge(Options{
+	bridge := New(Options{
 		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
 			dialCount.Add(1)
 			return fake.dial, nil, nil
@@ -611,7 +657,7 @@ func TestBridgeAutoReconnectsAfterUnexpectedDrop(t *testing.T) {
 func TestBridgePulseRetriesFailedInitialPrewarm(t *testing.T) {
 	fake := newFakeRemoteDaemon()
 	var attempts atomic.Int32
-	bridge := NewBridge(Options{
+	bridge := New(Options{
 		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
 			if attempts.Add(1) == 1 {
 				return nil, nil, errors.New("temporary ssh failure")
@@ -638,21 +684,27 @@ func TestBridgePulseRetriesFailedInitialPrewarm(t *testing.T) {
 }
 
 func TestBridgeIgnoresStaleInputs(t *testing.T) {
-	b := NewBridge(Options{PulseInterval: -1})
+	b := New(Options{PulseInterval: -1})
 	defer b.Close()
 	id := channels.SessionKey("ch", "topic", "member")
+	b.mu.Lock()
+	b.hosts["host"] = &hostState{attempt: 1}
+	b.mu.Unlock()
 	b.ensureSessionLocked(id, "host", "topic").attempt = "current"
 	request := acpservice.RequestEvent{ID: id, ChannelAttempt: "current", RequestID: 1}
-	b.handleRemoteEvent("host", protocol.EventAgentRequest, mustJSON(request))
-	b.handleRemoteEvent("host", protocol.EventAgentStatus, mustJSON(acpservice.StatusEvent{ID: id, ChannelAttempt: "old", Status: acpservice.StatusReady}))
+	b.handleRemoteEvent("host", 1, protocol.EventAgentRequest, mustJSON(request))
+	b.handleRemoteEvent("host", 1, protocol.EventAgentStatus, mustJSON(acpservice.StatusEvent{ID: id, ChannelAttempt: "old", Status: acpservice.StatusReady}))
 	request.RequestID = 2
-	b.handleRemoteEvent("other", protocol.EventAgentRequest, mustJSON(request))
+	b.handleRemoteEvent("other", 1, protocol.EventAgentRequest, mustJSON(request))
 	request.ChannelAttempt = "old"
-	b.handleRemoteEvent("host", protocol.EventAgentRequest, mustJSON(request))
+	b.handleRemoteEvent("host", 1, protocol.EventAgentRequest, mustJSON(request))
+	// A late event from a replaced attempt must be dropped before touching state.
+	request.ChannelAttempt = "current"
+	b.handleRemoteEvent("host", 2, protocol.EventAgentRequest, mustJSON(request))
 	if got := b.PendingInputs(id); len(got) != 1 || got[0].RequestID != 1 {
 		t.Fatalf("current approval lost: %+v", got)
 	}
-	b.handleRemoteEvent("host", protocol.EventChannelInputClosed, mustJSON(map[string]any{"id": id, "channel_attempt": "current", "request_id": 1}))
+	b.handleRemoteEvent("host", 1, protocol.EventChannelInputClosed, mustJSON(map[string]any{"id": id, "channel_attempt": "current", "request_id": 1}))
 	if len(b.PendingInputs(id)) != 0 {
 		t.Fatal("stale approval queued")
 	}
@@ -728,7 +780,7 @@ func TestBridgeHandshake(t *testing.T) {
 func TestBridgeMCPReplayAcrossReconnect(t *testing.T) {
 	fake := newFakeRemoteDaemon()
 	var calls atomic.Int32
-	bridge := NewBridge(Options{
+	bridge := New(Options{
 		DialHost:      func(context.Context, string) (func() (*ipc.Client, error), func(), error) { return fake.dial, nil, nil },
 		PulseInterval: time.Second, ReconnectDelay: 20 * time.Millisecond,
 		OnTool: func(host string, tk channelmcp.Ticket, c channelmcp.Call) channelmcp.Result {
@@ -764,7 +816,7 @@ func TestBridgeMCPReplayAcrossReconnect(t *testing.T) {
 func TestBridgeSkipsAndDisconnectsDisabledHost(t *testing.T) {
 	fake := newFakeRemoteDaemon()
 	var dials atomic.Int32
-	bridge := NewBridge(Options{
+	bridge := New(Options{
 		DialHost: func(context.Context, string) (func() (*ipc.Client, error), func(), error) {
 			dials.Add(1)
 			return fake.dial, nil, nil
@@ -816,7 +868,7 @@ func TestBridgeEnsureWorktreeManagedLimitAndReuse(t *testing.T) {
 		"/srv/app/.worktrees/user-ordinary",
 	}
 	fake.worktreeBranches["/srv/app/.codebay-worktrees/top-x-dev"] = "cb/top-x/dev"
-	bridge := NewBridge(Options{
+	bridge := New(Options{
 		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
 			return fake.dial, nil, nil
 		},
@@ -864,7 +916,7 @@ func TestBridgeEnsureWorktreeRejectsBranchMismatch(t *testing.T) {
 		"/srv/app/.codebay-worktrees/top-x-dev",
 	}
 	fake.worktreeBranches["/srv/app/.codebay-worktrees/top-x-dev"] = "cb/other/dev"
-	bridge := NewBridge(Options{
+	bridge := New(Options{
 		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
 			return fake.dial, nil, nil
 		},
@@ -884,9 +936,9 @@ func TestBridgeEnsureWorktreeRejectsBranchMismatch(t *testing.T) {
 	}
 }
 
-func newEngineTestBridge(t *testing.T, fake *fakeRemoteDaemon, local *settings.Store) *Bridge {
+func newEngineTestBridge(t *testing.T, fake *fakeRemoteDaemon, local *settings.Store) *Router {
 	t.Helper()
-	b := NewBridge(Options{
+	b := New(Options{
 		Settings: local,
 		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
 			return fake.dial, nil, nil
@@ -1017,7 +1069,7 @@ func TestBridgePreviewFile(t *testing.T) {
 		Path: "internal/app/foo.go", Name: "foo.go", Kind: "text", Text: "package app",
 		StartLine: 1, EndLine: 1, TotalLines: 1,
 	}
-	bridge := NewBridge(Options{
+	bridge := New(Options{
 		DialHost: func(_ context.Context, _ string) (func() (*ipc.Client, error), func(), error) {
 			return fake.dial, nil, nil
 		},
@@ -1040,4 +1092,20 @@ func TestBridgePreviewFile(t *testing.T) {
 	if last.Path != req.Path || last.Line != 1 || len(last.Roots) != 1 || last.Roots[0] != "/srv/app" {
 		t.Fatalf("remote params = %+v", last)
 	}
+}
+
+func TestReverseForwardValidation(t *testing.T) {
+	b := New(Options{PulseInterval: -1})
+	defer b.Close()
+	if _, err := b.ReverseForward(context.Background(), "unknown-host", "/tmp/x.sock", "127.0.0.1:1234"); err == nil {
+		t.Fatal("unknown host must be rejected")
+	}
+	b.SyncKnownHosts([]string{"devbox"})
+	if _, err := b.ReverseForward(context.Background(), "devbox", "", "127.0.0.1:1234"); err == nil {
+		t.Fatal("empty remote socket must be rejected")
+	}
+	if _, err := b.ReverseForward(context.Background(), "devbox", "/tmp/x.sock", "not-an-address"); err == nil {
+		t.Fatal("invalid local address must be rejected")
+	}
+	var _ Forward = (*sshForward)(nil)
 }

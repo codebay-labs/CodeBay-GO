@@ -11,7 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // Errors a caller has to tell apart from git's own refusal.
@@ -23,80 +24,27 @@ var (
 )
 
 // Tier is a command's timeout budget.
-type Tier int
+type Tier = protocol.GitRunTier
 
 const (
 	// TierQuick is for commands answered from one file: rev-parse, symbolic-ref.
-	TierQuick Tier = iota
+	TierQuick = protocol.GitRunTierQuick
 	// TierRead is for working-tree reads: status, numstat, refs, worktrees.
-	TierRead
+	TierRead = protocol.GitRunTierRead
 	// TierPatch is for commands that print a patch.
-	TierPatch
+	TierPatch = protocol.GitRunTierPatch
 )
 
-// The budgets are generous on purpose: killing a read that would have finished
-// on a slow filesystem is worse than waiting for it.
-const (
-	quickTimeout = 5 * time.Second
-	readTimeout  = 20 * time.Second
-	patchTimeout = 60 * time.Second
-	// stderrLimit bounds a stream that is diagnostic text, not an answer. Past it
-	// the rest is dropped; git is left running, because stderr tripping the ceiling
-	// says nothing about the answer on stdout.
-	stderrLimit = 1 << 20
-)
-
-// Timeout is the budget this tier gets.
-func (t Tier) Timeout() time.Duration {
-	switch t {
-	case TierQuick:
-		return quickTimeout
-	case TierPatch:
-		return patchTimeout
-	default:
-		return readTimeout
-	}
-}
+// stderrLimit bounds a stream that is diagnostic text, not an answer. Past it
+// the rest is dropped; git is left running, because stderr tripping the ceiling
+// says nothing about the answer on stdout.
+const stderrLimit = 1 << 20
 
 // Output is what one invocation answered with.
-type Output struct {
-	Status int
-	Stdout string
-	Stderr string
-	// Truncated reports that stdout reached the caller's limit and git was killed.
-	Truncated bool
-}
-
-// FailureText is git's own explanation, which beats any paraphrase: the first
-// non-empty stream, else the status.
-func (o Output) FailureText() string {
-	if text := strings.TrimSpace(o.Stderr); text != "" {
-		return text
-	}
-	if text := strings.TrimSpace(o.Stdout); text != "" {
-		return text
-	}
-	return fmt.Sprintf("git exited with status %d", o.Status)
-}
+type Output = protocol.GitRunOutput
 
 // Options is one invocation.
-type Options struct {
-	// Dir is the working directory, passed as -C so the child keeps ours.
-	Dir  string
-	Args []string
-	Tier Tier
-	// Timeout overrides the tier's budget; zero uses the tier's.
-	Timeout time.Duration
-	// Limit bounds stdout; zero means unbounded. A reached limit kills git and
-	// sets Output.Truncated rather than failing the read.
-	Limit int
-	// ReadOnly adds --no-optional-locks, so a read never holds the index lock while
-	// the user's own git is running.
-	ReadOnly bool
-	// Env entries for this invocation. They are merged over the runner's own by
-	// key, so the caller's value wins; GIT_TERMINAL_PROMPT=0 is still forced.
-	Env []string
-}
+type Options = protocol.GitRunOptions
 
 // Runner binds one executable and the environment every command shares.
 type Runner struct {

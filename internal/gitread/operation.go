@@ -9,26 +9,20 @@ import (
 	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitx"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // The kinds of whole-repository operation git can leave half done. They are the
 // names the UI shows, not git's own subcommands.
 const (
-	OperationMerge      = "merge"
-	OperationRebase     = "rebase"
-	OperationCherryPick = "cherry-pick"
-	OperationRevert     = "revert"
+	OperationMerge      = protocol.GitOperationMerge
+	OperationRebase     = protocol.GitOperationRebase
+	OperationCherryPick = protocol.GitOperationCherryPick
+	OperationRevert     = protocol.GitOperationRevert
 )
 
 // Operation is a multi-step command paused on a conflict.
-type Operation struct {
-	// Kind is one of the Operation constants, empty when nothing is in progress.
-	Kind       string
-	InProgress bool
-	// Step and Total are the rebase's position, zero when the operation is not a
-	// rebase or git did not say: a sequencer without an end is still a rebase.
-	Step, Total int
-}
+type Operation = protocol.GitOperation
 
 // Operation reads the repository's own metadata for a paused merge, rebase,
 // cherry-pick or revert. A file check rather than a git invocation: these are

@@ -1,6 +1,4 @@
-// Package remotessh hosts headless SSH tunnels and RPC routing inside the
-// local daemon so remote channel members keep working after the GUI quits.
-package remotessh
+package hostrouter
 
 import (
 	"context"
@@ -9,512 +7,27 @@ import (
 	"fmt"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
-	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
-	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/quota"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
-// Options configures a daemon-hosted remote SSH bridge.
-type Options struct {
-	Settings       *settings.Store
-	OnEvent        func(kind string, payload any)
-	OnTool         func(remote string, ticket channelmcp.Ticket, call channelmcp.Call) channelmcp.Result
-	OnInputChanged func(topicID string)
-	DialHost       func(ctx context.Context, host string) (func() (*ipc.Client, error), func(), error)
-	PulseInterval  time.Duration
-	ReconnectDelay time.Duration
-}
-
-// HostStatus summarizes one remote host tunnel managed by the daemon.
-type HostStatus struct {
-	Host         string `json:"host"`
-	Connected    bool   `json:"connected"`
-	Reconnecting bool   `json:"reconnecting,omitempty"`
-	Error        string `json:"error,omitempty"`
-}
-
-type connectFlight struct {
-	done chan struct{}
-	link *hostLink
-	err  error
-}
-
-type remoteSession struct {
-	host           string
-	topicID        string
-	cwd            string
-	started        bool
-	billionContext bool
-	attempt        string
-	requests       []acpservice.PendingInput
-	elicitations   []acpservice.PendingInput
-}
-
-// Bridge keeps per-host SSH daemon links alive inside the local daemon and
-// implements channelsapi's RemoteBridge, RemoteInputBridge, and status hooks.
-type Bridge struct {
-	opts        Options
-	askpass     *askpassBroker
-	sshMasterMu sync.Mutex
-
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	once   sync.Once
-
-	mu         sync.Mutex
-	closed     bool
-	knownHosts map[string]struct{}
-	hosts      map[string]*hostLink
-	// Keep bindings and unacknowledged MCP results across tunnel replacements.
-	routers       map[string]*channelmcp.Router
-	disabledHosts map[string]bool
-	hostErrs      map[string]string
-	connecting    map[string]*connectFlight
-	reconnecting  map[string]bool
-	retryCount    map[string]int
-	nextRetry     map[string]time.Time
-	sessions      map[string]*remoteSession
-}
-
-const (
-	defaultRemoteInputTTL          = 30 * time.Minute
-	disabledMachineHostsSettingKey = "projectDisabledMachineHosts"
-)
-
-func disabledHostsFromSettings(store *settings.Store) []string {
-	if store == nil {
-		return nil
-	}
-	doc, err := store.Load()
-	if err != nil {
-		return nil
-	}
-	raw, ok := doc.Values[disabledMachineHostsSettingKey]
-	if !ok || raw == nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []string
-	add := func(s string) {
-		h := strings.TrimSpace(s)
-		if h != "" && !seen[h] {
-			seen[h] = true
-			out = append(out, h)
-		}
-	}
-	switch v := raw.(type) {
-	case []string:
-		for _, s := range v {
-			add(s)
-		}
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				add(s)
-			}
-		}
-	}
-	return out
-}
-
-// NewBridge creates and starts the background pulse loop of a Bridge.
-func NewBridge(opts Options) *Bridge {
-	if opts.PulseInterval == 0 {
-		opts.PulseInterval = 15 * time.Second
-	}
-	if opts.ReconnectDelay == 0 {
-		opts.ReconnectDelay = 1500 * time.Millisecond
-	}
-	disabled := map[string]bool{}
-	for _, h := range disabledHostsFromSettings(opts.Settings) {
-		disabled[h] = true
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	b := &Bridge{
-		opts:          opts,
-		askpass:       newAskpassBroker(),
-		ctx:           ctx,
-		cancel:        cancel,
-		knownHosts:    map[string]struct{}{},
-		hosts:         map[string]*hostLink{},
-		routers:       map[string]*channelmcp.Router{},
-		disabledHosts: disabled,
-		hostErrs:      map[string]string{},
-		connecting:    map[string]*connectFlight{},
-		reconnecting:  map[string]bool{},
-		retryCount:    map[string]int{},
-		nextRetry:     map[string]time.Time{},
-		sessions:      map[string]*remoteSession{},
-	}
-	if opts.PulseInterval > 0 {
-		b.wg.Add(1)
-		go b.pulseLoop()
-	}
-	return b
-}
-
-// SyncDisabledHosts updates the disabled host set, drops any active SSH links
-// for newly disabled hosts, and clears their retry/error state.
-func (b *Bridge) SyncDisabledHosts(hosts []string) {
-	next := make(map[string]bool, len(hosts))
-	for _, h := range hosts {
-		if trimmed := strings.TrimSpace(h); trimmed != "" {
-			next[trimmed] = true
-		}
-	}
-	var toClose []*hostLink
-	b.mu.Lock()
-	b.disabledHosts = next
-	for h := range next {
-		delete(b.knownHosts, h)
-		delete(b.hostErrs, h)
-		delete(b.retryCount, h)
-		delete(b.nextRetry, h)
-		delete(b.reconnecting, h)
-		if l := b.hosts[h]; l != nil {
-			toClose = append(toClose, l)
-			delete(b.hosts, h)
-		}
-	}
-	b.mu.Unlock()
-	for _, l := range toClose {
-		l.Close()
-	}
-}
-
-// Close shuts down every SSH tunnel, askpass broker, and background goroutine.
-func (b *Bridge) Close() {
-	b.once.Do(func() {
-		b.cancel()
-		b.mu.Lock()
-		b.closed = true
-		links := make([]*hostLink, 0, len(b.hosts))
-		for h, l := range b.hosts {
-			links = append(links, l)
-			delete(b.hosts, h)
-		}
-		b.mu.Unlock()
-		for _, l := range links {
-			l.Close()
-		}
-		b.askpass.closeAll()
-		b.wg.Wait()
-	})
-}
-
-func (b *Bridge) pulseLoop() {
-	defer b.wg.Done()
-	tick := time.NewTicker(b.opts.PulseInterval)
-	defer tick.Stop()
-	for {
-		select {
-		case <-b.ctx.Done():
-			return
-		case <-tick.C:
-			b.mu.Lock()
-			snapshot := make(map[string]*hostLink, len(b.hosts))
-			for h, l := range b.hosts {
-				snapshot[h] = l
-			}
-			now := time.Now()
-			var dueHosts []string
-			for h := range b.knownHosts {
-				if b.disabledHosts[h] {
-					continue
-				}
-				if _, ok := b.hosts[h]; ok {
-					continue
-				}
-				if b.connecting[h] != nil || b.reconnecting[h] {
-					continue
-				}
-				if next, ok := b.nextRetry[h]; ok && now.Before(next) {
-					continue
-				}
-				dueHosts = append(dueHosts, h)
-			}
-			b.mu.Unlock()
-			for host, link := range snapshot {
-				if link.alive() {
-					continue
-				}
-				b.onLinkDead(host, link)
-			}
-			for _, host := range dueHosts {
-				b.mu.Lock()
-				if b.closed || b.hosts[host] != nil || b.connecting[host] != nil || b.reconnecting[host] {
-					b.mu.Unlock()
-					continue
-				}
-				b.wg.Add(1)
-				b.mu.Unlock()
-				go func(h string) {
-					defer b.wg.Done()
-					_, _ = b.ensureLink(b.ctx, h)
-				}(host)
-			}
-		}
-	}
-}
-
-func (b *Bridge) reconnectBackoff(attempt int) time.Duration {
-	base := b.opts.PulseInterval
-	if base <= 0 {
-		base = 15 * time.Second
-	}
-	maxDelay := 4 * base
-	if maxDelay < 60*time.Second {
-		maxDelay = 60 * time.Second
-	}
-	delay := base
-	for i := 1; i < attempt; i++ {
-		if delay >= maxDelay/2 {
-			return maxDelay
-		}
-		delay *= 2
-	}
-	if delay > maxDelay {
-		return maxDelay
-	}
-	return delay
-}
-
-func (b *Bridge) scheduleReconnect(host string) {
-	b.mu.Lock()
-	if b.closed || b.disabledHosts[host] || b.reconnecting[host] || b.connecting[host] != nil {
-		b.mu.Unlock()
+func (r *Router) handleRemoteEvent(host string, attempt uint64, kind string, raw json.RawMessage) {
+	// Events from a replaced link or attempt must never mutate current state.
+	r.mu.Lock()
+	st := r.hosts[host]
+	if r.closed || st == nil || st.attempt != attempt {
+		r.mu.Unlock()
 		return
 	}
-	if l := b.hosts[host]; l != nil && !l.dead.Load() {
-		b.mu.Unlock()
-		return
-	}
-	b.reconnecting[host] = true
-	delay := b.opts.ReconnectDelay
-	if delay < 0 {
-		delay = 0
-	}
-	b.wg.Add(1)
-	b.mu.Unlock()
-
-	go func() {
-		defer b.wg.Done()
-		defer func() {
-			b.mu.Lock()
-			delete(b.reconnecting, host)
-			b.mu.Unlock()
-		}()
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-b.ctx.Done():
-			return
-		case <-timer.C:
-		}
-		if b.ctx.Err() != nil {
-			return
-		}
-		_, _ = b.ensureLink(b.ctx, host)
-	}()
-}
-
-func (b *Bridge) onLinkDead(host string, link *hostLink) {
-	shouldReconnect := false
-	b.mu.Lock()
-	if b.hosts[host] == link {
-		delete(b.hosts, host)
-		if !b.disabledHosts[host] {
-			b.hostErrs[host] = "disconnected"
-			shouldReconnect = !b.closed && b.opts.PulseInterval > 0
-		}
-	}
-	b.mu.Unlock()
-	link.Close()
-	if shouldReconnect {
-		b.scheduleReconnect(host)
-	}
-}
-
-func (b *Bridge) bindSessionMCP(link *hostLink, host, sessionKey string) {
-	if link == nil || b.opts.OnTool == nil {
-		return
-	}
-	link.mcp.Bind(sessionKey, func(ticket channelmcp.Ticket, call channelmcp.Call) channelmcp.Result {
-		return b.opts.OnTool(host, ticket, call)
-	})
-}
-
-func (b *Bridge) ensureLink(ctx context.Context, host string) (*hostLink, error) {
-	host = strings.TrimSpace(host)
-	if host == "" {
-		return nil, fmt.Errorf("empty remote host")
-	}
-	for {
-		b.mu.Lock()
-		if b.closed {
-			b.mu.Unlock()
-			return nil, fmt.Errorf("remote bridge closed")
-		}
-		if b.disabledHosts[host] {
-			b.mu.Unlock()
-			return nil, fmt.Errorf("remote host %s is disabled", host)
-		}
-		b.knownHosts[host] = struct{}{}
-		if l := b.hosts[host]; l != nil && !l.dead.Load() {
-			b.mu.Unlock()
-			return l, nil
-		}
-		if flight := b.connecting[host]; flight != nil {
-			b.mu.Unlock()
-			select {
-			case <-flight.done:
-				return flight.link, flight.err
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		flight := &connectFlight{done: make(chan struct{})}
-		b.connecting[host] = flight
-		router := b.routers[host]
-		if router == nil {
-			router = &channelmcp.Router{}
-			b.routers[host] = router
-		}
-		b.mu.Unlock()
-
-		dialFn := b.connectHost
-		if b.opts.DialHost != nil {
-			dialFn = b.opts.DialHost
-		}
-		dial, cleanup, err := dialFn(ctx, host)
-		var link *hostLink
-		if err == nil {
-			link, err = openHostLink(ctx, host, router, dial, cleanup, b.handleRemoteEvent, b.onLinkDead)
-		}
-
-		b.mu.Lock()
-		delete(b.connecting, host)
-		if b.closed && link != nil {
-			b.mu.Unlock()
-			link.Close()
-			flight.err = fmt.Errorf("remote bridge closed")
-			close(flight.done)
-			return nil, flight.err
-		}
-		if err != nil {
-			b.hostErrs[host] = err.Error()
-			b.retryCount[host]++
-			b.nextRetry[host] = time.Now().Add(b.reconnectBackoff(b.retryCount[host]))
-			flight.err = err
-			b.mu.Unlock()
-			close(flight.done)
-			return nil, err
-		}
-		b.hosts[host] = link
-		delete(b.hostErrs, host)
-		delete(b.retryCount, host)
-		delete(b.nextRetry, host)
-		b.mu.Unlock()
-		flight.link = link
-		close(flight.done)
-		return link, nil
-	}
-}
-
-func (b *Bridge) getLink(host string) *hostLink {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	l := b.hosts[host]
-	if l != nil && l.dead.Load() {
-		return nil
-	}
-	return l
-}
-
-// Prewarm asynchronously opens SSH links for configured remote hosts so
-// incoming Feishu turns do not pay the initial handshake latency.
-func (b *Bridge) Prewarm(hosts []string) {
-	seen := map[string]bool{}
-	for _, h := range hosts {
-		h = strings.TrimSpace(h)
-		if h == "" || seen[h] {
-			continue
-		}
-		seen[h] = true
-		b.mu.Lock()
-		if b.closed {
-			b.mu.Unlock()
-			return
-		}
-		if b.disabledHosts[h] {
-			b.mu.Unlock()
-			continue
-		}
-		b.knownHosts[h] = struct{}{}
-		b.wg.Add(1)
-		b.mu.Unlock()
-		go func(host string) {
-			defer b.wg.Done()
-			_, _ = b.ensureLink(b.ctx, host)
-		}(h)
-	}
-}
-
-// Status returns the current connection state for each known remote host.
-func (b *Bridge) Status() any {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	all := make(map[string]struct{}, len(b.knownHosts)+len(b.hosts)+len(b.hostErrs)+len(b.connecting)+len(b.reconnecting))
-	for h := range b.knownHosts {
-		all[h] = struct{}{}
-	}
-	for h := range b.hosts {
-		all[h] = struct{}{}
-	}
-	for h := range b.hostErrs {
-		all[h] = struct{}{}
-	}
-	for h := range b.connecting {
-		all[h] = struct{}{}
-	}
-	for h := range b.reconnecting {
-		all[h] = struct{}{}
-	}
-	out := make(map[string]HostStatus, len(all))
-	for h := range all {
-		if b.disabledHosts[h] {
-			continue
-		}
-		if l := b.hosts[h]; l != nil && !l.dead.Load() {
-			out[h] = HostStatus{Host: h, Connected: true}
-			continue
-		}
-		errMsg := b.hostErrs[h]
-		if b.connecting[h] != nil || b.reconnecting[h] {
-			if errMsg == "disconnected" {
-				errMsg = ""
-			}
-			out[h] = HostStatus{Host: h, Connected: false, Reconnecting: true, Error: errMsg}
-			continue
-		}
-		out[h] = HostStatus{Host: h, Connected: false, Error: errMsg}
-	}
-	return out
-}
-
-func (b *Bridge) handleRemoteEvent(host, kind string, raw json.RawMessage) {
+	r.mu.Unlock()
 	var head struct {
 		ID      string `json:"id"`
 		Attempt string `json:"channel_attempt"`
@@ -529,10 +42,10 @@ func (b *Bridge) handleRemoteEvent(host, kind string, raw json.RawMessage) {
 	notifyInput := false
 	// A host subscription includes other clients' sessions and delayed events
 	// from replaced turns. Check ownership before touching the input queues.
-	b.mu.Lock()
-	sess := b.sessions[head.ID]
+	r.mu.Lock()
+	sess := r.sessions[head.ID]
 	if sess == nil || sess.host != host || (head.Attempt != "" && head.Attempt != sess.attempt) {
-		b.mu.Unlock()
+		r.mu.Unlock()
 		return
 	}
 	switch kind {
@@ -582,21 +95,21 @@ func (b *Bridge) handleRemoteEvent(host, kind string, raw json.RawMessage) {
 			sess.elicitations = nil
 		}
 	}
-	b.mu.Unlock()
+	r.mu.Unlock()
 
-	if b.opts.OnEvent != nil {
-		b.opts.OnEvent(kind, raw)
+	if r.opts.OnEvent != nil {
+		r.opts.OnEvent(kind, raw)
 	}
-	if notifyInput && b.opts.OnInputChanged != nil {
-		b.opts.OnInputChanged(topicID)
+	if notifyInput && r.opts.OnInputChanged != nil {
+		r.opts.OnInputChanged(topicID)
 	}
 }
 
-func (b *Bridge) ensureSessionLocked(sessionKey, host, topicID string) *remoteSession {
-	sess := b.sessions[sessionKey]
+func (r *Router) ensureSessionLocked(sessionKey, host, topicID string) *remoteSession {
+	sess := r.sessions[sessionKey]
 	if sess == nil {
 		sess = &remoteSession{host: host, topicID: topicID}
-		b.sessions[sessionKey] = sess
+		r.sessions[sessionKey] = sess
 	} else {
 		if host != "" {
 			sess.host = host
@@ -641,9 +154,9 @@ func missingRemoteSession(err error) bool {
 }
 
 // SendTurn dispatches a channel member turn over the remote daemon SSH link.
-func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
+func (r *Router) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	host := strings.TrimSpace(req.Member.Remote)
-	link, err := b.ensureLink(ctx, host)
+	link, err := r.ensureLink(ctx, host)
 	if err != nil {
 		return err
 	}
@@ -652,14 +165,14 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		effectiveCwd = req.Member.WorkDir
 	}
 
-	b.mu.Lock()
-	if old := b.sessions[req.SessionKey]; old != nil && old.host != host {
-		if router := b.routers[old.host]; router != nil {
+	r.mu.Lock()
+	if old := r.sessions[req.SessionKey]; old != nil && old.host != host {
+		if router := r.routers[old.host]; router != nil {
 			router.Bind(req.SessionKey, nil)
 		}
-		delete(b.sessions, req.SessionKey)
+		delete(r.sessions, req.SessionKey)
 	}
-	sess := b.ensureSessionLocked(req.SessionKey, host, req.Topic.ID)
+	sess := r.ensureSessionLocked(req.SessionKey, host, req.Topic.ID)
 	cwdChanged := sess.cwd != "" && path.Clean(sess.cwd) != path.Clean(effectiveCwd)
 	biliChanged := sess.started && sess.billionContext != req.Member.BillionContext
 	if sess.attempt != req.Attempt {
@@ -667,8 +180,8 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		sess.elicitations = nil
 	}
 	sess.attempt = req.Attempt
-	b.bindSessionMCP(link, host, req.SessionKey)
-	b.mu.Unlock()
+	r.bindSessionMCP(link, host, req.SessionKey)
+	r.mu.Unlock()
 
 	resetSession := req.ResetSession || cwdChanged || biliChanged
 	effectiveResume := req.ResumeSessionID
@@ -726,11 +239,11 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 			CompactPercent:    compactPercent,
 		}
 		if err := link.callRPC(protocol.MethodAgentPrompt, promptParams, nil); err == nil {
-			b.mu.Lock()
+			r.mu.Lock()
 			sess.cwd = effectiveCwd
 			sess.started = true
 			sess.billionContext = req.Member.BillionContext
-			b.mu.Unlock()
+			r.mu.Unlock()
 			return nil
 		} else if !missingRemoteSession(err) {
 			return err
@@ -758,13 +271,13 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		return err
 	}
 
-	b.mu.Lock()
+	r.mu.Lock()
 	sess.cwd = effectiveCwd
 	sess.started = true
 	sess.billionContext = req.Member.BillionContext
 	sess.requests = nil
 	sess.elicitations = nil
-	b.mu.Unlock()
+	r.mu.Unlock()
 
 	if contextEngine == acpservice.ContextEngineBuiltin {
 		var desc protocol.DescribeResult
@@ -814,46 +327,46 @@ func (b *Bridge) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 }
 
 // CancelMember cancels an active remote member turn and clears its pending inputs.
-func (b *Bridge) CancelMember(remote, sessionKey string) {
+func (r *Router) CancelMember(remote, sessionKey string) {
 	host := strings.TrimSpace(remote)
 	var topicID string
 	hadInputs := false
-	b.mu.Lock()
-	if sess := b.sessions[sessionKey]; sess != nil {
+	r.mu.Lock()
+	if sess := r.sessions[sessionKey]; sess != nil {
 		topicID = sess.topicID
 		hadInputs = len(sess.requests) > 0 || len(sess.elicitations) > 0
 		sess.requests = nil
 		sess.elicitations = nil
 	}
-	b.mu.Unlock()
-	if link := b.getLink(host); link != nil {
+	r.mu.Unlock()
+	if link := r.getLink(host); link != nil {
 		_ = link.callRPC(protocol.MethodAgentCancel, map[string]any{"id": sessionKey}, nil)
 	}
-	if hadInputs && topicID != "" && b.opts.OnInputChanged != nil {
-		b.opts.OnInputChanged(topicID)
+	if hadInputs && topicID != "" && r.opts.OnInputChanged != nil {
+		r.opts.OnInputChanged(topicID)
 	}
 }
 
 // CloseMember closes a remote member session and removes its MCP binding.
-func (b *Bridge) CloseMember(remote, sessionKey string) {
+func (r *Router) CloseMember(remote, sessionKey string) {
 	host := strings.TrimSpace(remote)
 	var topicID string
 	hadInputs := false
-	b.mu.Lock()
-	if router := b.routers[host]; router != nil {
+	r.mu.Lock()
+	if router := r.routers[host]; router != nil {
 		router.Bind(sessionKey, nil)
 	}
-	if sess := b.sessions[sessionKey]; sess != nil && sess.host == host {
+	if sess := r.sessions[sessionKey]; sess != nil && sess.host == host {
 		topicID = sess.topicID
 		hadInputs = len(sess.requests) > 0 || len(sess.elicitations) > 0
-		delete(b.sessions, sessionKey)
+		delete(r.sessions, sessionKey)
 	}
-	b.mu.Unlock()
-	if link := b.getLink(host); link != nil {
+	r.mu.Unlock()
+	if link := r.getLink(host); link != nil {
 		_ = link.callRPC(protocol.MethodAgentClose, map[string]any{"id": sessionKey}, nil)
 	}
-	if hadInputs && topicID != "" && b.opts.OnInputChanged != nil {
-		b.opts.OnInputChanged(topicID)
+	if hadInputs && topicID != "" && r.opts.OnInputChanged != nil {
+		r.opts.OnInputChanged(topicID)
 	}
 }
 
@@ -867,8 +380,8 @@ func remoteWorktreePath(repoRoot, topicID, handle string) (wtPath, branch string
 	return root + "/.codebay-worktrees/" + shortTopic + "-" + token, "cb/" + shortTopic + "/" + token
 }
 
-func (b *Bridge) NonGitDirectory(ctx context.Context, remote, dir string) bool {
-	client, err := b.ensureLink(ctx, remote)
+func (r *Router) NonGitDirectory(ctx context.Context, remote, dir string) bool {
+	client, err := r.ensureLink(ctx, remote)
 	if err != nil || client == nil {
 		return false
 	}
@@ -879,8 +392,8 @@ func (b *Bridge) NonGitDirectory(ctx context.Context, remote, dir string) bool {
 
 // EnsureWorktree creates or reuses an isolated git worktree on the remote host
 // using POSIX path semantics.
-func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, handle string) (string, string, string, error) {
-	link, err := b.ensureLink(ctx, remote)
+func (r *Router) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, handle string) (string, string, string, error) {
+	link, err := r.ensureLink(ctx, remote)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -950,8 +463,8 @@ func (b *Bridge) EnsureWorktree(ctx context.Context, remote, repoDir, topicID, h
 }
 
 // RemoveWorktree plans and applies a worktree removal on the remote host.
-func (b *Bridge) RemoveWorktree(ctx context.Context, remote, repoRoot, wtPath string, force bool) error {
-	link, err := b.ensureLink(ctx, remote)
+func (r *Router) RemoveWorktree(ctx context.Context, remote, repoRoot, wtPath string, force bool) error {
+	link, err := r.ensureLink(ctx, remote)
 	if err != nil {
 		return err
 	}
@@ -973,11 +486,11 @@ func (b *Bridge) RemoveWorktree(ctx context.Context, remote, repoRoot, wtPath st
 
 // PendingInputs returns non-expired pending approval/elicitation heads for a
 // remote channel session.
-func (b *Bridge) PendingInputs(sessionKey string) []acpservice.PendingInput {
+func (r *Router) PendingInputs(sessionKey string) []acpservice.PendingInput {
 	now := time.Now()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	sess := b.sessions[sessionKey]
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess := r.sessions[sessionKey]
 	if sess == nil {
 		return nil
 	}
@@ -999,21 +512,21 @@ func (b *Bridge) PendingInputs(sessionKey string) []acpservice.PendingInput {
 
 // Approve forwards agent.approve to the remote daemon when raw targets a known
 // remote channel session.
-func (b *Bridge) Approve(ctx context.Context, raw json.RawMessage) (bool, any, error) {
+func (r *Router) Approve(ctx context.Context, raw json.RawMessage) (bool, any, error) {
 	var p acpservice.ApproveParams
 	if json.Unmarshal(raw, &p) != nil || p.ID == "" {
 		return false, nil, nil
 	}
-	b.mu.Lock()
-	sess := b.sessions[p.ID]
+	r.mu.Lock()
+	sess := r.sessions[p.ID]
 	if sess == nil || sess.host == "" {
-		b.mu.Unlock()
+		r.mu.Unlock()
 		return false, nil, nil
 	}
 	host, topicID, attempt := sess.host, sess.topicID, sess.attempt
-	b.mu.Unlock()
+	r.mu.Unlock()
 
-	link, err := b.ensureLink(ctx, host)
+	link, err := r.ensureLink(ctx, host)
 	if err != nil {
 		return true, nil, err
 	}
@@ -1021,21 +534,21 @@ func (b *Bridge) Approve(ctx context.Context, raw json.RawMessage) (bool, any, e
 	if err := link.callRPC(protocol.MethodAgentApprove, p, &res); err != nil {
 		return true, nil, err
 	}
-	b.mu.Lock()
-	if sess := b.sessions[p.ID]; sess != nil {
+	r.mu.Lock()
+	if sess := r.sessions[p.ID]; sess != nil {
 		sess.requests = removePendingInput(sess.requests, p.RequestID)
 	}
-	b.mu.Unlock()
-	if b.opts.OnEvent != nil {
+	r.mu.Unlock()
+	if r.opts.OnEvent != nil {
 		closedPayload, _ := json.Marshal(map[string]any{
 			"id":              p.ID,
 			"request_id":      p.RequestID,
 			"channel_attempt": attempt,
 		})
-		b.opts.OnEvent(protocol.EventChannelInputClosed, json.RawMessage(closedPayload))
+		r.opts.OnEvent(protocol.EventChannelInputClosed, json.RawMessage(closedPayload))
 	}
-	if topicID != "" && b.opts.OnInputChanged != nil {
-		b.opts.OnInputChanged(topicID)
+	if topicID != "" && r.opts.OnInputChanged != nil {
+		r.opts.OnInputChanged(topicID)
 	}
 	if res == nil {
 		res = map[string]bool{"ok": true}
@@ -1045,21 +558,21 @@ func (b *Bridge) Approve(ctx context.Context, raw json.RawMessage) (bool, any, e
 
 // Elicit forwards agent.elicit to the remote daemon when raw targets a known
 // remote channel session.
-func (b *Bridge) Elicit(ctx context.Context, raw json.RawMessage) (bool, any, error) {
+func (r *Router) Elicit(ctx context.Context, raw json.RawMessage) (bool, any, error) {
 	var p acpservice.ElicitParams
 	if json.Unmarshal(raw, &p) != nil || p.ID == "" {
 		return false, nil, nil
 	}
-	b.mu.Lock()
-	sess := b.sessions[p.ID]
+	r.mu.Lock()
+	sess := r.sessions[p.ID]
 	if sess == nil || sess.host == "" {
-		b.mu.Unlock()
+		r.mu.Unlock()
 		return false, nil, nil
 	}
 	host, topicID, attempt := sess.host, sess.topicID, sess.attempt
-	b.mu.Unlock()
+	r.mu.Unlock()
 
-	link, err := b.ensureLink(ctx, host)
+	link, err := r.ensureLink(ctx, host)
 	if err != nil {
 		return true, nil, err
 	}
@@ -1067,21 +580,21 @@ func (b *Bridge) Elicit(ctx context.Context, raw json.RawMessage) (bool, any, er
 	if err := link.callRPC(protocol.MethodAgentElicit, p, &res); err != nil {
 		return true, nil, err
 	}
-	b.mu.Lock()
-	if sess := b.sessions[p.ID]; sess != nil {
+	r.mu.Lock()
+	if sess := r.sessions[p.ID]; sess != nil {
 		sess.elicitations = removePendingInput(sess.elicitations, p.RequestID)
 	}
-	b.mu.Unlock()
-	if b.opts.OnEvent != nil {
+	r.mu.Unlock()
+	if r.opts.OnEvent != nil {
 		closedPayload, _ := json.Marshal(map[string]any{
 			"id":              p.ID,
 			"request_id":      p.RequestID,
 			"channel_attempt": attempt,
 		})
-		b.opts.OnEvent(protocol.EventChannelInputClosed, json.RawMessage(closedPayload))
+		r.opts.OnEvent(protocol.EventChannelInputClosed, json.RawMessage(closedPayload))
 	}
-	if topicID != "" && b.opts.OnInputChanged != nil {
-		b.opts.OnInputChanged(topicID)
+	if topicID != "" && r.opts.OnInputChanged != nil {
+		r.opts.OnInputChanged(topicID)
 	}
 	if res == nil {
 		res = map[string]bool{"ok": true}
@@ -1090,8 +603,8 @@ func (b *Bridge) Elicit(ctx context.Context, raw json.RawMessage) (bool, any, er
 }
 
 // CaptureSnapshot captures a git-tree checkpoint on the remote host.
-func (b *Bridge) CaptureSnapshot(ctx context.Context, remote, dir string) string {
-	link, err := b.ensureLink(ctx, remote)
+func (r *Router) CaptureSnapshot(ctx context.Context, remote, dir string) string {
+	link, err := r.ensureLink(ctx, remote)
 	if err != nil || link == nil {
 		return ""
 	}
@@ -1105,8 +618,8 @@ func (b *Bridge) CaptureSnapshot(ctx context.Context, remote, dir string) string
 }
 
 // RevertSnapshot restores a git-tree checkpoint on the remote host.
-func (b *Bridge) RevertSnapshot(ctx context.Context, remote, dir, treeHash string) (string, error) {
-	link, err := b.ensureLink(ctx, remote)
+func (r *Router) RevertSnapshot(ctx context.Context, remote, dir, treeHash string) (string, error) {
+	link, err := r.ensureLink(ctx, remote)
 	if err != nil {
 		return "", err
 	}
@@ -1120,8 +633,8 @@ func (b *Bridge) RevertSnapshot(ctx context.Context, remote, dir, treeHash strin
 }
 
 // DiffSnapshot computes a unified diff between snapshots on the remote host.
-func (b *Bridge) DiffSnapshot(ctx context.Context, remote, dir, fromTree, toTree string) (string, error) {
-	link, err := b.ensureLink(ctx, remote)
+func (r *Router) DiffSnapshot(ctx context.Context, remote, dir, fromTree, toTree string) (string, error) {
+	link, err := r.ensureLink(ctx, remote)
 	if err != nil {
 		return "", err
 	}
@@ -1135,8 +648,8 @@ func (b *Bridge) DiffSnapshot(ctx context.Context, remote, dir, fromTree, toTree
 }
 
 // PreviewFile reads a bounded, root-confined file preview on the remote host.
-func (b *Bridge) PreviewFile(ctx context.Context, remote string, req files.PreviewRequest) (files.Preview, error) {
-	link, err := b.ensureLink(ctx, remote)
+func (r *Router) PreviewFile(ctx context.Context, remote string, req files.PreviewRequest) (files.Preview, error) {
+	link, err := r.ensureLink(ctx, remote)
 	if err != nil {
 		return files.Preview{}, err
 	}
@@ -1151,8 +664,8 @@ func (b *Bridge) PreviewFile(ctx context.Context, remote string, req files.Previ
 }
 
 // QuotaSnapshot queries built-in and custom quota snapshots on the remote host.
-func (b *Bridge) QuotaSnapshot(ctx context.Context, remote string, custom []quota.CustomSource, force bool) (quota.SnapshotResult, error) {
-	link, err := b.ensureLink(ctx, remote)
+func (r *Router) QuotaSnapshot(ctx context.Context, remote string, custom []quota.CustomSource, force bool) (quota.SnapshotResult, error) {
+	link, err := r.ensureLink(ctx, remote)
 	if err != nil {
 		return quota.SnapshotResult{}, err
 	}
@@ -1177,8 +690,8 @@ func (b *Bridge) QuotaSnapshot(ctx context.Context, remote string, custom []quot
 }
 
 // QuotaTest runs a live one-shot custom relay probe on the remote host.
-func (b *Bridge) QuotaTest(ctx context.Context, remote string, src quota.CustomSource) (quota.ProviderSnapshot, error) {
-	link, err := b.ensureLink(ctx, remote)
+func (r *Router) QuotaTest(ctx context.Context, remote string, src quota.CustomSource) (quota.ProviderSnapshot, error) {
+	link, err := r.ensureLink(ctx, remote)
 	if err != nil {
 		return quota.ProviderSnapshot{}, err
 	}

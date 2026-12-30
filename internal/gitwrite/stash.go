@@ -4,22 +4,15 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // Stash is one entry of the stash list.
-type Stash struct {
-	// Ref is git's name for the entry, e.g. "stash@{0}".
-	Ref string
-	// Message is the description git stored with it.
-	Message string
-}
+type Stash = protocol.GitStash
 
 // StashPushOptions configures a stash push.
-type StashPushOptions struct {
-	Message          string
-	IncludeUntracked bool
-	Paths            []string
-}
+type StashPushOptions = protocol.GitStashPushOptions
 
 // StashPush stashes the tracked changes, with an optional description. Untracked
 // files are left where they are: stashing them is a different request.

@@ -38,7 +38,11 @@ func EventPolicy(typ string) EventVisibility {
 	case EventQuotaChanged:
 		return EventVisibility{RequiredScope: ScopeQuotaRead, Known: true}
 	case EventSettingsChanged, EventProjectsChanged, EventWorkspaceChanged,
-		EventTabsChanged, EventDiffnotesChanged:
+		EventTabsChanged, EventDiffnotesChanged,
+		EventHostStatus, EventHostProgress, EventHostAuthRequired,
+		EventHostAuthFailed, EventHostAuthResolved, EventHostAuthClosed,
+		EventHostLog, EventLSPDiagnostics, EventLSPStatus, EventLSPInstall,
+		EventVFSStatusChanged:
 		return EventVisibility{LocalOnly: true, Known: true}
 	}
 	switch {

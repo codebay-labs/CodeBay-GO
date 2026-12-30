@@ -129,6 +129,7 @@ func lazyHarness(t *testing.T) (*lazyFake, *App, projects.Project) {
 	t.Cleanup(transport.closeAll)
 	a := &App{}
 	a.remotes = map[string]*remoteBackend{"h": {host: "h", transport: transport, staleChecked: true}}
+	wireTestHostRoute(a)
 	return fake, a, projects.Project{ID: "p1", Path: "/srv/xiaoduo", Remote: "h"}
 }
 

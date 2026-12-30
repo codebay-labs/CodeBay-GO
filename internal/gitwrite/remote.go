@@ -3,31 +3,21 @@ package gitwrite
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // PushOptions is one push. An empty Remote and Branch pushes the current branch
 // to its configured upstream, which is the case git answers with "no configured
 // push destination". TargetBranch, when set alongside Branch (or HEAD), pushes
 // using the explicit refspec "<source>:<target>".
-type PushOptions struct {
-	Remote, Branch string
-	TargetBranch   string
-	SetUpstream    bool
-	// ForceWithLease is the only force offered: a bare --force can overwrite work
-	// on the remote that this repository never saw.
-	ForceWithLease bool
-	Tags           bool
-}
+type PushOptions = protocol.GitPushOptions
 
 // PullOptions is one pull. Rebase picks --rebase over --no-rebase; Autostash
 // stashes a dirty worktree around the operation instead of refusing it.
-type PullOptions struct {
-	Remote, Branch string
-	Rebase         bool
-	Autostash      bool
-}
+type PullOptions = protocol.GitPullOptions
 
 // networkGate is the gate a network command holds. It is separate from the
 // repository's own gate, so a push waiting on a remote does not park every stage
@@ -115,6 +105,64 @@ func (w *Writer) Pull(ctx context.Context, directory string, opt PullOptions) (R
 			return classifyPull(err, opt.Rebase)
 		}
 		result.Detail = summaryLine(output)
+		return nil
+	})
+	return result, err
+}
+
+// SetUpstream configures branch tracking for localBranch (HEAD when empty)
+// against remote/branch. It writes the branch configuration directly, so it
+// works before the remote-tracking ref exists locally, the same state a push
+// with --set-upstream leaves behind.
+func (w *Writer) SetUpstream(
+	ctx context.Context, directory, remote, branch, localBranch string,
+) (Result, error) {
+	result := Result{}
+	remote = strings.TrimSpace(remote)
+	branch = strings.TrimSpace(branch)
+	localBranch = strings.TrimSpace(localBranch)
+	if remote == "" || branch == "" {
+		return result, fmt.Errorf("%w: remote and branch are required", ErrInvalidOption)
+	}
+	if err := checkRemote(remote); err != nil {
+		return result, err
+	}
+	err := w.inRepository(ctx, directory, func(repo repository) error {
+		if err := w.checkBranchName(ctx, repo.root, branch); err != nil {
+			return err
+		}
+		if localBranch == "" {
+			output, err := w.query(ctx, repo.root, "symbolic-ref", "--short", "-q", "HEAD")
+			if err != nil {
+				return err
+			}
+			localBranch = strings.TrimSpace(output.Stdout)
+			if output.Status != 0 || localBranch == "" {
+				return ErrNoHead
+			}
+		}
+		if err := w.checkBranchName(ctx, repo.root, localBranch); err != nil {
+			return err
+		}
+		if !w.branchExists(ctx, repo.root, localBranch) {
+			return fmt.Errorf("%w: branch %q", ErrUnknownRevision, localBranch)
+		}
+		output, err := w.query(ctx, repo.root, "remote", "get-url", remote)
+		if err != nil {
+			return err
+		}
+		if output.Status != 0 {
+			return fmt.Errorf("%w: remote %q", ErrUnknownRevision, remote)
+		}
+		if _, err := w.write(ctx, repo.root, "config",
+			"branch."+localBranch+".remote", remote); err != nil {
+			return err
+		}
+		if _, err := w.write(ctx, repo.root, "config",
+			"branch."+localBranch+".merge", "refs/heads/"+branch); err != nil {
+			return err
+		}
+		result.Detail = localBranch + " -> " + remote + "/" + branch
 		return nil
 	})
 	return result, err

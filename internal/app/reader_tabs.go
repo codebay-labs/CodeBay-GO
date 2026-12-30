@@ -1,14 +1,11 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -16,6 +13,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/lsp"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -428,7 +426,9 @@ func (a *App) loadExternalReader(tab *readerTab) {
 		return
 	}
 	go func() {
-		data, err := os.ReadFile(path)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		text, err := a.readExternalText(ctx, path)
 		a.post(func() {
 			tab.loading = false
 			tab.loaded = true
@@ -438,7 +438,7 @@ func (a *App) loadExternalReader(tab *readerTab) {
 			if err != nil {
 				tab.errText = err.Error()
 			} else {
-				tab.text = externalText(path, data)
+				tab.text = text
 				tab.errText = ""
 			}
 			if a.readerActive == tab {
@@ -448,28 +448,6 @@ func (a *App) loadExternalReader(tab *readerTab) {
 			}
 		})
 	}()
-}
-
-// externalText turns a file read from outside the project into the reader's
-// text, with the same ceilings the project reader applies.
-// ponytail: reads the whole file before trimming; stream it if a GOROOT file
-// ever proves too large.
-func externalText(path string, data []byte) files.Text {
-	full := len(data)
-	truncated := false
-	if len(data) > files.MaxTextBytes {
-		data = data[:files.MaxTextBytes]
-		truncated = true
-	}
-	binary := bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
-	return files.Text{
-		Path:      path,
-		Text:      string(data),
-		Binary:    binary,
-		Truncated: truncated,
-		Bytes:     full,
-		Lines:     1 + strings.Count(string(data), "\n"),
-	}
 }
 
 // loadReaderImage decodes a tab's picture; dir is the project root, empty for
@@ -482,13 +460,13 @@ func (a *App) loadReaderImage(tab *readerTab, dir string) {
 	var data []byte
 	var err error
 	if dir != "" && !tab.external {
-		if p, ok := a.project(tab.projectID); ok && p.Remote != "" {
-			data, err = a.readRemoteImage(p, tab.path)
+		if p, ok := a.project(tab.projectID); ok {
+			data, err = a.readProjectImage(p, tab.path)
 		} else {
-			data, err = os.ReadFile(path)
+			err = errProjectUnavailable
 		}
 	} else {
-		data, err = os.ReadFile(path)
+		data, err = a.readExternalFileBytes(context.Background(), path)
 	}
 	if err != nil {
 		a.post(func() {
@@ -520,19 +498,42 @@ func (a *App) loadReaderImage(tab *readerTab, dir string) {
 	})
 }
 
-// readRemoteImage fetches a picture's bytes over the daemon: the base64 read
-// is the same payload an ACP image block rides.
-func (a *App) readRemoteImage(p projects.Project, rel string) ([]byte, error) {
-	if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
-		return nil, err
+// readProjectImage fetches a project picture's bytes over the daemon: the
+// base64 read is the same payload an ACP image block rides. Local and remote
+// projects share the path so neither falls back to this machine's disk.
+func (a *App) readProjectImage(p projects.Project, rel string) ([]byte, error) {
+	return a.readProjectImageAt(p, p.Path, rel)
+}
+
+// readProjectImageAt is readProjectImage rooted at directory instead of the
+// project root, for Agent tabs whose workspace can be a subdirectory or
+// worktree of the project.
+func (a *App) readProjectImageAt(p projects.Project, directory, rel string) ([]byte, error) {
+	if p.Remote != "" {
+		if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
+			return nil, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	b64, err := a.filesForProject(p).ReadBase64(ctx, p.Path, rel)
-	if err != nil {
+	b64, err := a.filesForProject(p).ReadBase64(ctx, directory, rel)
+	if err == nil {
+		return base64.StdEncoding.DecodeString(b64)
+	}
+	if !isPayloadTooLarge(err) {
 		return nil, err
 	}
-	return base64.StdEncoding.DecodeString(b64)
+	// A full-resolution answer would overflow one frame: ask the daemon for its
+	// bounded preview rendering of the same picture instead of touching disk.
+	var preview files.Preview
+	params := map[string]any{"host": p.Remote, "roots": []string{directory}, "path": rel}
+	if perr := a.daemonCall(ctx, protocol.MethodFilesPreview, params, &preview); perr != nil {
+		return nil, mapFilesError(perr)
+	}
+	if preview.Kind != "image" || preview.Data == "" {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(preview.Data)
 }
 
 // readerTabOpen reports whether tab is still in the strip.

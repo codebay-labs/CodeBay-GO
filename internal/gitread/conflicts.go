@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/codebay-labs/codebay-go/internal/gitx"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // ErrUnsupported reports a read this layer declines to make rather than answer
@@ -17,11 +18,7 @@ var ErrUnsupported = errors.New("gitread: unsupported read")
 // common ancestor, stage 2 ours, stage 3 theirs. A side that has no entry — a
 // file added on one branch and edited on the other, or deleted on one — is nil,
 // which is a normal shape of a conflict rather than a failure.
-type ConflictVersions struct {
-	Path string
-	// Base, Ours and Theirs are the file's contents at that stage.
-	Base, Ours, Theirs []byte
-}
+type ConflictVersions = protocol.GitConflictVersions
 
 // ConflictVersions reads all three sides in one call, so the resolver is handed
 // a whole conflict rather than a race against somebody else's add.

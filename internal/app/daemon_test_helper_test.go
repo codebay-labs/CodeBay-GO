@@ -14,6 +14,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/diffnotes"
 	"github.com/codebay-labs/codebay-go/internal/diffnotesapi"
+	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/filesapi"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -93,6 +95,36 @@ func closeTestDaemons() {
 		}
 	}
 	testDaemons = map[string]*testDaemon{}
+}
+
+// wireTestHostRoute installs a localRPCFn that mimics the daemon's host
+// router: a non-empty host forwards the call over that host's injected
+// transport, while an empty host reaches the in-process daemon. Tests that
+// build an App literal with a fake remote backend call this so files.* keeps
+// crossing the fake wire instead of falling through to the local daemon.
+func wireTestHostRoute(a *App) {
+	prev := a.localRPCFn
+	a.localRPCFn = func(ctx context.Context, method string, params, out any) error {
+		host := ""
+		if m, ok := params.(map[string]any); ok {
+			host, _ = m["host"].(string)
+		}
+		if host != "" {
+			b := a.remoteBackendFor(host)
+			if b == nil || b.transport == nil {
+				return protocol.Errorf(protocol.CodeHostUnavailable, "host %q is not connected", host)
+			}
+			return b.transport.rpc(ctx, method, params, out)
+		}
+		if prev != nil {
+			return prev(ctx, method, params, out)
+		}
+		fn, _ := testLocalRPCFactory()
+		if fn == nil {
+			return errLocalDaemonUnavailable
+		}
+		return fn(ctx, method, params, out)
+	}
 }
 
 // testDaemon is a minimal in-process control plane registering the desktop
@@ -178,11 +210,28 @@ func newTestDaemon(dir string) (*testDaemon, error) {
 	reg.RegisterWithMeta(protocol.MethodAgentsScan, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agentsAPI.Scan)
 	reg.RegisterWithMeta(protocol.MethodAgentsResolve, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agentsAPI.Resolve)
 
+	filesAPI := filesapi.New(files.New())
+	reg.RegisterWithMeta(protocol.MethodFilesList, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.List)
+	reg.RegisterWithMeta(protocol.MethodFilesListDir, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.ListDir)
+	reg.RegisterWithMeta(protocol.MethodFilesSearch, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Search)
+	reg.RegisterWithMeta(protocol.MethodFilesRead, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Read)
+	reg.RegisterWithMeta(protocol.MethodFilesWrite, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Write)
+	reg.RegisterWithMeta(protocol.MethodFilesStat, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Stat)
+	reg.RegisterWithMeta(protocol.MethodFilesRemove, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Remove)
+	reg.RegisterWithMeta(protocol.MethodFilesRename, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Rename)
+	reg.RegisterWithMeta(protocol.MethodFilesMkdir, rpc.ScopedMeta(true, true, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Mkdir)
+	reg.RegisterWithMeta(protocol.MethodFilesCopy, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Copy)
+	reg.RegisterWithMeta(protocol.MethodFilesPreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Preview)
+
 	d := &testDaemon{reg: reg, index: index, dir: indexDir, quotaDir: dir}
 	d.cache = newTestCacheStub()
 	d.registerCache(reg)
 	d.registerQuota(reg)
 	registerTestAI(reg, dir)
+	if err := reg.ValidateAllMeta(); err != nil {
+		_ = os.RemoveAll(indexDir)
+		return nil, err
+	}
 	return d, nil
 }
 

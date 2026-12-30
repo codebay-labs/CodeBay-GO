@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/gitx"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // BlameLimit bounds a blame read: a huge generated file would otherwise be read
@@ -14,16 +15,7 @@ import (
 const BlameLimit = 16 * 1024 * 1024
 
 // BlameLine is who last touched one line and in which commit.
-type BlameLine struct {
-	// Line is 1-based, as git prints it.
-	Line int
-	Hash string
-	// Author is the name the commit was written with, not the current one.
-	Author string
-	Time   time.Time
-	// Summary is the commit subject: one line, already trimmed by git.
-	Summary string
-}
+type BlameLine = protocol.GitBlameLine
 
 // Blame is who last touched each line of a file. path is relative to
 // repositoryRoot.

@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // Branch is one row of a branch table.
@@ -12,29 +14,7 @@ import (
 // Assembled rather than read: the metadata is one for-each-ref and the checkout
 // comes from the worktree table — %(worktreepath) would raise the floor to git
 // 2.31 for nothing.
-type Branch struct {
-	// Name is short: "feat/login" locally, "origin/feat/login" for a remote.
-	Name string
-	// Remote is true for a remote-tracking branch.
-	Remote bool
-	// Upstream is as git names it, "origin/main". The name rather than a flag,
-	// because updating the branch goes through it.
-	Upstream string
-	// UpstreamGone reports that the upstream was deleted on the remote.
-	UpstreamGone bool
-	Ahead        int
-	Behind       int
-	// Subject is the commit this branch points at.
-	Subject string
-	// CommittedAt is nil when git printed no parseable date.
-	CommittedAt *time.Time
-	// CheckedOutAt is the worktree holding the branch, empty when none does. git
-	// allows a branch in exactly one worktree, so this also answers "can I check
-	// this out here".
-	CheckedOutAt string
-	// MergedIntoTarget is what makes deleting the branch safe.
-	MergedIntoTarget bool
-}
+type Branch = protocol.GitBranch
 
 // BranchFormat is the for-each-ref format: six NUL-separated fields.
 //
@@ -113,11 +93,7 @@ func ParseBranches(text string, worktrees []Worktree, merged []string) []Branch 
 }
 
 // UpstreamTrack is the parsed %(upstream:track) value.
-type UpstreamTrack struct {
-	Ahead  int
-	Behind int
-	Gone   bool
-}
+type UpstreamTrack = protocol.GitUpstreamTrack
 
 // ParseUpstreamTrack reads %(upstream:track), whose only shapes are the empty
 // string, "[ahead N]", "[behind N]", "[ahead N, behind M]" and "[gone]". An

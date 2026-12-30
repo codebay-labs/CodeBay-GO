@@ -1,6 +1,6 @@
 //go:build windows
 
-package remotessh
+package hostrouter
 
 import (
 	"os/exec"

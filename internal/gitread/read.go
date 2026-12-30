@@ -16,6 +16,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitx"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 const (
@@ -191,14 +192,7 @@ func UntrackedLines(path string) (lines *int, binary bool) {
 
 // FilePatchOptions tunes a patch read. The zero value is exactly what FilePatch
 // asks for, so a caller with no opinion passes it as it is.
-type FilePatchOptions struct {
-	// IgnoreWhitespace compares lines with all their whitespace removed, so a
-	// re-indent is not a change.
-	IgnoreWhitespace bool
-	// ContextLines is how many unchanged lines each hunk keeps around a change.
-	// Zero means git's default of three.
-	ContextLines int
-}
+type FilePatchOptions = protocol.GitFilePatchOptions
 
 // FilePatch is one row's patch, with git's default context and whitespace.
 // Staged is index-against-HEAD and unstaged worktree-against-index, so a

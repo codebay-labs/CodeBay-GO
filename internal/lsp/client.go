@@ -84,6 +84,11 @@ func (c *Client) Err() error {
 	return c.err
 }
 
+// Done is closed when the connection ends, either because the server exited or
+// because the client was closed. A caller that wants to notice an unexpected
+// exit watches it and then reads Err.
+func (c *Client) Done() <-chan struct{} { return c.done }
+
 // Call sends a request and waits for its answer.
 func (c *Client) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	c.mu.Lock()
@@ -567,6 +572,19 @@ func (c *Client) Rename(ctx context.Context, uri string, pos Position, newName s
 func (c *Client) Formatting(ctx context.Context, uri string, options FormattingOptions) ([]TextEdit, error) {
 	raw, err := c.Call(ctx, "textDocument/formatting", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
+		"options":      options,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseFormatting(raw), nil
+}
+
+// RangeFormatting asks for edits that format a range of the document.
+func (c *Client) RangeFormatting(ctx context.Context, uri string, at Range, options FormattingOptions) ([]TextEdit, error) {
+	raw, err := c.Call(ctx, "textDocument/rangeFormatting", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"range":        at,
 		"options":      options,
 	})
 	if err != nil {

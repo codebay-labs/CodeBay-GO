@@ -60,16 +60,21 @@ func TestAgentAddFilesRemoteImageRidesAsImageBlock(t *testing.T) {
 		projectList: []projects.Project{project},
 		remotes:     map[string]*remoteBackend{"cc": {host: "cc", transport: transport}},
 	}
+	wireTestHostRoute(a)
 	tab := &Tab{ID: "t1", ProjectID: "p1"}
 	a.agentAddFiles(tab, []string{"/srv/keban/pic.png"})
 	deadline := time.Now().Add(3 * time.Second)
-	for len(tab.agentAttachments) == 0 && time.Now().Before(deadline) {
+	var atts []agentAttachment
+	for len(atts) == 0 && time.Now().Before(deadline) {
+		a.stateMu.Lock()
+		atts = append([]agentAttachment(nil), tab.agentAttachments...)
+		a.stateMu.Unlock()
 		time.Sleep(10 * time.Millisecond)
 	}
-	if len(tab.agentAttachments) != 1 {
+	if len(atts) != 1 {
 		t.Fatal("the remote picture never arrived as an attachment")
 	}
-	att := tab.agentAttachments[0]
+	att := atts[0]
 	if !att.IsImage || att.MimeType != "image/png" || att.Data != base64.StdEncoding.EncodeToString(png) {
 		t.Fatalf("attachment = %+v, want an image block payload", att)
 	}

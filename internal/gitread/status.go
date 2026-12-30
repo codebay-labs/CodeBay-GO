@@ -2,20 +2,22 @@ package gitread
 
 import (
 	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // ChangeKind is what happened to a file.
-type ChangeKind string
+type ChangeKind = protocol.GitChangeKind
 
 const (
-	Modified    ChangeKind = "modified"
-	Added       ChangeKind = "added"
-	Deleted     ChangeKind = "deleted"
-	Renamed     ChangeKind = "renamed"
-	Copied      ChangeKind = "copied"
-	TypeChanged ChangeKind = "typeChanged"
-	Unmerged    ChangeKind = "unmerged"
-	Untracked   ChangeKind = "untracked"
+	Modified    = protocol.GitChangeModified
+	Added       = protocol.GitChangeAdded
+	Deleted     = protocol.GitChangeDeleted
+	Renamed     = protocol.GitChangeRenamed
+	Copied      = protocol.GitChangeCopied
+	TypeChanged = protocol.GitChangeTypeChanged
+	Unmerged    = protocol.GitChangeUnmerged
+	Untracked   = protocol.GitChangeUntracked
 )
 
 func kindOf(character byte) (ChangeKind, bool) {
@@ -42,59 +44,23 @@ func kindOf(character byte) (ChangeKind, bool) {
 
 // Area is a property of the change, not a grouping of unique paths: one path can
 // be staged and edited again. The order here is the order a list draws.
-type Area int
+type Area = protocol.GitArea
 
 const (
-	Conflicted Area = iota
-	Staged
-	Unstaged
-	UntrackedArea
+	Conflicted    = protocol.GitAreaConflicted
+	Staged        = protocol.GitAreaStaged
+	Unstaged      = protocol.GitAreaUnstaged
+	UntrackedArea = protocol.GitAreaUntracked
 )
 
-// IsIndexSide reports whether the patch is the index's rather than the
-// worktree's.
-func (a Area) IsIndexSide() bool { return a == Staged }
-
 // FileChange is one row: a path in one area.
-type FileChange struct {
-	// Path is relative to the repository root, as git prints it.
-	Path string
-	// OriginalPath is set only for a rename or a copy.
-	OriginalPath string
-	Kind         ChangeKind
-	Area         Area
-	// Added and Removed are nil when git did not say: a binary file, or an
-	// untracked one too large to count.
-	Added   *int
-	Removed *int
-	Binary  bool
-}
+type FileChange = protocol.GitFileChange
 
 // Status is what a status --porcelain=v2 read said.
-type Status struct {
-	// Branch is empty when HEAD is detached.
-	Branch string
-	// DetachedOID is the commit hash reported by branch.oid (empty on unborn HEAD).
-	DetachedOID string
-	// Upstream is the configured upstream ref (e.g. "origin/main"), empty if unset.
-	Upstream string
-	// Ahead and Behind are how far HEAD drifted from Upstream.
-	Ahead  int
-	Behind int
-	// RepositoryRoot is git's answer, which differs when the project is a
-	// subdirectory of a monorepo.
-	RepositoryRoot string
-	Changes        []FileChange
-}
+type Status = protocol.GitStatus
 
 // NumstatEntry is one file's line counts as --numstat reports them.
-type NumstatEntry struct {
-	// Added and Removed are nil for a binary file, which prints "-" in both
-	// columns.
-	Added   *int
-	Removed *int
-	Binary  bool
-}
+type NumstatEntry = protocol.GitNumstatEntry
 
 // ParseStatus parses git status --porcelain=v2 --branch -z.
 //

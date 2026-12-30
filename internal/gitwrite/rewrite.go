@@ -11,26 +11,22 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/giteditor"
 	"github.com/codebay-labs/codebay-go/internal/gitx"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // ResetMode is how much of a reset the user asked for: soft keeps the changes
 // staged, mixed unstages them, hard throws them away.
-type ResetMode int
+type ResetMode = protocol.GitResetMode
 
 const (
-	ResetSoft ResetMode = iota
-	ResetMixed
-	ResetHard
+	ResetSoft  = protocol.GitResetSoft
+	ResetMixed = protocol.GitResetMixed
+	ResetHard  = protocol.GitResetHard
 )
 
 // RebaseEntry is one line of an interactive rebase plan. Message is the new
 // commit message used by reword and squash.
-type RebaseEntry struct {
-	Action  string
-	Hash    string
-	Subject string
-	Message string
-}
+type RebaseEntry = protocol.GitRebaseEntry
 
 // rebaseActions are the todo verbs this editor knows. The rest (exec, break,
 // label, reset, merge) are deliberately absent: they are commands in a file the

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
-	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
@@ -1378,100 +1377,19 @@ func sshOutputUntil(ctx context.Context, host, script, marker string) (string, e
 	}
 }
 
-// fileService is the project browser's surface: the local implementation reads
-// this machine, the remote one asks the server daemon over RPC.
-type fileService interface {
-	List(ctx context.Context, directory string) (files.Tree, error)
-	ListDir(ctx context.Context, directory, path string) ([]files.Entry, error)
-	Search(ctx context.Context, directory, query string, paths []string) (files.Matches, error)
-	Read(ctx context.Context, directory, path string) (files.Text, error)
-	ReadBase64(ctx context.Context, directory, path string) (string, error)
-	Write(ctx context.Context, directory, path, text string) error
-	Stat(ctx context.Context, directory, path string) (files.Info, error)
-	Remove(ctx context.Context, directory, path string) error
-	Rename(ctx context.Context, directory, from, to string) error
-	Mkdir(ctx context.Context, directory, path string) error
-	Copy(ctx context.Context, directory, from, to string) error
-}
-
+// filesFor resolves a project's file service. An unknown project fails closed:
+// the desktop has no project root to read on its own.
 func (a *App) filesFor(projectID string) fileService {
 	if p, ok := a.project(projectID); ok {
 		return a.filesForProject(p)
 	}
-	return files.New()
+	return unavailableFiles{err: fmt.Errorf("%s: %w", projectID, errProjectUnavailable)}
 }
 
+// filesForProject returns the RPC-backed file service for one project. Local
+// and remote projects share the adapter; only the host field differs.
 func (a *App) filesForProject(p projects.Project) fileService {
-	if p.Remote != "" {
-		if b := a.remoteBackendFor(p.Remote); b != nil {
-			return remoteFiles{b.transport}
-		}
-		// No tunnel yet: fail loud instead of reading the wrong machine.
-		return remoteFiles{}
-	}
-	return files.New()
-}
-
-type remoteFiles struct{ d *daemonTransport }
-
-func (r remoteFiles) List(ctx context.Context, dir string) (files.Tree, error) {
-	var out files.Tree
-	err := r.d.rpc(ctx, protocol.MethodFilesList, map[string]any{"directory": dir}, &out)
-	return out, err
-}
-
-func (r remoteFiles) ListDir(ctx context.Context, dir, path string) ([]files.Entry, error) {
-	var out []files.Entry
-	err := r.d.rpc(ctx, protocol.MethodFilesListDir, map[string]any{"directory": dir, "path": path}, &out)
-	return out, err
-}
-
-func (r remoteFiles) Search(ctx context.Context, dir, query string, paths []string) (files.Matches, error) {
-	var out files.Matches
-	err := r.d.rpc(ctx, protocol.MethodFilesSearch, map[string]any{"directory": dir, "query": query, "paths": paths}, &out)
-	return out, err
-}
-
-func (r remoteFiles) Read(ctx context.Context, dir, path string) (files.Text, error) {
-	var out files.Text
-	err := r.d.rpc(ctx, protocol.MethodFilesRead, map[string]any{"directory": dir, "path": path}, &out)
-	return out, err
-}
-
-func (r remoteFiles) Write(ctx context.Context, dir, path, text string) error {
-	return r.d.rpc(ctx, protocol.MethodFilesWrite, map[string]any{"directory": dir, "path": path, "text": text}, nil)
-}
-
-func (r remoteFiles) ReadBase64(ctx context.Context, dir, path string) (string, error) {
-	var out files.Text
-	err := r.d.rpc(ctx, protocol.MethodFilesRead, map[string]any{"directory": dir, "path": path, "base64": true}, &out)
-	return out.Data, err
-}
-
-func (r remoteFiles) Stat(ctx context.Context, dir, path string) (files.Info, error) {
-	var out files.Info
-	err := r.d.rpc(ctx, protocol.MethodFilesStat, map[string]any{"directory": dir, "path": path}, &out)
-	var pe *protocol.Error
-	if errors.As(err, &pe) && pe.Code == protocol.CodeNotFound {
-		return files.Info{}, files.ErrNotFound
-	}
-	return out, err
-}
-
-func (r remoteFiles) Remove(ctx context.Context, dir, path string) error {
-	return r.d.rpc(ctx, protocol.MethodFilesRemove, map[string]any{"directory": dir, "path": path}, nil)
-}
-
-func (r remoteFiles) Rename(ctx context.Context, dir, from, to string) error {
-	return r.d.rpc(ctx, protocol.MethodFilesRename, map[string]any{"directory": dir, "from": from, "to": to}, nil)
-}
-
-func (r remoteFiles) Mkdir(ctx context.Context, dir, path string) error {
-	return r.d.rpc(ctx, protocol.MethodFilesMkdir, map[string]any{"directory": dir, "path": path}, nil)
-}
-
-func (r remoteFiles) Copy(ctx context.Context, dir, from, to string) error {
-	return r.d.rpc(ctx, protocol.MethodFilesCopy, map[string]any{"directory": dir, "from": from, "to": to}, nil)
+	return daemonFiles{a: a, host: p.Remote}
 }
 
 // agentClientFor picks the control plane that owns the tab's session.

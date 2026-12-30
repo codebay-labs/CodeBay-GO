@@ -771,6 +771,8 @@ func (a *App) useDaemon() {
 		go a.restoreTabs()
 		a.restoreAgentTabs()
 		a.refreshDaemonStatus(false)
+		a.syncHostStates()
+		a.syncLSPStates()
 	}
 	if a.agentRPC == nil {
 		client, err := a.dialAgentFor(socket, func(ev protocol.Event) {
@@ -792,6 +794,8 @@ func (a *App) useDaemon() {
 							go a.syncAgentTabsFrom(client, "")
 							go a.probeDaemonChannels(client)
 							a.refreshDaemonStatus(false)
+							a.syncHostStates()
+							a.syncLSPStates()
 						})
 					} else if a.daemon != nil || a.agentRPC != nil {
 						a.markDaemonUnavailable(errors.New(t("与本地 Daemon 的连接已断开", "Lost connection to the local daemon")))

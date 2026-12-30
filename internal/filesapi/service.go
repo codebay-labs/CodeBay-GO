@@ -3,8 +3,10 @@ package filesapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -113,6 +115,10 @@ type writeParams struct {
 	Directory string `json:"directory"`
 	Path      string `json:"path"`
 	Text      string `json:"text"`
+	// Data carries the payload instead of Text; with Base64 set it is the
+	// base64 form used for binary attachments that cannot ride as UTF-8.
+	Data   string `json:"data,omitempty"`
+	Base64 bool   `json:"base64,omitempty"`
 }
 
 // Write answers files.write.
@@ -124,7 +130,17 @@ func (s *Service) Write(ctx context.Context, raw json.RawMessage) (any, error) {
 	if p.Directory == "" || p.Path == "" {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory and path are required")
 	}
-	if err := s.files.Write(ctx, p.Directory, p.Path, p.Text); err != nil {
+	text := p.Text
+	if p.Base64 {
+		decoded, err := base64.StdEncoding.DecodeString(p.Data)
+		if err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "data is not valid base64: %v", err)
+		}
+		text = string(decoded)
+	} else if p.Data != "" {
+		text = p.Data
+	}
+	if err := s.files.Write(ctx, p.Directory, p.Path, text); err != nil {
 		return nil, fileError(err)
 	}
 	return map[string]bool{"ok": true}, nil
@@ -244,6 +260,8 @@ func fileError(err error) error {
 		errors.Is(err, files.ErrInvalid), errors.Is(err, files.ErrNotAFile):
 		return protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
 	case errors.Is(err, files.ErrNotFound):
+		return protocol.Errorf(protocol.CodeNotFound, "%v", err)
+	case errors.Is(err, os.ErrNotExist):
 		return protocol.Errorf(protocol.CodeNotFound, "%v", err)
 	}
 	return err

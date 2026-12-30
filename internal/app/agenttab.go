@@ -2057,6 +2057,12 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 	if a.applyChannelAgentEvent(ev) {
 		return
 	}
+	if a.applyHostEvent(ev) {
+		return
+	}
+	if a.applyLSPEvent(ev) {
+		return
+	}
 	var id string
 	switch ev.Type {
 	case protocol.EventAgentSnapshot:

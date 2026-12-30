@@ -228,4 +228,29 @@ class MultiRouteTest {
         }
         assertTrue(transport.calls.isEmpty())
     }
+
+    @Test fun keyedWriteSurvivesLostReplyAcrossRoutes() = runBlocking {
+        val persisted = mutableSetOf<String>()
+        val attempts = mutableListOf<String>()
+        val transport = object : com.codebay.chat.core.KeyedTransport {
+            override suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue =
+                error("write without key")
+            override suspend fun callKeyed(bridge: Bridge, action: String, args: Map<String, Any?>, key: String): JValue {
+                assertEquals("send", action)
+                attempts.add(bridge.address)
+                persisted.add(key)
+                if (bridge.address == tailscale) throw IOException("reply lost")
+                return Json.parse("""{"ok":true}""")
+            }
+        }
+        val repo = ChatRepository(transport) {}
+        repo.updatePairing(Bridge.restore(tailscale, token),
+            listOf(PairRoute(PairRouteKind.Tailscale, tailscale), PairRoute(PairRouteKind.Relay, relay)),
+            RoutePreference.Auto, fingerprint)
+        repo.send(Route("g", "t"), "hello")
+        assertEquals(listOf(tailscale, relay), attempts)
+        assertEquals(1, persisted.size)
+        repo.send(Route("g", "t"), "hello")
+        assertEquals(2, persisted.size)
+    }
 }

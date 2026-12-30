@@ -1,9 +1,8 @@
 package com.codebay.chat.core
 
-import java.util.Base64
 
 object WorkspaceConstants {
-    const val MAX_UPLOAD_BYTES = 700 * 1024
+    const val MAX_UPLOAD_BYTES = 16 * 1024 * 1024
     const val MAX_AUTO_HOPS = 20
     const val DEFAULT_AUTO_HOPS = 6
     const val MAX_NAME_BYTES = 256
@@ -77,8 +76,6 @@ object WorkspaceConstants {
         }
         return (stem.ifEmpty { "file" }) + ext
     }
-
-    fun encodeBase64(data: ByteArray): String = Base64.getEncoder().encodeToString(data)
 
     fun formatBytes(size: Long): String = when {
         size >= 1024L * 1024L -> String.format(java.util.Locale.ROOT, "%.1f MB", size / (1024.0 * 1024.0))

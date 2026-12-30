@@ -427,6 +427,9 @@ func (c *pairingController) startLANLocked(force bool) {
 		Certificates: []tls.Certificate{material.certificate},
 	})
 	httpSrv := newPairingHTTPServer(srv, c.upstreamTimeout)
+	// Hijacked WebSockets outlive http.Server.Close unless their base context is canceled.
+	routeCtx, stopRoute := context.WithCancel(context.Background())
+	httpSrv.BaseContext = func(net.Listener) context.Context { return routeCtx }
 	done := make(chan struct{})
 	run := &lanRun{server: httpSrv, listener: tlsLn, port: port, done: done}
 	c.lanRun = run
@@ -436,6 +439,7 @@ func (c *pairingController) startLANLocked(force bool) {
 	c.lanFingerprint = material.fingerprint
 	go func() {
 		_ = httpSrv.Serve(tlsLn)
+		stopRoute()
 		close(done)
 		c.serveExitedLAN(run)
 	}()

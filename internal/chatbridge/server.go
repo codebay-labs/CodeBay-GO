@@ -343,6 +343,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch r.URL.Path {
+	case "/v2/blob":
+		s.serveBlob(w, r, idemKey)
+		return
+	case "/v2/rpc":
+		s.serveRPC(w, r)
+		return
 	case "/v1/unpair":
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, "POST")
@@ -693,7 +699,7 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 			Members:     members,
 		})
 	}
-	if r.URL.Path == "/v1/inbox" {
+	if r.URL.Path == "/v1/inbox" || r.URL.Path == "/inbox" {
 		s.writeInbox(w, r, channels, out)
 		return
 	}
@@ -1116,6 +1122,7 @@ func (s *Server) writeFilePreview(w http.ResponseWriter, preview FilePreview) {
 		writeError(w, http.StatusBadGateway, "preview exceeds limit")
 		return
 	}
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	h := w.Header()
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("Cache-Control", "no-store")

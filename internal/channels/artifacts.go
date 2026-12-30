@@ -201,10 +201,10 @@ func (h *Hub) PublishInboundFile(topic, name string, data []byte, source string)
 		return err
 	}
 	if !ch.Collaboration.SharedFilesEnabled() {
-		return errFilesOff
+		return ErrFilesOff
 	}
 	if top.Status == TopicResolved {
-		return fmt.Errorf("topic resolved")
+		return ErrTopicResolved
 	}
 	owner := Member{ChannelID: top.ChannelID, DisplayName: "你"}
 	file, err := artifactFor(owner, channelmcp.Call{Name: "artifact_publish", Args: channelmcp.Args{Name: name}, Data: data})

@@ -172,6 +172,7 @@ func ContractDTOs() []any {
 		WorkspaceSummaryDTO{},
 		DevicePermissionsDTO{},
 		MethodContractDTO{},
+		MessagePageParams{}, SubscribeParams{}, SubscribeResult{}, DescribeResult{},
 	}
 }
 
@@ -229,4 +230,16 @@ func describeContractType(sample any) ContractDTO {
 		})
 	}
 	return out
+}
+
+// MessagePageParams describes directional, byte-bounded message pagination.
+type MessagePageParams struct {
+	View     string `json:"view,omitempty"`
+	MaxBytes int    `json:"max_bytes,omitempty"`
+	TopicID  string `json:"topic_id"`
+	Anchor   int64  `json:"anchor,omitempty"`
+	Mobile   bool   `json:"mobile,omitempty"`
+	Part     string `json:"part,omitempty"`
+	Forward  bool   `json:"forward,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
 }

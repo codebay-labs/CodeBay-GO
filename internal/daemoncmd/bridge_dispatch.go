@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
@@ -99,4 +100,36 @@ func setEnvelopeIdempotencyKey(raw []byte, key string) []byte {
 		return raw
 	}
 	return out
+}
+
+// Arm the wakeup before replay so a concurrent broadcast cannot be lost.
+func (h *handler) mobileBackend() *chatbridge.IPCBackend {
+	b := chatbridge.NewInProcessBackend(h.dispatchBridgeRPC, chatbridge.DefaultUpstreamTimeout)
+	b.V2 = func(ctx context.Context, raw []byte) ([]byte, error) {
+		// Never expose desktop-only response shapes through a paired WebSocket.
+		if req, err := protocol.DecodeRequest(raw); err == nil && protocol.BlobFromContext(ctx) == nil {
+			meta, ok := h.rpc.MethodMeta(req.Method)
+			if ok && !meta.LocalOnly && !mobileMethod(req.Method) {
+				return protocol.EncodeResponse(req.ID, nil, protocol.Errorf(protocol.CodeForbiddenScope, "method has no mobile projection")), nil
+			}
+		}
+		return h.rpc.Handle(ctx, raw), nil
+	}
+	b.Wake = func() <-chan struct{} {
+		h.evMu.Lock()
+		defer h.evMu.Unlock()
+		if h.eventWake == nil {
+			h.eventWake = make(chan struct{})
+		}
+		return h.eventWake
+	}
+	return b
+}
+
+func mobileMethod(name string) bool {
+	switch name {
+	case protocol.MethodPing, protocol.MethodVersion, protocol.MethodDaemonDescribe, protocol.MethodChannelsMessagesPage, "events.poll":
+		return true
+	}
+	return strings.HasPrefix(name, "mobile.")
 }

@@ -72,7 +72,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
-/** Reads a picked document strictly off the main thread and enforces the 700 KB cap. */
+/** Reads a picked document strictly off the main thread and enforces the 16 MiB cap. */
 suspend fun readUploadDocument(context: Context, uri: Uri): Result<Pair<String, ByteArray>> = withContext(Dispatchers.IO) {
     runCatching {
         val resolver = context.contentResolver

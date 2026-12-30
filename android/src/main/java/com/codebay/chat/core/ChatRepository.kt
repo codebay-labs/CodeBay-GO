@@ -33,6 +33,34 @@ class ChatRepository private constructor(
     )
 
     private val lock = Any()
+    internal val changes = kotlinx.coroutines.channels.Channel<Long>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private var resync = false
+
+    private fun observe(bridge: Bridge) {
+        val epoch = generation
+        bridge.rpc.invalidate = { reset ->
+            synchronized(lock) {
+                if (generation == epoch && (primary === bridge || direct === bridge)) {
+                    resync = resync || reset
+                    changes.trySend(epoch)
+                }
+            }
+        }
+    }
+
+    internal fun takeReset(epoch: Long): Boolean? = synchronized(lock) {
+        if (epoch != generation) null else resync.also { resync = false }
+    }
+
+    internal fun connected() = synchronized(lock) { (direct ?: primary)?.rpc?.connected == true }
+
+    internal fun disconnect() = synchronized(lock) {
+        for (route in candidates + listOfNotNull(direct)) {
+            route.rpc.invalidate = null
+            route.rpc.disconnect()
+        }
+    }
+
     private val probeMutex = Mutex()
     private var generation = 0L
     private var primary: Bridge? = null
@@ -64,8 +92,11 @@ class ChatRepository private constructor(
                 runCatching { Bridge.restore(route.endpoint, token, fp) }.getOrNull()?.let { built.add(it) }
             }
             if (built.none { it.address == bridge.address }) built.add(0, bridge)
+            disconnect()
+            resync = false
             generation += 1
             candidates = built
+            built.forEach(::observe)
             preference = routePreference
             direct = null
             directInfo = null
@@ -89,6 +120,8 @@ class ChatRepository private constructor(
 
     fun clearPairing() {
         synchronized(lock) {
+            disconnect()
+            resync = false
             generation += 1
             primary = null
             candidates = emptyList()
@@ -127,7 +160,9 @@ class ChatRepository private constructor(
             lanCandidateFailures = 0
             nextProbeAt = 0L
             directInfo = null
+            direct?.rpc?.disconnect()
             direct = null
+            candidates.forEach { it.rpc.disconnect() }
             if (candidates.isNotEmpty()) {
                 primary = chooseInitialLocked(candidates, candidates.first())
                 mode = routeModeFor(primary!!.address)
@@ -175,8 +210,7 @@ class ChatRepository private constructor(
         return list.firstOrNull { matchesPreference(it.address, preference) } ?: list.firstOrNull() ?: fallback
     }
 
-    // Try saved LAN pins on reads. Writes use only a confirmed route and
-    // cannot be replayed after a transport error.
+    // Only use a confirmed LAN route for writes.
     private fun routeOrderLocked(write: Boolean): List<Bridge> {
         val current = primary ?: return emptyList()
         val ordered = listOf(current) + candidates.filter { it.address != current.address }
@@ -202,10 +236,12 @@ class ChatRepository private constructor(
         }
         val primaryBridge = snapshot.primary ?: throw HttpFailure(401)
         val write = action in WRITE_ACTIONS
+        val key = if (write && action != "unpair" && client is KeyedTransport) java.util.UUID.randomUUID().toString() else null
         val directBridge = snapshot.direct
         if (snapshot.mode == RouteMode.LanDirect && directBridge != null) {
             try {
-                return client.call(directBridge, action, args)
+                return if (key != null && client is KeyedTransport) client.callKeyed(directBridge, action, args, key)
+                else client.call(directBridge, action, args)
             } catch (failure: HttpFailure) {
                 if (failure.status == 401) {
                     val revoked = confirmRevokedViaRelay(client, primaryBridge)
@@ -220,24 +256,21 @@ class ChatRepository private constructor(
                 throw failure
             } catch (io: IOException) {
                 clearDirectLocked(snapshot.generation, "disconnected")
-                if (write) throw RouteWriteUncertainException(io)
-                return callCandidates(client, snapshot.generation, action, args, false, "disconnected")
+                if (write && (key == null || com.codebay.chat.RelayE2ee.isPinFailure(io))) throw RouteWriteUncertainException(io)
+                return callCandidates(client, snapshot.generation, action, args, write, key, "disconnected")
             }
         }
-        return callCandidates(client, snapshot.generation, action, args, write)
+        return callCandidates(client, snapshot.generation, action, args, write, key)
     }
 
-    /**
-     * Calls the preferred route and fails over on read-only transport errors.
-     * Writes are never replayed on another route because their outcome may be
-     * unknown; a definitive HTTP error is surfaced without replaying too.
-     */
+    // Only a keyed operation may cross routes after an ambiguous write.
     private suspend fun callCandidates(
         client: ChatTransport,
         expectedGeneration: Long,
         action: String,
         args: Map<String, Any?>,
         write: Boolean,
+        key: String?,
         successReason: String = "",
     ): JValue {
         val order = synchronized(lock) {
@@ -249,9 +282,11 @@ class ChatRepository private constructor(
         if (order.isEmpty()) throw IOException("route unavailable")
         var last: Exception? = null
         for (bridge in order) {
+            if (pairingGeneration() != expectedGeneration) throw IOException("pairing changed")
             try {
                 val result = try {
-                    client.call(bridge, action, args)
+                    if (key != null && client is KeyedTransport) client.callKeyed(bridge, action, args, key)
+                    else client.call(bridge, action, args)
                 } catch (io: IOException) {
                     if (write || !Bridge.isRelayEndpoint(bridge.address) ||
                         com.codebay.chat.RelayE2ee.isPinFailure(io)
@@ -281,7 +316,7 @@ class ChatRepository private constructor(
                         }
                     }
                 }
-                if (write) throw RouteWriteUncertainException(io)
+                if (write && (key == null || bridge === order.last() || com.codebay.chat.RelayE2ee.isPinFailure(io))) throw RouteWriteUncertainException(io)
                 last = io
             }
         }
@@ -318,6 +353,7 @@ class ChatRepository private constructor(
     private fun clearDirectLocked(expectedGeneration: Long, nextReason: String) {
         synchronized(lock) {
             if (generation != expectedGeneration) return
+            direct?.rpc?.disconnect()
             direct = null
             mode = primary?.let { classify(it.address) } ?: RouteMode.None
             reason = nextReason
@@ -396,9 +432,14 @@ class ChatRepository private constructor(
                 false
             }
             synchronized(lock) {
-                if (generation != gen || primary != candidate.second || directInfo != info) return false
+                if (generation != gen || primary != candidate.second || directInfo != info) {
+                    pinned.rpc.disconnect()
+                    return false
+                }
                 if (ok) {
+                    direct?.rpc?.disconnect()
                     direct = pinned
+                    observe(pinned)
                     probeFailures = 0
                     nextProbeAt = 0L
                     mode = RouteMode.LanDirect
@@ -406,6 +447,7 @@ class ChatRepository private constructor(
                     publishLocked()
                     return true
                 }
+                pinned.rpc.disconnect()
                 probeFailures += 1
                 val shift = minOf(probeFailures - 1, 5)
                 val delay = minOf(60_000L, 2000L shl shift)

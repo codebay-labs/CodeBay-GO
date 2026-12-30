@@ -110,7 +110,7 @@ class WorkspaceManageTest {
         // Unknown action returns null so Bridge chains to MemberBridgeActions.
         assertNull(WorkspaceManageBridgeActions.dispatchOrNull("members", emptyMap(), req, enc))
 
-        // Invalid hops, bad filename, and >700 KB upload fail fast.
+        // Invalid hops, bad filename, and >16 MiB upload fail fast.
         assertThrows(IllegalArgumentException::class.java) {
             WorkspaceManageBridgeActions.dispatchOrNull("group_create", mapOf("name" to "G", "project_key" to "my-app", "max_auto_hops" to 21), req, enc)
         }
@@ -358,7 +358,7 @@ class WorkspaceManageTest {
         assertTrue(vm.goBack())
         assertEquals(Screen.WorkspaceOutputs, vm.state.screen)
 
-        // Upload enforces 700 KB limit.
+        // Upload enforces 16 MiB limit.
         val uploadsBefore = actionsSeen.count { it.first == "artifact_upload" }
         vm.workspaceActions.uploadArtifactFile("too-big.bin", ByteArray(WorkspaceConstants.MAX_UPLOAD_BYTES + 1) { 1 })
         settle()

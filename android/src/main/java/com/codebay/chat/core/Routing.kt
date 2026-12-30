@@ -49,7 +49,14 @@ fun interface ChatTransport {
     suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue
 }
 
-object BridgeTransport : ChatTransport {
+interface KeyedTransport : ChatTransport {
+    suspend fun callKeyed(bridge: Bridge, action: String, args: Map<String, Any?>, key: String): JValue
+}
+
+object BridgeTransport : KeyedTransport {
+    override suspend fun callKeyed(bridge: Bridge, action: String, args: Map<String, Any?>, key: String): JValue =
+        withContext(Dispatchers.IO) { bridge.call(action, args, key) }
+
     override suspend fun call(bridge: Bridge, action: String, args: Map<String, Any?>): JValue =
         // Bridge uses blocking sockets for both direct HTTP and relay WebSockets.
         withContext(Dispatchers.IO) { bridge.call(action, args) }

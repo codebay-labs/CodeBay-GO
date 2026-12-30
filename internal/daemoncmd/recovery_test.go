@@ -837,7 +837,7 @@ func TestFrameLimitDegradesRecoveryToResync(t *testing.T) {
 	}
 }
 
-func TestEventsPollAnyReadScopeThroughMiddleware(t *testing.T) {
+func TestEventsPollIndependentScopeThroughMiddleware(t *testing.T) {
 	sessionFile, deviceID := setupPairedTestDevice(t)
 	h := newMetaTestHandler(t)
 	h.pairing = &pairingController{sessionFile: sessionFile, enabled: true, now: time.Now}
@@ -847,13 +847,14 @@ func TestEventsPollAnyReadScopeThroughMiddleware(t *testing.T) {
 
 	h.broadcast(protocol.EventChannelEvent, map[string]any{"kind": "message"})
 	h.broadcast(protocol.EventAgentAppend, map[string]any{"text": "chunk"})
+	h.broadcast(protocol.EventQuotaChanged, map[string]any{"source": "s1"})
+	h.broadcast(channelmcp.Event, map[string]any{"ok": true})
 
 	poll := func(rev uint64) ([]string, *protocol.Error) {
 		ctx := protocol.WithCaller(context.Background(), &protocol.CallerContext{
 			Kind:     protocol.CallerPairedDevice,
 			DeviceID: deviceID,
 			ScopeRev: rev,
-			Scopes:   protocol.DefaultMobileScopes(),
 		})
 		res := callHandlerRPC(t, h, ctx, `{"id":"poll","method":"events.poll","params":{"since_seq":0}}`)
 		if res.Error != nil {
@@ -885,7 +886,9 @@ func TestEventsPollAnyReadScopeThroughMiddleware(t *testing.T) {
 		return device.ScopeRev
 	}
 
-	// Default mobile scopes include both chat:read and runtime:read.
+	// Default mobile scopes include chat:read, runtime:read and quota:read, so
+	// channel, runtime and quota events are visible while local-only events
+	// (channelmcp) stay hidden.
 	initial, ok := h.pairing.deviceByID(deviceID)
 	if !ok {
 		t.Fatal("paired test device missing")
@@ -894,33 +897,55 @@ func TestEventsPollAnyReadScopeThroughMiddleware(t *testing.T) {
 	if pollErr != nil {
 		t.Fatalf("default-scope poll failed: %+v", pollErr)
 	}
-	if !reflect.DeepEqual(types, []string{protocol.EventChannelEvent, protocol.EventAgentAppend}) {
-		t.Fatalf("default-scope event types = %v, want channel + agent", types)
+	if !reflect.DeepEqual(types, []string{
+		protocol.EventChannelEvent,
+		protocol.EventAgentAppend,
+		protocol.EventQuotaChanged,
+	}) {
+		t.Fatalf("default-scope event types = %v, want channel + agent + quota", types)
 	}
 
-	// chat:read alone is sufficient for events.poll and only channel events are visible.
-	chatRev := setScopes([]string{protocol.ScopeChatRead})
-	types, pollErr = poll(chatRev)
-	if pollErr != nil {
-		t.Fatalf("chat:read-only poll failed: %+v", pollErr)
+	// Every authenticated device may subscribe/poll; individual scopes only
+	// expose their own event kinds.
+	cases := []struct {
+		name   string
+		scopes []string
+		want   []string
+	}{
+		{"chat:read", []string{protocol.ScopeChatRead}, []string{protocol.EventChannelEvent}},
+		{"runtime:read", []string{protocol.ScopeRuntimeRead}, []string{protocol.EventAgentAppend}},
+		{"quota:read", []string{protocol.ScopeQuotaRead}, []string{protocol.EventQuotaChanged}},
+		{"files:read", []string{protocol.ScopeFilesRead}, nil},
+		{"no scopes", nil, nil},
 	}
-	if !reflect.DeepEqual(types, []string{protocol.EventChannelEvent}) {
-		t.Fatalf("chat:read-only event types = %v, want channel only", types)
+	for _, tc := range cases {
+		rev := setScopes(tc.scopes)
+		got, err := poll(rev)
+		if err != nil {
+			t.Fatalf("%s poll failed: %+v", tc.name, err)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s poll event types = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 
-	// runtime:read alone is sufficient for events.poll and only runtime events are visible.
-	runtimeRev := setScopes([]string{protocol.ScopeRuntimeRead})
-	types, pollErr = poll(runtimeRev)
-	if pollErr != nil {
-		t.Fatalf("runtime:read-only poll failed: %+v", pollErr)
-	}
-	if !reflect.DeepEqual(types, []string{protocol.EventAgentAppend}) {
-		t.Fatalf("runtime:read-only event types = %v, want agent only", types)
+	// Subscription being public must not widen scoped domain methods: a
+	// quota:read-only or files:read-only device still cannot list channels.
+	for _, scopes := range [][]string{{protocol.ScopeQuotaRead}, {protocol.ScopeFilesRead}, nil} {
+		rev := setScopes(scopes)
+		ctx := protocol.WithCaller(context.Background(), &protocol.CallerContext{
+			Kind:     protocol.CallerPairedDevice,
+			DeviceID: deviceID,
+			ScopeRev: rev,
+		})
+		res := callHandlerRPC(t, h, ctx, `{"id":"list","method":"channels.list","params":{}}`)
+		if res.Error == nil || res.Error.Code != protocol.CodeForbiddenScope {
+			t.Fatalf("scopes %v channels.list error = %+v, want forbidden_scope", scopes, res.Error)
+		}
 	}
 
-	// A valid revision with zero scopes holds neither read scope and is denied.
-	emptyRev := setScopes(nil)
-	if _, pollErr = poll(emptyRev); pollErr == nil || pollErr.Code != protocol.CodeForbiddenScope {
-		t.Fatalf("empty-scope poll error = %+v, want forbidden_scope", pollErr)
+	// A stale scope revision is still rejected for the public subscription method.
+	if _, pollErr = poll(1); pollErr == nil || pollErr.Code != protocol.CodeForbiddenScope {
+		t.Fatalf("stale-revision poll error = %+v, want forbidden_scope", pollErr)
 	}
 }

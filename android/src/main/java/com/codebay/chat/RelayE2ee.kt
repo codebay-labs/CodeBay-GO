@@ -74,7 +74,7 @@ private fun readRelayExact(input: InputStream, n: Int): ByteArray {
     return out
 }
 
-internal fun readRelayServerFrame(input: InputStream): RelayServerFrame {
+internal fun readRelayServerFrame(input: InputStream, limit: Int = RELAY_WS_MAX_MESSAGE_BYTES): RelayServerFrame {
     val b0 = input.read()
     if (b0 < 0) throw EOFException("relay websocket closed")
     val b1 = input.read()
@@ -102,7 +102,7 @@ internal fun readRelayServerFrame(input: InputStream): RelayServerFrame {
         if (!fin) throw IOException("relay websocket fragmented control frame")
         if (len > 125L) throw IOException("relay websocket control frame too large")
     }
-    if (len < 0 || len > RELAY_WS_MAX_MESSAGE_BYTES) throw IOException("relay websocket frame too large")
+    if (len < 0 || len > limit) throw IOException("relay websocket frame too large")
     return RelayServerFrame(fin, opcode, readRelayExact(input, len.toInt()))
 }
 
@@ -140,6 +140,11 @@ internal fun readRelayBinaryMessage(
     }
 }
 
+internal interface RelayRecords : Closeable {
+    fun sendBinary(data: ByteArray)
+    fun readBinary(): ByteArray
+}
+
 /** Minimal masked RFC 6455 WebSocket client used as the relay's opaque byte pipe. */
 internal class RelayWebSocket(
     private val host: String,
@@ -147,7 +152,7 @@ internal class RelayWebSocket(
     private val path: String,
     connectTimeoutMs: Int,
     readTimeoutMs: Int,
-) : Closeable {
+) : RelayRecords {
     private val socket: SSLSocket
     private val input: InputStream
     private val output: OutputStream
@@ -243,7 +248,7 @@ internal class RelayWebSocket(
 
     fun sendText(text: String) = sendFrame(0x1, text.toByteArray(Charsets.UTF_8))
 
-    fun sendBinary(data: ByteArray) = sendFrame(0x2, data)
+    override fun sendBinary(data: ByteArray) = sendFrame(0x2, data)
 
     private fun sendFrame(opcode: Int, payload: ByteArray) {
         synchronized(writeLock) {
@@ -255,7 +260,7 @@ internal class RelayWebSocket(
         }
     }
 
-    fun readBinary(): ByteArray = readRelayBinaryMessage(input) { opcode, payload ->
+    override fun readBinary(): ByteArray = readRelayBinaryMessage(input) { opcode, payload ->
         sendFrame(opcode, payload)
     }
 
@@ -286,11 +291,15 @@ internal class RelayWebSocket(
  * pinned to the desktop's SPKI fingerprint and cannot negotiate older TLS.
  */
 internal class RelayTlsChannel(
-    private val ws: RelayWebSocket,
+    private val ws: RelayRecords,
     host: String,
     port: Int,
     fingerprint: String,
 ) : Closeable {
+    // Record creation and emission share one lock. Never hold it across a read.
+    private val wrapLock = Any()
+    private val readLock = Any()
+    private var closed = false
     private val engine: SSLEngine
     private var incomingBuf = ByteArray(65536)
     private var incomingLen = 0
@@ -389,7 +398,7 @@ internal class RelayTlsChannel(
         plainEnd = remaining
     }
 
-    private fun wrapHandshake() {
+    private fun wrapHandshake(): Unit = synchronized(wrapLock) {
         val empty = ByteBuffer.allocate(0)
         while (true) {
             val out = ByteBuffer.allocate(maxOf(engine.session.packetBufferSize * 2, 32768))
@@ -445,7 +454,7 @@ internal class RelayTlsChannel(
         }
     }
 
-    fun read(dst: ByteArray, offset: Int, length: Int): Int {
+    fun read(dst: ByteArray, offset: Int, length: Int): Int = synchronized(readLock) {
         if (length == 0) return 0
         pumpPlain()
         val available = plainEnd - plainStart
@@ -462,10 +471,13 @@ internal class RelayTlsChannel(
         return if (n <= 0) -1 else one[0].toInt() and 0xff
     }
 
-    fun write(data: ByteArray) {
-        var offset = 0
-        while (offset < data.size) {
-            val size = minOf(data.size - offset, 16384)
+    fun write(data: ByteArray, start: Int = 0, length: Int = data.size - start) = synchronized(wrapLock) {
+        require(start >= 0 && length >= 0 && start <= data.size - length)
+        if (closed) throw EOFException("TLS closed")
+        var offset = start
+        val end = start + length
+        while (offset < end) {
+            val size = minOf(end - offset, 16384)
             val pbuf = ByteBuffer.wrap(data, offset, size)
             while (pbuf.hasRemaining()) {
                 val out = ByteBuffer.allocate(maxOf(engine.session.packetBufferSize * 2, 32768))
@@ -490,9 +502,13 @@ internal class RelayTlsChannel(
     }
 
     override fun close() {
-        runCatching {
-            engine.closeOutbound()
-            wrapHandshake()
+        synchronized(wrapLock) {
+            if (closed) return
+            closed = true
+            runCatching {
+                engine.closeOutbound()
+                wrapHandshake()
+            }
         }
         runCatching { ws.close() }
     }
@@ -510,11 +526,16 @@ internal class RelayHttpResponse(
     val body: ByteArray,
 )
 
-private class RelayHttpReader(private val channel: RelayTlsChannel) {
+internal fun RelayTlsChannel.inputStream(): InputStream = object : InputStream() {
+    override fun read() = readByte()
+    override fun read(b: ByteArray, off: Int, len: Int) = this@inputStream.read(b, off, len)
+}.buffered()
+
+private class RelayHttpReader(private val channel: InputStream) {
     fun readLine(max: Int = 16384): String? {
         val out = ByteArrayOutputStream()
         while (true) {
-            val b = channel.readByte()
+            val b = channel.read()
             if (b < 0) return if (out.size() == 0) null else throw EOFException("HTTP response truncated")
             if (out.size() >= max) throw IOException("HTTP header line too long")
             if (b == '\n'.code) {
@@ -582,14 +603,15 @@ internal object RelayE2ee {
             }
             channel.write(head.toByteArray(Charsets.US_ASCII))
             if (body != null) channel.write(body)
-            return readResponse(RelayHttpReader(channel))
+            return readResponse(channel.inputStream())
         } finally {
             runCatching { channel?.close() }
             if (channel == null) runCatching { ws.close() }
         }
     }
 
-    private fun readResponse(reader: RelayHttpReader): RelayHttpResponse {
+    internal fun readResponse(input: InputStream): RelayHttpResponse {
+        val reader = RelayHttpReader(input)
         val statusLine = reader.readLine() ?: throw EOFException("HTTP response missing")
         val parts = statusLine.split(' ')
         if (parts.size < 2 || !parts[0].startsWith("HTTP/")) throw IOException("HTTP response malformed")
@@ -621,7 +643,7 @@ internal object RelayE2ee {
                 if (size < 0 || size > MAX_RESPONSE_BYTES) throw IOException("chunk too large")
                 if (size == 0L) {
                     while (true) {
-                        val trailer = reader.readLine() ?: break
+                        val trailer = reader.readLine() ?: throw EOFException("truncated trailer")
                         if (trailer.isEmpty()) break
                     }
                     break

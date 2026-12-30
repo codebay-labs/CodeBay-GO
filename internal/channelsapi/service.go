@@ -5,6 +5,7 @@ package channelsapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -793,18 +794,16 @@ func (s *Service) messagesList(_ context.Context, raw json.RawMessage) (any, err
 	return s.store.ListTopicMessages(p.TopicID, p.Limit)
 }
 
-func (s *Service) messagesPage(_ context.Context, raw json.RawMessage) (any, error) {
-	var p struct {
-		TopicID string `json:"topic_id"`
-		Anchor  int64  `json:"anchor"`
-		Mobile  bool   `json:"mobile"`
-		Part    string `json:"part"`
-		Forward bool   `json:"forward"`
-		Limit   int    `json:"limit"`
-	}
+func (s *Service) messagesPage(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p protocol.MessagePageParams
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if p.View != "" && p.View != "compact" && p.View != "full" || p.MaxBytes < 0 || pageBudget(true, p.MaxBytes) < 4096 {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid projection")
+	}
+	caller, _ := protocol.CallerFromContext(ctx)
+	p.Mobile = p.Mobile || p.View == "compact" || caller.IsRestricted()
 	if p.Mobile && p.Part != "" {
 		var id int64
 		var offset int
@@ -819,24 +818,13 @@ func (s *Service) messagesPage(_ context.Context, raw json.RawMessage) (any, err
 		if len(msgs) != 1 || msgs[0].ID != id {
 			return nil, protocol.Errorf(protocol.CodeNotFound, "message unavailable")
 		}
-		return mobileTextPart(msgs[0], offset, revision)
+		return mobileTextPart(msgs[0], offset, revision, pageBudget(true, p.MaxBytes))
 	}
 	msgs, older, newer, err := s.store.TopicPage(p.TopicID, p.Anchor, p.Forward, p.Limit)
 	if err != nil {
 		return nil, err
 	}
-	if p.Mobile {
-		return mobilePage(msgs, older)
-	}
-	kept, trimmed := boundDesktopMessages(msgs, p.Forward, desktopPageBudget)
-	if trimmed {
-		if p.Forward {
-			newer = true
-		} else {
-			older = true
-		}
-	}
-	return map[string]any{"messages": kept, "older": older, "newer": newer}, nil
+	return projectPage(msgs, older, newer, p.Forward, p.Mobile, p.MaxBytes)
 }
 
 func (s *Service) messagesTools(_ context.Context, raw json.RawMessage) (any, error) {
@@ -1087,12 +1075,34 @@ func (s *Service) artifacts(_ context.Context, raw json.RawMessage) (any, error)
 	return s.store.Artifacts(p.TopicID, p.Patches)
 }
 
+func (s *Service) checkBlobTopic(ctx context.Context, topic, group string) error {
+	if protocol.BlobFromContext(ctx) == nil {
+		return nil
+	}
+	top, err := s.store.GetTopic(topic)
+	if err != nil {
+		return mapStoreErr(err)
+	}
+	if group != "" && top.ChannelID != group {
+		return protocol.Errorf(protocol.CodeNotFound, "topic not found")
+	}
+	ch, err := s.store.GetChannel(top.ChannelID)
+	if err != nil {
+		return mapStoreErr(err)
+	}
+	if !ch.Collaboration.SharedFilesEnabled() {
+		return protocol.Errorf(protocol.CodeForbiddenScope, "shared files disabled")
+	}
+	return nil
+}
+
 // publishFile shares a local file into a topic. Small files may travel inline
 // through Data; desktop clients on the local IPC socket can instead hand over a
 // host Path so a 16 MiB attachment never has to be base64-encoded inside a
 // single RPC frame. Paired devices are never allowed to read host paths.
 func (s *Service) publishFile(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
+		GroupID string `json:"group_id"`
 		TopicID string `json:"topic_id"`
 		Name    string `json:"name"`
 		Data    []byte `json:"data"`
@@ -1100,6 +1110,12 @@ func (s *Service) publishFile(ctx context.Context, raw json.RawMessage) (any, er
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
+	}
+	if err := s.checkBlobTopic(ctx, p.TopicID, p.GroupID); err != nil {
+		return nil, err
+	}
+	if b := protocol.BlobFromContext(ctx); b != nil {
+		p.Data = b.Data
 	}
 	if strings.TrimSpace(p.Path) != "" {
 		caller, ok := protocol.CallerFromContext(ctx)
@@ -1137,11 +1153,18 @@ func (s *Service) publishFile(ctx context.Context, raw json.RawMessage) (any, er
 		}
 	}
 	err := s.hub.PublishFile(p.TopicID, p.Name, p.Data)
-	return map[string]bool{"ok": err == nil}, err
+	switch {
+	case errors.Is(err, channels.ErrFilesOff):
+		return nil, protocol.Errorf(protocol.CodeForbiddenScope, "shared files disabled")
+	case errors.Is(err, channels.ErrTopicResolved):
+		return nil, protocol.Errorf(protocol.CodeConflict, "topic resolved")
+	}
+	return map[string]bool{"ok": err == nil}, mapStoreErr(err)
 }
 
-func (s *Service) readArtifact(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *Service) readArtifact(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
+		GroupID string `json:"group_id"`
 		TopicID string `json:"topic_id"`
 		ID      int64  `json:"id"`
 		Version int    `json:"version"`
@@ -1149,9 +1172,16 @@ func (s *Service) readArtifact(_ context.Context, raw json.RawMessage) (any, err
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.checkBlobTopic(ctx, p.TopicID, p.GroupID); err != nil {
+		return nil, err
+	}
 	file, data, err := s.store.Artifact(p.TopicID, p.ID, p.Version)
 	if err != nil {
 		return nil, err
+	}
+	if b := protocol.BlobFromContext(ctx); b != nil {
+		b.Data = data
+		return map[string]any{"artifact": file}, nil
 	}
 	return map[string]any{"artifact": file, "data": data}, nil
 }

@@ -917,3 +917,105 @@ func TestPairingPopoverGroupsSamePeerAndUnpairsOne(tst *testing.T) {
 		tst.Fatalf("remaining devices = %+v", st.snap.Devices)
 	}
 }
+
+func TestPairingScopeKey(t *testing.T) {
+	a := new(App)
+	st := a.pairingState()
+	st.open = true
+	st.snap.Devices = []chatbridge.PairedDevice{{ID: "phone", ScopeRev: 1}}
+	before := a.pairingPopoverKey()
+	st.snap.Devices[0].ScopeRev++
+	if before == a.pairingPopoverKey() {
+		t.Fatal("permission changes must refresh the device row")
+	}
+}
+
+func TestPairingPermissionsRPC(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	a.daemonSocket = testSocket(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		return daemonPairingSnapshot{Running: true, State: "paired", PairedDevices: 1, Devices: []chatbridge.PairedDevice{{ID: "phone", Peer: "phone", ScopeRev: 1}}}, nil
+	}
+	st.stopFn = func(context.Context) error { return nil }
+	server := &pairingRPCServer{reply: func(method string, args map[string]any) (any, error) {
+		if args["device_id"] != "phone" {
+			return nil, errors.New("wrong device")
+		}
+		if method == protocol.MethodChatPairScopesGet {
+			return map[string]any{"scopes": []string{"chat:read"}, "scope_rev": 2}, nil
+		}
+		if method == protocol.MethodChatPairScopesSet && fmt.Sprint(args["scopes"]) == "[]" {
+			return map[string]any{"scope_rev": 3, "scopes": []string{}}, nil
+		}
+		return nil, errors.New("unexpected request")
+	}}
+	ln, err := ipc.Listen(a.daemonSocket, server)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	defer ln.Close()
+	tt := newPairingTester(a)
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+	}
+	click(t("手机配对", "Phone pairing"))
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && len(st.snap.Devices) == 1 }, "paired")
+	click(t("权限", "Permissions"))
+	waitUntil(tst, tt, func() bool { return st.snap.Devices[0].HasScope("chat:read") }, "grants")
+	click(t("撤销全部权限", "Revoke all permissions"))
+	waitUntil(tst, tt, func() bool { return st.snap.Devices[0].ScopeRev == 3 && len(st.snap.Devices[0].Scopes) == 0 }, "revoke")
+}
+
+func TestPairingScopesConflictReload(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	a.daemonSocket = testSocket(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) {
+		return daemonPairingSnapshot{Running: true, State: "paired", PairedDevices: 1, Devices: []chatbridge.PairedDevice{{ID: "phone", Peer: "phone", ScopeRev: 1}}}, nil
+	}
+	st.stopFn = func(context.Context) error { return nil }
+	server := &pairingRPCServer{reply: func(method string, args map[string]any) (any, error) {
+		if method == protocol.MethodChatPairScopesSet {
+			return nil, protocol.Errorf(protocol.CodeConflict, "changed")
+		}
+		if method == protocol.MethodChatPairScopesGet {
+			return map[string]any{"scope_rev": 5, "scopes": []string{"chat:read"}}, nil
+		}
+		return nil, errors.New("unexpected call")
+	}}
+	ln, err := ipc.Listen(a.daemonSocket, server)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	defer ln.Close()
+	tt := newPairingTester(a)
+	st.scopeID, st.scopeBusy = "stale", "stale"
+	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return st.open && !st.loading && len(st.snap.Devices) == 1 }, "open")
+	if st.scopeID != "" || st.scopeBusy != "" {
+		tst.Fatal("stale permissions on open")
+	}
+	st.scopeID = "phone"
+	a.pairingScopes(st, "phone", []string{}, 1)
+	waitUntil(tst, tt, func() bool { return st.scopeBusy == "" }, "conflict")
+	if st.scopeID != "phone" || st.removeErr == "" || st.snap.Devices[0].ScopeRev != 5 {
+		tst.Fatal("conflict did not reload grants")
+	}
+	before := a.pairingPopoverKey()
+	st.snap.Devices[0].Scopes = nil
+	if before == a.pairingPopoverKey() {
+		tst.Fatal("grants absent from key")
+	}
+	a.closePairingPopover()
+	if st.scopeID != "" || st.scopeBusy != "" {
+		tst.Fatal("stale permissions on close")
+	}
+}

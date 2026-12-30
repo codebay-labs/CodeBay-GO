@@ -18,6 +18,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 const (
@@ -35,7 +36,7 @@ const (
 )
 
 // A continuation pins the message and its revision so edits cannot mix chunks.
-func mobileTextPart(m channels.Message, offset int, revision string) (map[string]any, error) {
+func mobileTextPart(m channels.Message, offset int, revision string, budgets ...int) (map[string]any, error) {
 	if offset < 0 || offset >= len(m.Text) || !utf8.RuneStart(m.Text[offset]) {
 		return nil, fmt.Errorf("invalid text offset")
 	}
@@ -44,7 +45,11 @@ func mobileTextPart(m channels.Message, offset int, revision string) (map[string
 		return nil, fmt.Errorf("message changed")
 	}
 	// Even escaped control characters occupy at most six JSON bytes per byte.
-	end := offset + min(128<<10, len(m.Text)-offset)
+	limit := 128 << 10
+	if len(budgets) > 0 {
+		limit = min(limit, budgets[0]/6)
+	}
+	end := offset + min(limit, len(m.Text)-offset)
 	for end < len(m.Text) && !utf8.RuneStart(m.Text[end]) {
 		end--
 	}
@@ -408,11 +413,46 @@ func mobileMessageFields(m channels.Message) map[string]any {
 // Project before IPC encoding. The normal timeline includes full tool logs,
 // images and work history, which can exceed the frame limit in one turn.
 func mobilePage(msgs []channels.Message, older bool) (map[string]any, error) {
+	return projectPage(msgs, older, false, false, true, 0)
+}
+
+func pageBudget(compact bool, maxBytes int) int {
+	budget := desktopPageBudget
+	if compact {
+		budget = mobilePageBudget
+	}
+	if maxBytes > 0 {
+		budget = min(budget, maxBytes-1024)
+	}
+	return budget
+}
+
+func projectPage(msgs []channels.Message, older, newer, forward, compact bool, maxBytes int) (map[string]any, error) {
+	budget := pageBudget(compact, maxBytes)
+	if budget < 4096 {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "max_bytes too small")
+	}
+	if !compact {
+		kept, trimmed := boundDesktopMessages(msgs, forward, budget)
+		out := map[string]any{"messages": kept, "older": older || trimmed && !forward, "newer": newer || trimmed && forward}
+		if (forward && newer || !forward && older || trimmed) && len(kept) > 0 {
+			if forward {
+				out["next_cursor"] = kept[len(kept)-1].ID + 1
+			} else {
+				out["next_cursor"] = kept[0].ID - 1
+			}
+		}
+		return out, nil
+	}
 	rows := make([]json.RawMessage, 0, len(msgs))
 	var nextPart string
 	var split bool
 	size := 0
-	for i := len(msgs) - 1; i >= 0; i-- {
+	for k := range msgs {
+		i := len(msgs) - 1 - k
+		if forward {
+			i = k
+		}
 		m := msgs[i]
 		fields := mobileMessageFields(m)
 		row, err := json.Marshal(fields)
@@ -420,33 +460,60 @@ func mobilePage(msgs []channels.Message, older bool) (map[string]any, error) {
 			return nil, err
 		}
 		// Leave room for the HTTP envelope and keep the newest contiguous suffix.
-		if size+len(row) > mobilePageBudget {
+		if size+len(row) > budget {
 			if len(rows) > 0 {
-				older, split = true, true
+				split = true
 				break
 			}
-			part, err := mobileTextPart(m, 0, "")
+			// Drop optional previews before splitting text. Text-free image rows
+			// must still be usable with a small requested budget.
+			for _, key := range []string{"images", "context", "tools", "mentions"} {
+				if len(row) <= budget {
+					break
+				}
+				delete(fields, key)
+				row, err = json.Marshal(fields)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if len(row) <= budget {
+				rows = append(rows, row)
+				split = len(msgs) > 1
+				break
+			}
+			if m.Text == "" {
+				return nil, protocol.Errorf(protocol.CodePayloadTooLarge, "message metadata exceeds budget")
+			}
+			part, err := mobileTextPart(m, 0, "", budget/2)
 			if err != nil {
 				return nil, err
 			}
 			fields["text"] = part["text"]
 			nextPart, _ = part["next_part"].(string)
 			row, err = json.Marshal(fields)
-			if err != nil || len(row) > mobilePageBudget {
+			if err != nil || len(row) > budget {
 				return nil, fmt.Errorf("oversized message metadata")
 			}
 			rows = append(rows, row)
-			split = i > 0
-			older = older || split
+			split = len(msgs) > 1
 			break
 		}
-		size += len(row)
+		size += len(row) + 1
 		rows = append(rows, row)
 	}
-	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+	for i, j := 0, len(rows)-1; !forward && i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
-	return map[string]any{"messages": rows, "older": older, "split": split, "next_part": nextPart}, nil
+	out := map[string]any{"messages": rows, "older": older || split && !forward, "newer": newer || split && forward, "split": split, "next_part": nextPart}
+	if (forward && newer || !forward && older || split) && len(rows) > 0 {
+		if forward {
+			out["next_cursor"] = msgs[len(rows)-1].ID + 1
+		} else {
+			out["next_cursor"] = msgs[len(msgs)-len(rows)].ID - 1
+		}
+	}
+	return out, nil
 }
 
 // Keep local avatars out of the generic member JSON used in agent prompts.

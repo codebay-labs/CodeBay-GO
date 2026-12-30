@@ -70,18 +70,19 @@ type daemonPairingSnapshot struct {
 }
 
 type pairingUIState struct {
-	confirmID     string
-	removingID    string
-	removeErr     string
-	expandedPeers map[string]bool
-	unpairFn      func(context.Context, string) (daemonPairingSnapshot, error)
-	open          bool
-	loading       bool
-	refreshing    bool
-	port          int
-	portDraft     string
-	portErr       string
-	errMsg        string
+	scopeID, scopeBusy string
+	confirmID          string
+	removingID         string
+	removeErr          string
+	expandedPeers      map[string]bool
+	unpairFn           func(context.Context, string) (daemonPairingSnapshot, error)
+	open               bool
+	loading            bool
+	refreshing         bool
+	port               int
+	portDraft          string
+	portErr            string
+	errMsg             string
 
 	lanPasswordDraft string
 	lanErr           string
@@ -409,6 +410,7 @@ func (a *App) openPairingPopover() {
 	}
 	port := a.configuredPairingPort()
 	st.open = true
+	st.scopeID, st.scopeBusy = "", ""
 	st.confirmID, st.removingID, st.removeErr = "", "", ""
 	st.expandedPeers = nil
 	st.everEngaged = true
@@ -469,6 +471,7 @@ func (a *App) refreshPairingCode() {
 	if !st.open || st.loading || st.refreshing {
 		return
 	}
+	st.scopeBusy = ""
 	epoch := st.epoch.Add(1)
 	st.refreshing = true
 	st.errMsg = ""
@@ -555,6 +558,7 @@ func (a *App) closePairingPopover() {
 	}
 	st.epoch.Add(1)
 	st.open = false
+	st.scopeID, st.scopeBusy = "", ""
 	st.loading = false
 	st.refreshing = false
 	st.extBusy = false
@@ -591,6 +595,7 @@ func (a *App) stopPairingForQuit() {
 	}
 	st.epoch.Add(1)
 	st.open = false
+	st.scopeID, st.scopeBusy = "", ""
 	st.loading = false
 	st.refreshing = false
 	st.deadline = time.Time{}
@@ -640,6 +645,7 @@ func (a *App) applyPairingPort() {
 	st.deadline = time.Time{}
 	st.snap = daemonPairingSnapshot{}
 	a.clearPairingQR(st)
+	st.scopeBusy = ""
 	epoch := st.epoch.Add(1)
 	st.enqueue(func() {
 		a.runPairingStart(st, epoch, port)
@@ -730,8 +736,10 @@ func (a *App) pairingPopoverKey() string {
 		return "closed"
 	}
 	var devices strings.Builder
+	fmt.Fprintf(&devices, "%s|%s|", st.scopeID, st.scopeBusy)
 	seenPeers := map[string]bool{}
 	for _, d := range st.snap.Devices {
+		fmt.Fprintf(&devices, "%d|%q|", d.ScopeRev, d.Scopes)
 		devices.WriteString(d.ID + "|" + d.Peer + "|" + d.PairedAt.Local().Format("01-02 15:04:05") + "|" + d.LastSeen.Local().Format("01-02 15:04:05") + "|")
 		if !seenPeers[d.Peer] {
 			seenPeers[d.Peer] = true
@@ -1045,8 +1053,103 @@ func (a *App) pairingDeviceRow(st *pairingUIState, device chatbridge.PairedDevic
 			a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() { st.confirmID = "" })
 			a.settingsSmallButton(t("确认解除", "Confirm"), "danger").OnClick(func() { a.unpairDevice(st, id) })
 		default:
+			a.settingsSmallButton(t("权限", "Permissions"), "ghost").OnClick(func() {
+				if st.scopeID == id {
+					st.scopeID = ""
+					return
+				}
+				if st.scopeBusy == "" {
+					st.scopeID = id
+					a.pairingScopes(st, id, nil, 0)
+				}
+			})
 			a.settingsSmallButton(t("取消配对", "Unpair"), "plain").OnClick(func() { st.confirmID = id; st.removeErr = "" })
 		}
+	})
+
+	if st.scopeID != device.ID {
+		return
+	}
+	if st.scopeBusy != "" {
+		ui.Spinner().Style(style.FontSize(14))
+		return
+	}
+	a.settingsSmallButton(t("撤销全部权限", "Revoke all permissions"), "danger").OnClick(func() { a.pairingScopes(st, device.ID, []string{}, device.ScopeRev) })
+	labels := map[string]string{
+		protocol.ScopeChatRead: t("查看聊天", "Read chats"), protocol.ScopeChatSend: t("发送消息", "Send messages"),
+		protocol.ScopeMembersRead: t("查看成员", "View members"), protocol.ScopeMembersWrite: t("管理成员", "Manage members"),
+		protocol.ScopeProfilesRead: t("查看档案", "View profiles"), protocol.ScopeProfilesWrite: t("管理档案", "Manage profiles"),
+		protocol.ScopeFilesRead: t("读取文件", "Read files"), protocol.ScopeFilesWrite: t("写入文件", "Write files"),
+		protocol.ScopeRuntimeControl: t("控制任务与审批", "Control and approve tasks"), protocol.ScopeRuntimeRead: t("查看运行状态", "View runtime"),
+		protocol.ScopeWorkspaceRead: t("查看工作区", "View workspace"), protocol.ScopeQuotaRead: t("查看额度", "View quota"),
+		protocol.ScopeTerminalUse: t("使用终端", "Use terminal"), protocol.ScopeGitRead: t("查看 Git", "Read Git"), protocol.ScopeGitWrite: t("修改 Git", "Write Git"),
+	}
+	for _, scope := range protocol.AllMobileScopes() {
+		label := t("关闭", "Off")
+		if device.HasScope(scope) {
+			label = t("开启", "On")
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+			ui.Text(labels[scope]).Tooltip(scope).Style(style.Grow(1), style.FontSize(12), style.TextColor(p.Ink))
+			a.settingsSmallButton(label, "ghost").OnClick(func() {
+				next := make([]string, 0, len(device.Scopes)+1)
+				for _, v := range device.Scopes {
+					if v != scope {
+						next = append(next, v)
+					}
+				}
+				if !device.HasScope(scope) {
+					next = append(next, scope)
+				}
+				a.pairingScopes(st, device.ID, next, device.ScopeRev)
+			})
+		})
+	}
+}
+
+// A nil slice loads the current grants. An empty slice revokes all grants.
+func (a *App) pairingScopes(st *pairingUIState, id string, scopes []string, rev uint64) {
+	if !st.open || st.scopeBusy != "" {
+		return
+	}
+	st.scopeBusy = id
+	st.removeErr = ""
+	epoch := st.epoch.Load()
+	st.enqueue(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCSnapshotTimeout)
+		defer cancel()
+		var result chatbridge.PairedDevice
+		args := map[string]any{"device_id": id}
+		var err error
+		conflict := false
+		if scopes != nil {
+			err = a.pairingCall(ctx, protocol.MethodChatPairScopesSet, map[string]any{"device_id": id, "scopes": scopes, "expected_rev": rev}, &result)
+			var coded *protocol.Error
+			conflict = errors.As(err, &coded) && coded.Code == protocol.CodeConflict
+		}
+		if scopes == nil || conflict {
+			err = a.pairingCall(ctx, protocol.MethodChatPairScopesGet, args, &result)
+		}
+		a.post(func() {
+			if !st.open || st.epoch.Load() != epoch || st.scopeBusy != id {
+				return
+			}
+			st.scopeBusy = ""
+			if conflict {
+				st.removeErr = t("权限已在其他窗口变更，已重新加载，请确认后再操作。", "Permissions changed in another window. Review the refreshed permissions.")
+			}
+			if err != nil {
+				st.removeErr = t("权限同步失败，请重试。", "Permission sync failed. Try again.")
+				st.scopeID = ""
+				return
+			}
+			for i, d := range st.snap.Devices {
+				if d.ID == id && result.ScopeRev >= d.ScopeRev {
+					st.snap.Devices[i].Scopes = result.Scopes
+					st.snap.Devices[i].ScopeRev = result.ScopeRev
+				}
+			}
+		})
 	})
 }
 

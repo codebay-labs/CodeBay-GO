@@ -149,14 +149,8 @@ object WorkspaceManageBridgeActions {
             val topicId = requireId(args, "topic_id")
             val name = (args["name"] as? String)?.trim().orEmpty()
             require(WorkspaceConstants.isValidArtifactName(name))
-            val data = args["data"] as? String ?: throw IllegalArgumentException("data")
-            require(data.isNotEmpty())
-            val decoded = try {
-                java.util.Base64.getDecoder().decode(data)
-            } catch (_: Exception) {
-                throw IllegalArgumentException("data")
-            }
-            require(decoded.isNotEmpty() && decoded.size <= WorkspaceConstants.MAX_UPLOAD_BYTES)
+            val data = args["data"] as? ByteArray ?: throw IllegalArgumentException("data")
+            require(data.isNotEmpty() && data.size <= WorkspaceConstants.MAX_UPLOAD_BYTES)
             request(
                 "workspace/artifact/upload",
                 linkedMapOf("group_id" to groupId, "topic_id" to topicId, "name" to name, "data" to data),
@@ -526,7 +520,7 @@ class WorkspaceManageRepository(private val callRaw: suspend (String, Map<String
                     "group_id" to groupId,
                     "topic_id" to topicId,
                     "name" to name.trim(),
-                    "data" to WorkspaceConstants.encodeBase64(data),
+                    "data" to data,
                 ),
             ),
         )

@@ -965,6 +965,9 @@ func (s *Server) handleWorkspaceArtifacts(w http.ResponseWriter, r *http.Request
 		writeWorkspaceReadError(w, err)
 		return
 	}
+	if r.URL.Path == "/workspace/artifacts" {
+		res.MaxUploadBytes = blobLimit
+	}
 	writeBoundedJSON(w, http.StatusOK, res, maxWorkspaceResponseBytes)
 }
 

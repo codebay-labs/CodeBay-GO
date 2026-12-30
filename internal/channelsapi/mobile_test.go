@@ -446,3 +446,14 @@ func TestMobilePageProjectionIncludesSource(t *testing.T) {
 		t.Fatalf("mobile page missing source field: %s", raw)
 	}
 }
+
+func TestCompactPageBudget(t *testing.T) {
+	p, err := projectPage([]channels.Message{{ID: 1, Text: strings.Repeat("界", 40000)}}, false, false, false, true, 32768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(p)
+	if len(raw) > 32768 || p["next_part"] == "" {
+		t.Fatalf("budget or continuation: %d", len(raw))
+	}
+}

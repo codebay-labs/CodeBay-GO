@@ -273,6 +273,9 @@ func (c *pairingController) deviceScopes() ([]chatbridge.PairedDevice, error) {
 
 // setDeviceScopes persists new scopes for one device and triggers revocation.
 func (c *pairingController) setDeviceScopes(id string, scopes []string) (chatbridge.PairedDevice, error) {
+	return c.setDeviceScopesAt(id, scopes, 0)
+}
+func (c *pairingController) setDeviceScopesAt(id string, scopes []string, expected uint64) (chatbridge.PairedDevice, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -289,8 +292,11 @@ func (c *pairingController) setDeviceScopes(id string, scopes []string) (chatbri
 	}
 	// The revocation callback runs synchronously from SetDeviceScopes; invoke
 	// it without holding c.mu so callbacks cannot invert the lock order.
-	device, err := p.SetDeviceScopes(id, scopes)
+	device, err := p.SetDeviceScopesAt(id, scopes, expected)
 	if err != nil {
+		if _, ok := err.(*protocol.Error); ok {
+			return chatbridge.PairedDevice{}, err
+		}
 		if strings.Contains(err.Error(), "cannot be granted") {
 			return chatbridge.PairedDevice{}, protocol.Errorf(protocol.CodeForbiddenScope, "%s", err.Error())
 		}
@@ -509,6 +515,9 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 	var run *pairingRun
 	if endpoint != "" {
 		httpSrv := newPairingHTTPServer(srv, c.upstreamTimeout)
+		// Hijacked WebSockets outlive http.Server.Close unless their base context is canceled.
+		routeCtx, stopRoute := context.WithCancel(context.Background())
+		httpSrv.BaseContext = func(net.Listener) context.Context { return routeCtx }
 		done := make(chan struct{})
 		run = &pairingRun{
 			pairing:  next,
@@ -519,6 +528,7 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 		}
 		go func() {
 			_ = httpSrv.Serve(ln)
+			stopRoute()
 			close(done)
 			c.serveExited(run)
 		}()
@@ -910,11 +920,12 @@ func (h *handler) registerPairingRPCs() {
 		var req struct {
 			DeviceID string   `json:"device_id"`
 			Scopes   []string `json:"scopes"`
+			Expected uint64   `json:"expected_rev"`
 		}
 		if err := json.Unmarshal(raw, &req); err != nil || req.DeviceID == "" {
 			return nil, protocol.Errorf(protocol.CodeInvalidParams, "device_id is required")
 		}
-		device, err := h.pairing.setDeviceScopes(req.DeviceID, req.Scopes)
+		device, err := h.pairing.setDeviceScopesAt(req.DeviceID, req.Scopes, req.Expected)
 		if err != nil {
 			return nil, err
 		}

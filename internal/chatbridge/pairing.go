@@ -847,6 +847,11 @@ func (p *Pairing) DeviceByID(id string) (PairedDevice, bool) {
 // failure the in-memory state is rolled back and the revocation hook is not
 // called. The revocation hook fires outside the lock after a successful change.
 func (p *Pairing) SetDeviceScopes(id string, scopes []string) (PairedDevice, error) {
+	return p.SetDeviceScopesAt(id, scopes, 0)
+}
+
+// SetDeviceScopesAt rejects stale panel writes while holding the session lock.
+func (p *Pairing) SetDeviceScopesAt(id string, scopes []string, expected uint64) (PairedDevice, error) {
 	if id == "" {
 		return PairedDevice{}, errors.New("device id is required")
 	}
@@ -862,6 +867,10 @@ func (p *Pairing) SetDeviceScopes(id string, scopes []string) (PairedDevice, err
 			continue
 		}
 		previous := maps.Clone(p.sessions)
+		if expected != 0 && entry.device.ScopeRev != expected {
+			p.mu.Unlock()
+			return PairedDevice{}, protocol.Errorf(protocol.CodeConflict, "scope revision changed")
+		}
 		nextRev := entry.device.ScopeRev
 		if nextRev == 0 {
 			nextRev = 1

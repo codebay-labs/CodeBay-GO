@@ -349,11 +349,15 @@ func (s *Service) topicGet(_ context.Context, raw json.RawMessage) (any, error) 
 // limit rows, and older reports that earlier pages exist.
 func (s *Service) topicState(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		TopicID string `json:"topic_id"`
-		Limit   int    `json:"limit"`
+		MaxBytes int    `json:"max_bytes"`
+		TopicID  string `json:"topic_id"`
+		Limit    int    `json:"limit"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
+	}
+	if p.MaxBytes < 0 || pageBudget(false, p.MaxBytes) < 4096 {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid budget")
 	}
 	topicID := strings.TrimSpace(p.TopicID)
 	if topicID == "" {
@@ -379,7 +383,7 @@ func (s *Service) topicState(_ context.Context, raw json.RawMessage) (any, error
 		out.Older = true
 		msgs = msgs[1:]
 	}
-	kept, trimmed := boundDesktopMessages(msgs, false, desktopPageBudget)
+	kept, trimmed := boundDesktopMessages(msgs, false, pageBudget(false, p.MaxBytes))
 	if trimmed {
 		out.Older = true
 	}

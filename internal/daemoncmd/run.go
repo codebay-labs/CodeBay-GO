@@ -126,7 +126,7 @@ func serve(socket string, localPairing bool) {
 	daemonHandler.contextEngine = contextEng
 	daemonHandler.agents.SetContextEngine(acpservice.NewBuiltinContextEngine(contextEng))
 	if localPairing {
-		backend := chatbridge.NewInProcessBackend(daemonHandler.dispatchBridgeRPC, chatbridge.DefaultUpstreamTimeout)
+		backend := daemonHandler.mobileBackend()
 		backend.SelfAvatar = func() string {
 			doc, err := settingsStore.Load()
 			if err != nil {
@@ -344,6 +344,7 @@ type handler struct {
 	// output cannot evict the state window a reconnecting client needs.
 	instanceID          string
 	evMu                sync.Mutex
+	eventWake           chan struct{}
 	evSeq               uint64
 	evRing              []ringEvent
 	deltaRing           []ringEvent
@@ -672,9 +673,12 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return h.reg.Poll(p.ID, p.Offset, p.Cols, p.Rows)
 	})
-	// Polling may return both chat and runtime events, so either read scope is
-	// sufficient; event-level filtering still enforces per-kind visibility.
-	h.rpc.RegisterWithMeta("events.poll", rpc.ScopedAnyMeta(false, true, protocol.ScopeChatRead, protocol.ScopeRuntimeRead), func(ctx context.Context, params json.RawMessage) (any, error) {
+	// Subscriptions and polling are available to every authenticated caller,
+	// including paired devices granted only a subset of scopes (for example
+	// quota:read). Authentication still enforces live pairing and the current
+	// scope revision, and EventVisibleTo filters every replayed and live event
+	// per kind, so a narrow device can never observe data outside its scopes.
+	h.rpc.RegisterWithMeta("events.poll", rpc.PublicMeta(true), func(ctx context.Context, params json.RawMessage) (any, error) {
 		caller, ok := protocol.CallerFromContext(ctx)
 		if !ok || caller == nil {
 			return nil, protocol.Errorf(protocol.CodeUnauthorized, "caller context is missing")
@@ -796,6 +800,11 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		fmt.Fprintln(os.Stderr, "daemon: cron scheduler disabled:", err)
 	}
 	h.registerPairingRPCs()
+	for _, m := range chatbridge.MobileProjections {
+		h.rpc.RegisterWithMeta(m.Method(), rpc.ScopedMeta(m.Write, !m.Write, m.Scope), func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return m.Run(ctx, raw, rpc.IdempotencyKeyFromContext(ctx))
+		})
+	}
 	// Every control-plane call is authenticated and authorized by method
 	// metadata. An undeclared or invalid method fails closed in the middleware.
 	h.rpc.Use(rpc.AuthMiddleware(h.rpc, h.deviceSnapshot))
@@ -847,6 +856,10 @@ func (h *handler) broadcast(kind string, payload any) {
 	}
 	h.evSeq = seq
 	h.appendEventLocked(seq, kind, raw, body)
+	if h.eventWake != nil {
+		close(h.eventWake)
+		h.eventWake = nil
+	}
 	h.evMu.Unlock()
 	for _, connID := range targets {
 		cs := h.conn(connID)

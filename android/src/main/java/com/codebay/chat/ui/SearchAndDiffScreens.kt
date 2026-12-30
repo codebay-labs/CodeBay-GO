@@ -246,7 +246,7 @@ fun WorkspaceOutputsScreen(state: ChatUiState, vm: ChatViewModel) {
                 actions.uploadArtifactFile(name, bytes)
             }.onFailure { err ->
                 if (err.message == "file_too_large") {
-                    vm.notify(Loc.t("文件超过 700 KB 上限", "File exceeds 700 KB limit"))
+                    vm.notify(Loc.t("文件超过 16 MiB 上限", "File exceeds 16 MiB limit"))
                 } else {
                     vm.notify(Loc.t("无法读取所选文件", "Could not read selected file"))
                 }
@@ -322,7 +322,7 @@ fun WorkspaceOutputsScreen(state: ChatUiState, vm: ChatViewModel) {
                 val hint = when {
                     !data.sharedFilesEnabled -> Loc.t("当前群聊已禁用共享文件", "Shared files disabled")
                     data.topicResolved -> Loc.t("话题已解决，暂不可上传", "Topic resolved; upload disabled")
-                    else -> Loc.t("单文件上限 700 KB", "Max 700 KB per file")
+                    else -> Loc.t("单文件上限 16 MiB", "Max 16 MiB per file")
                 }
                 AppText(hint, color = palette.text3, size = 12.sp, modifier = Modifier.weight(1f))
                 Box(

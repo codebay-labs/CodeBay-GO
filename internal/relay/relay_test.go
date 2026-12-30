@@ -327,6 +327,20 @@ func TestTunnelForwardsEncryptedRequestsThroughRelay(t *testing.T) {
 	const requestMarker = "TOP-SECRET-PLAINTEXT-MARKER-1234567890"
 	const responseMarker = "RESPONSE-SECRET-MARKER-0987654321"
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/rpc" {
+			u := websocket.Upgrader{}
+			c, err := u.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			c.SetReadDeadline(time.Now().Add(8 * time.Second))
+			kind, data, err := c.ReadMessage()
+			if err == nil {
+				_ = c.WriteMessage(kind, data)
+			}
+			return
+		}
 		atomic.AddInt32(&hits, 1)
 		if r.URL.IsAbs() || r.URL.Scheme != "" || r.URL.Host != "" {
 			http.Error(w, "absolute request URI", http.StatusBadRequest)
@@ -432,6 +446,29 @@ func TestTunnelForwardsEncryptedRequestsThroughRelay(t *testing.T) {
 		}
 	}
 
+	// A WebSocket upgraded inside the pinned tunnel must survive a fragmented reply.
+	t.Run("nested websocket", func(t *testing.T) {
+		phone, err := dialPhoneSession(toWSS(ts.URL)+"/r/"+target+"/tunnel", certPool(t, ts), fingerprint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer phone.close()
+		dialer := websocket.Dialer{NetDialContext: func(context.Context, string, string) (net.Conn, error) { return phone.tls, nil }, HandshakeTimeout: 5 * time.Second}
+		inner, _, err := dialer.Dial("ws://localhost/v2/rpc", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inner.Close()
+		inner.SetReadDeadline(time.Now().Add(8 * time.Second))
+		payload := bytes.Repeat([]byte("sample"), 64000)
+		if err := inner.WriteMessage(websocket.TextMessage, payload); err != nil {
+			t.Fatal(err)
+		}
+		_, out, err := inner.ReadMessage()
+		if err != nil || !bytes.Equal(payload, out) {
+			t.Fatalf("inner websocket: %v, %d bytes", err, len(out))
+		}
+	})
 	// Wrong pin must reject the desktop certificate.
 	_, _, _, err = phoneHTTP(t, phoneWS, outerRoots, strings.Repeat("0", 64), []byte("x"))
 	if err == nil || !strings.Contains(err.Error(), "certificate fingerprint mismatch") {

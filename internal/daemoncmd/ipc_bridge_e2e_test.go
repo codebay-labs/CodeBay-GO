@@ -110,7 +110,7 @@ func newBridgeE2E(t *testing.T) *bridgeE2E {
 		t.Fatal("pairing controller did not restore pairing")
 	}
 
-	backend := chatbridge.NewInProcessBackend(h.dispatchBridgeRPC, chatbridge.DefaultUpstreamTimeout)
+	backend := h.mobileBackend()
 	if backend.Socket != "" {
 		t.Fatalf("in-process backend must not set a socket, got %q", backend.Socket)
 	}

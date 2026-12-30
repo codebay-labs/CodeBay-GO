@@ -133,7 +133,10 @@ func TestNewHandlerDeclaresAllMethodMeta(t *testing.T) {
 		}
 	}
 	sort.Strings(publicMethods)
-	wantPublic := []string{"describe", protocol.MethodDaemonDescribe, protocol.MethodPing, protocol.MethodVersion}
+	// events.poll (also the WS events.subscribe transport) authenticates the
+	// caller but applies EventVisibleTo per event, so devices with a narrow
+	// independent scope can still subscribe to their own visible events.
+	wantPublic := []string{"describe", protocol.MethodDaemonDescribe, protocol.MethodPing, protocol.MethodVersion, "events.poll"}
 	sort.Strings(wantPublic)
 	if !reflect.DeepEqual(publicMethods, wantPublic) {
 		t.Fatalf("public methods = %v, want exactly %v", publicMethods, wantPublic)
@@ -143,6 +146,15 @@ func TestNewHandlerDeclaresAllMethodMeta(t *testing.T) {
 
 func TestHighRiskMethodMetadata(t *testing.T) {
 	h := newMetaTestHandler(t)
+
+	// Subscriptions stay open to every authenticated caller; per-event
+	// EventVisibleTo filtering keeps narrow-scope devices limited to their
+	// own events.
+	pollMeta, ok := h.rpc.MethodMeta("events.poll")
+	if !ok || !pollMeta.Public || pollMeta.LocalOnly || pollMeta.Mutating || !pollMeta.Idempotent ||
+		len(pollMeta.RequiredScopes) != 0 || len(pollMeta.AnyOfScopes) != 0 {
+		t.Fatalf("events.poll metadata = %+v, want Public non-local idempotent read with no scopes", pollMeta)
+	}
 
 	localOnly := []string{
 		channelmcp.Method,

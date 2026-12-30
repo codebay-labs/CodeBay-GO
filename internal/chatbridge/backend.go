@@ -81,6 +81,8 @@ func idempotencyKeyFromContext(ctx context.Context) string {
 // IPCBackend talks to the desktop daemon either over its local unix socket or
 // through an in-process dispatch callback.
 type IPCBackend struct {
+	V2         RPCDoFunc
+	Wake       func() <-chan struct{}
 	SelfAvatar func() string
 	Socket     string
 	Dispatch   RPCDoFunc
@@ -651,6 +653,9 @@ func (b *IPCBackend) call(ctx context.Context, method string, params any, out an
 	timeout := b.Timeout
 	if timeout <= 0 {
 		timeout = DefaultUpstreamTimeout
+	}
+	if method == protocol.MethodQuotaSnapshot {
+		timeout = max(timeout, quotaUpstreamTimeout)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

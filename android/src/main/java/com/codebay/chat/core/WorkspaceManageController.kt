@@ -928,7 +928,7 @@ class WorkspaceManageController(private val vm: ChatViewModel) {
             return
         }
         if (data.size > WorkspaceConstants.MAX_UPLOAD_BYTES) {
-            vm.showMemberToast(Loc.t("文件超过 700 KB 上限", "File exceeds 700 KB limit"))
+            vm.showMemberToast(Loc.t("文件超过 16 MiB 上限", "File exceeds 16 MiB limit"))
             return
         }
         val safeName = WorkspaceConstants.sanitizeUploadName(rawName)

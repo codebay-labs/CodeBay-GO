@@ -476,7 +476,10 @@ class Bridge private constructor(
         return encodeQuery(value)
     }
 
-    fun call(action: String, args: Map<String, Any?> = emptyMap()): JValue {
+    fun call(action: String, args: Map<String, Any?> = emptyMap()): JValue = call(action, args, null)
+
+    internal fun call(action: String, args: Map<String, Any?>, key: String?): JValue {
+        fun request(path: String, payload: Map<String, Any?>? = null) = this.request(path, payload, key)
         val response = when (action) {
             "unpair" -> request("unpair", emptyMap())
             "dm" -> {
@@ -636,7 +639,14 @@ class Bridge private constructor(
         return out
     }
 
-    private fun request(path: String, payload: Map<String, Any?>? = null): JValue {
+    internal val rpc = com.codebay.chat.core.RpcSocket(this)
+
+    private fun request(path: String, payload: Map<String, Any?>? = null, key: String? = null): JValue {
+        if (path.startsWith("workspace/artifact/read?")) return rpc.preview(path.substringAfter('?'))
+        if (path == "workspace/artifact/upload") return rpc.upload(requireNotNull(payload), key)
+        if (path !in setOf("pair", "lan/pair", "direct", "unpair")) {
+            return com.codebay.chat.core.GeneratedRpc.call(rpc, path, payload, key)
+        }
         if (isRelayEndpoint(address)) {
             val fp = tlsFingerprint
             require(fp != null && fp.matches(fingerprintPattern))

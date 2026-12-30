@@ -200,6 +200,23 @@ class ChatViewModel internal constructor(
 
     init {
         restoreSession()
+        if (transport === BridgeTransport) viewModelScope.launch {
+            for (epoch in repository.changes) {
+                delay(350)
+                val reset = repository.takeReset(epoch) ?: continue
+                if (!state.active || state.unpairing || (!foreground && !shouldBackgroundSync())) continue
+                if (reset) {
+                    if (state.screen == Screen.Quota) quotaActions.refresh(force = false)
+                    refresh(interruptStale = true)
+                    if (ChatHelpers.showingMessages(state)) loadMessages(force = true, interruptStale = true)
+                    runtimeActions.poll(force = true)
+                } else {
+                    runtimeActions.poll(minIntervalMs = 0)
+                    if (ChatHelpers.showingMessages(state)) loadMessages()
+                    else if (canPollListPage()) refresh()
+                }
+            }
+        }
         restartPollLoop()
     }
 
@@ -207,8 +224,17 @@ class ChatViewModel internal constructor(
         pollLoopJob?.cancel()
         pollLoopJob = viewModelScope.launch {
             while (isActive) {
-                delay(nextPollIntervalMs())
-                poll()
+                if (transport === BridgeTransport) {
+                    // A disconnected route needs a fresh snapshot to reopen the subscription.
+                    delay(15000)
+                    if (state.active && !repository.connected() && (foreground || shouldBackgroundSync())) {
+                        triggerImmediateSync(interruptStale = false)
+                    }
+                    if (!foreground) updateBackgroundKeepAlive()
+                } else {
+                    delay(nextPollIntervalMs())
+                    poll()
+                }
             }
         }
     }
@@ -216,6 +242,7 @@ class ChatViewModel internal constructor(
     override fun onCleared() {
         pollLoopJob?.cancel()
         pollLoopJob = null
+        repository.disconnect()
         cancelSyncRequests()
         syncKeepAlive(false, 0)
         super.onCleared()

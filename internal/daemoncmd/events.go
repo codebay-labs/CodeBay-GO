@@ -140,13 +140,17 @@ func (h *handler) queryEventsLocked(caller *protocol.CallerContext, q eventsQuer
 			wanted[kind] = struct{}{}
 		}
 	}
-	merged := make([]ringEvent, 0, len(h.evRing)+len(h.deltaRing))
-	merged = append(merged, h.evRing...)
+	// Live subscribers normally need only the most recent item.
+	tail := func(ring []ringEvent) []ringEvent {
+		i := sort.Search(len(ring), func(i int) bool { return ring[i].seq > q.Since })
+		return ring[i:]
+	}
+	merged := append([]ringEvent(nil), tail(h.evRing)...)
 	if !deltaIncomplete || q.MayWantDelta {
 		// An incomplete delta window is only replayed when the caller explicitly
 		// asked for streaming agent output; otherwise replay complete status
 		// state only rather than stitching a truncated delta tail.
-		merged = append(merged, h.deltaRing...)
+		merged = append(merged, tail(h.deltaRing)...)
 	}
 	sort.Slice(merged, func(i, j int) bool { return merged[i].seq < merged[j].seq })
 	for _, ev := range merged {
@@ -304,6 +308,7 @@ type pollResult struct {
 
 func (h *handler) pollEvents(caller *protocol.CallerContext, rawParams json.RawMessage) (any, error) {
 	var p struct {
+		LiveOnly   bool     `json:"live_only"`
 		Since      *int64   `json:"since"`
 		SinceSeq   *uint64  `json:"since_seq"`
 		InstanceID string   `json:"instance_id"`
@@ -327,7 +332,7 @@ func (h *handler) pollEvents(caller *protocol.CallerContext, rawParams json.RawM
 			q.LegacyReplayAll = true
 		}
 	default:
-		q.LegacyReplayAll = true
+		q.LegacyReplayAll = !p.LiveOnly
 	}
 	if len(p.Kinds) > 0 {
 		kinds, err := validateEventKinds(p.Kinds)

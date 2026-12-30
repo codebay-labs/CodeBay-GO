@@ -16,7 +16,8 @@ func (s sharingScope) tighterThan(old sharingScope) bool {
 	return s.chat && !old.chat || s.workspace && !old.workspace || s.files && !old.files
 }
 
-var errFilesOff = errors.New("shared files are disabled for this channel")
+var ErrFilesOff = errors.New("shared files are disabled for this channel")
+var ErrTopicResolved = errors.New("topic resolved")
 var errChatOff = errors.New("shared chat history is disabled for this channel")
 var errWorkspaceOff = errors.New("shared workspace is disabled for this channel")
 
@@ -31,11 +32,11 @@ func (c Collaboration) allowTool(name string) error {
 			return errChatOff
 		}
 		if c.DisableSharedFiles {
-			return errFilesOff
+			return ErrFilesOff
 		}
 	case "change_list", "change_publish", "artifact_list", "artifact_read", "artifact_download", "artifact_diff", "artifact_publish", "verify_request", "verify_report":
 		if c.DisableSharedFiles {
-			return errFilesOff
+			return ErrFilesOff
 		}
 	case "workspace_get":
 		if c.DisableSharedWorkspace {

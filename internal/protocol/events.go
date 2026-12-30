@@ -151,3 +151,6 @@ type DescribeResult struct {
 	// MinSupportedClient is the oldest client contract version still accepted.
 	MinSupportedClient string `json:"min_supported_client"`
 }
+
+// EventResyncRequired invalidates a live cursor after a replay gap.
+const EventResyncRequired = "resync_required"

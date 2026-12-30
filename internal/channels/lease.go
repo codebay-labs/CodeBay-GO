@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // WorkspaceIsolator provisions and removes isolated git worktrees on the local
@@ -270,6 +272,24 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 	if !member.Executes() || readOnly {
 		return workspaceClaim{dir: baseDir}
 	}
+	// A paired device without git:write must not create isolated worktrees
+	// indirectly through chat turns.
+	caller := callerFromContext(ctx)
+	worktreeAllowed := caller == nil || caller.HasScope(protocol.ScopeGitWrite)
+	denyWorktree := func(action string) error {
+		if caller != nil {
+			h.recordAuthzDenial(AuthzAuditEvent{
+				Kind:         "worktree_forbidden_scope",
+				Tool:         "worktree",
+				DeviceID:     caller.DeviceID,
+				ScopeRev:     caller.ScopeRev,
+				Action:       action,
+				MissingScope: protocol.ScopeGitWrite,
+				TopicID:      topic.ID,
+			})
+		}
+		return protocol.Errorf(protocol.CodeForbiddenScope, "missing scope %s for worktree isolation", protocol.ScopeGitWrite)
+	}
 	// Explicitly shared channels (and legacy lease settings normalized to
 	// shared) still register the writer so rollback refuses to overwrite it.
 	if mode == IsolationShared {
@@ -326,6 +346,9 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 
 	// Try git worktree isolation when conflict occurs or IsolationWorktree is forced.
 	if mode == IsolationWorktree {
+		if !worktreeAllowed {
+			return workspaceClaim{err: denyWorktree("worktree.isolate")}
+		}
 		if iso == nil {
 			return workspaceClaim{err: fmt.Errorf("%w: no worktree isolator configured", ErrWorktreeIsolationUnavailable)}
 		}
@@ -362,32 +385,38 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 		return workspaceClaim{dir: wtPath, branch: branch, owner: owner}
 	}
 	if iso != nil {
-		repoRoot, wtPath, branch, err := iso.EnsureWorktree(ctx, member.Remote, baseDir, topic.ID, member.Handle)
-		if errors.Is(err, ErrNotGitRepo) {
-			owner, _, claimErr := h.claimWorkspaceDir(member.Remote, baseDir, sessionKey, false)
-			if claimErr != nil {
-				return workspaceClaim{err: claimErr}
+		if !worktreeAllowed {
+			// Auto isolation falls back to the shared checkout when the caller
+			// is not allowed to create a worktree.
+			_ = denyWorktree("worktree.auto")
+		} else {
+			repoRoot, wtPath, branch, err := iso.EnsureWorktree(ctx, member.Remote, baseDir, topic.ID, member.Handle)
+			if errors.Is(err, ErrNotGitRepo) {
+				owner, _, claimErr := h.claimWorkspaceDir(member.Remote, baseDir, sessionKey, false)
+				if claimErr != nil {
+					return workspaceClaim{err: claimErr}
+				}
+				return workspaceClaim{dir: baseDir, owner: owner}
 			}
-			return workspaceClaim{dir: baseDir, owner: owner}
-		}
-		if err == nil && wtPath != "" {
-			if err := h.store.UpsertTopicWorktree(TopicWorktree{
-				TopicID:      topic.ID,
-				MemberID:     member.ID,
-				Remote:       member.Remote,
-				BaseDir:      baseDir,
-				RepoRoot:     repoRoot,
-				WorktreePath: wtPath,
-				Branch:       branch,
-				Status:       "active",
-			}); err != nil {
-				return workspaceClaim{err: err}
+			if err == nil && wtPath != "" {
+				if err := h.store.UpsertTopicWorktree(TopicWorktree{
+					TopicID:      topic.ID,
+					MemberID:     member.ID,
+					Remote:       member.Remote,
+					BaseDir:      baseDir,
+					RepoRoot:     repoRoot,
+					WorktreePath: wtPath,
+					Branch:       branch,
+					Status:       "active",
+				}); err != nil {
+					return workspaceClaim{err: err}
+				}
+				owner, _, claimErr := h.claimWorkspaceDir(member.Remote, wtPath, sessionKey, false)
+				if claimErr != nil {
+					return workspaceClaim{err: claimErr}
+				}
+				return workspaceClaim{dir: wtPath, branch: branch, owner: owner}
 			}
-			owner, _, claimErr := h.claimWorkspaceDir(member.Remote, wtPath, sessionKey, false)
-			if claimErr != nil {
-				return workspaceClaim{err: claimErr}
-			}
-			return workspaceClaim{dir: wtPath, branch: branch, owner: owner}
 		}
 	}
 	// Auto mode falls back to the shared checkout when worktree provisioning

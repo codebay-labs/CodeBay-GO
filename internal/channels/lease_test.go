@@ -187,7 +187,7 @@ func (f *fakeIsolator) NonGitDirectory(context.Context, string, string) bool {
 func TestNonGitSameMemberParallelTopics(t *testing.T) {
 	h, d, ch, first, member, _ := team(t)
 	member.Remote = "orb"
-	member.WorkDir = "/home/wu/xiaoduo"
+	member.WorkDir = "/work/my-app"
 	if _, _, err := h.store.UpdateMember(member); err != nil {
 		t.Fatal(err)
 	}

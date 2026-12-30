@@ -28,6 +28,10 @@ func (r *Router) handleRemoteEvent(host string, attempt uint64, kind string, raw
 		return
 	}
 	r.mu.Unlock()
+	if isHostForwardedRemoteEvent(kind) {
+		r.forwardRemoteScopedEvent(host, kind, raw)
+		return
+	}
 	var head struct {
 		ID      string `json:"id"`
 		Attempt string `json:"channel_attempt"`
@@ -103,6 +107,30 @@ func (r *Router) handleRemoteEvent(host string, attempt uint64, kind string, raw
 	if notifyInput && r.opts.OnInputChanged != nil {
 		r.opts.OnInputChanged(topicID)
 	}
+}
+
+// isHostForwardedRemoteEvent reports whether a remote daemon event must be
+// re-emitted on the local event bus with the originating host attached.
+func isHostForwardedRemoteEvent(kind string) bool {
+	switch kind {
+	case protocol.EventLSPDiagnostics, protocol.EventLSPStatus, protocol.EventLSPInstall:
+		return true
+	}
+	return false
+}
+
+// forwardRemoteScopedEvent re-emits a host-scoped remote event locally. Stale
+// attempts have already been filtered by handleRemoteEvent.
+func (r *Router) forwardRemoteScopedEvent(host, kind string, raw json.RawMessage) {
+	if r.opts.OnHostEvent == nil {
+		return
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
+		return
+	}
+	payload["host"] = host
+	r.opts.OnHostEvent(kind, payload)
 }
 
 func (r *Router) ensureSessionLocked(sessionKey, host, topicID string) *remoteSession {

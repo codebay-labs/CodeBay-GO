@@ -35,7 +35,8 @@ type Options struct {
 	OnTool func(remote string, ticket channelmcp.Ticket, call channelmcp.Call) channelmcp.Result
 	// OnInputChanged is called when pending approvals/elicitations change.
 	OnInputChanged func(topicID string)
-	// OnHostEvent receives host.* events (status, progress, auth, log).
+	// OnHostEvent receives host.* events (status, progress, auth, log) and
+	// host-scoped remote events re-emitted locally with the host attached.
 	OnHostEvent func(kind string, payload any)
 	// DialHost opens the call/events IPC clients for a host. It is primarily a
 	// test seam; nil selects the SSH stdio transport.

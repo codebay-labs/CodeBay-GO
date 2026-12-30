@@ -40,6 +40,17 @@ var localRequiredMethods = []string{
 	protocol.MethodAgentTurnDiff,
 	channelmcp.Method,
 	protocol.MethodAgentPendingPerm,
+	// Phase 1 local data RPCs: an older daemon must be retired so desktop
+	// state never mixes daemon- and app-owned stores.
+	protocol.MethodProjectsSetRemote,
+	protocol.MethodProjectsSetSharing,
+	protocol.MethodProjectsSetGitRepos,
+	protocol.MethodWorkspaceGet,
+	protocol.MethodWorkspaceSave,
+	protocol.MethodDiffnotesList,
+	protocol.MethodDiffnotesAdd,
+	protocol.MethodDiffnotesDelete,
+	protocol.MethodDiffnotesClear,
 }
 
 func hasAllMethods(methods, required []string) bool {

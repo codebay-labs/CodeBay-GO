@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,16 +14,16 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 )
 
 func (a *App) loadTopicWork(id string) {
-	w, err := a.channels.store.Workspace(id)
+	bundle, err := a.channelGW().WorkspaceBundle(id)
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
+	w := bundle.Workspace
 	if a.channels.dock.topicID != id {
 		a.channels.dock = channelDockState{topicID: id}
 	}
@@ -33,24 +32,21 @@ func (a *App) loadTopicWork(id string) {
 		a.channels.pendingByTopic = map[string]int{}
 	}
 	a.channels.pendingByTopic[id] = len(workspacePendingNotes(w))
-	files, err := a.channels.store.Artifacts(id, false)
-	if err != nil {
-		a.err = err.Error()
-		return
+	a.channels.dock.artifacts = bundle.Artifacts
+	if a.channels.artifactsByTopic == nil {
+		a.channels.artifactsByTopic = map[string][]channels.Artifact{}
 	}
-	a.channels.dock.artifacts = files
-	if wts, err := a.channels.store.ListTopicWorktrees(id); err == nil {
-		a.channels.dock.worktrees = wts
-	}
-	if syncMap, _, latestMsgID, err := a.channels.store.ListTopicMemberSync(id); err == nil {
+	a.channels.artifactsByTopic[id] = bundle.Artifacts
+	a.channels.dock.worktrees = bundle.Worktrees
+	if bundle.Sync != nil || bundle.Latest != 0 {
 		if a.channels.memberSync == nil {
 			a.channels.memberSync = map[string]map[string]channels.TopicMemberSync{}
 		}
 		if a.channels.topicPubLatest == nil {
 			a.channels.topicPubLatest = map[string]int64{}
 		}
-		a.channels.memberSync[id] = syncMap
-		a.channels.topicPubLatest[id] = latestMsgID
+		a.channels.memberSync[id] = bundle.Sync
+		a.channels.topicPubLatest[id] = bundle.Latest
 	}
 	a.channels.revision++
 	a.notifyChannelsUI()
@@ -332,7 +328,7 @@ func (a *App) channelWorkspaceOverview(top channels.Topic, pending []channels.No
 								})
 								a.workGhostAction(fmt.Sprintf("p-close:%d:%d", note.Source, i), "check", t("已处理", "Done"),
 									t("仅标记已处理，不会授权或启动任务", "Marks handled without authorizing work"), true, func() {
-										if err := a.channels.store.CloseNote(top.ID, note); err != nil {
+										if err := a.channelGW().CloseNote(top.ID, note); err != nil {
 											a.err = err.Error()
 										} else {
 											a.loadTopicWork(top.ID)
@@ -496,7 +492,7 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 				if q == "" {
 					return
 				}
-				v, err := a.channels.store.Search(top.ID, q)
+				v, err := a.channelGW().Search(top.ID, q)
 				if err != nil {
 					a.err = err.Error()
 				} else {
@@ -637,23 +633,14 @@ func defaultSavePath(filename string) string {
 }
 
 func (a *App) pickTopicArtifact(topic string) {
-	hub := a.channels.hub
+	if !a.channelStoreReady() {
+		return
+	}
+	gw := a.channelGW()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: t("共享给本话题的成员", "Share with members of this topic"), ButtonLabel: t("共享", "Share")})
 		if err == nil && len(paths) > 0 {
-			var f *os.File
-			f, err = os.Open(paths[0])
-			if err == nil {
-				defer f.Close()
-				var data []byte
-				data, err = io.ReadAll(io.LimitReader(f, channelmcp.MaxFile+1))
-				if err == nil && len(data) > channelmcp.MaxFile {
-					err = fmt.Errorf("%s", t("文件超过 16 MiB", "File exceeds 16 MiB"))
-				}
-				if err == nil {
-					err = hub.PublishFile(topic, filepath.Base(paths[0]), data)
-				}
-			}
+			err = gw.PublishFile(topic, filepath.Base(paths[0]), paths[0])
 		}
 		if err != nil {
 			a.post(func() { a.err = err.Error() })
@@ -662,10 +649,13 @@ func (a *App) pickTopicArtifact(topic string) {
 }
 
 func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
+	if !a.channelStoreReady() {
+		return
+	}
 	if !a.artifactSaveBusy.CompareAndSwap(false, true) {
 		return
 	}
-	store := a.channels.store
+	gw := a.channelGW()
 	defaultPath := defaultSavePath(f.Name)
 	go func() {
 		defer a.artifactSaveBusy.Store(false)
@@ -677,7 +667,7 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 		})
 		if err == nil && dest != "" {
 			var data []byte
-			_, data, err = store.Artifact(topic, f.ID, f.Version)
+			_, data, err = gw.Artifact(topic, f.ID, f.Version)
 			if err == nil {
 				err = os.WriteFile(dest, data, 0o600)
 			}
@@ -693,9 +683,12 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 }
 
 func (a *App) openTopicArtifactExternal(topic string, f channels.Artifact) {
-	store := a.channels.store
+	if !a.channelStoreReady() {
+		return
+	}
+	gw := a.channelGW()
 	go func() {
-		_, data, err := store.Artifact(topic, f.ID, f.Version)
+		_, data, err := gw.Artifact(topic, f.ID, f.Version)
 		if err != nil {
 			a.post(func() { a.err = err.Error() })
 			return
@@ -767,7 +760,7 @@ func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
 	d.previewErr = ""
 	d.previewOpen = true
 
-	file, data, err := a.channels.store.Artifact(topicID, f.ID, f.Version)
+	file, data, err := a.channelGW().Artifact(topicID, f.ID, f.Version)
 	if err != nil {
 		d.previewErr = err.Error()
 		a.notifyChannelsUI()

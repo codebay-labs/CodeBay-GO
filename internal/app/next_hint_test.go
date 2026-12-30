@@ -1,7 +1,6 @@
 package app
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,42 +16,43 @@ import (
 func TestChannelNextHintTabAndEscape(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
 	t.Cleanup(func() { state.closeChannels() })
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "提示测试群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "提示测试群"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev, err := state.channels.store.AddMember(channels.Member{
+	dev, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力",
-		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
+		AgentKind: "claudeCode", WorkDir: root, Enabled: true, SkillMode: channels.SkillOff,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ch.LeadMemberID = dev.ID
-	if _, err := state.channels.store.UpdateChannel(ch); err != nil {
+	if _, err := h.store.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{
+	top, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: ch.ID, Title: "下一步提示", Kind: channels.TopicFeature,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: dev.ID,
 		SenderName: dev.DisplayName, SenderHandle: dev.Handle,
 		Text: "实现完毕。\n[[next:跑一下单测并构建应用]]", Status: channels.MessageDone, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := state.channels.store.UpdateTopicNextHint(top.ID, "跑一下单测并构建应用"); err != nil {
+	if err := h.store.UpdateTopicNextHint(top.ID, "跑一下单测并构建应用"); err != nil {
 		t.Fatal(err)
 	}
 	state.selectTopic(ch.ID, top.ID)
 	state.refreshChannelsCache(ch.ID, top.ID)
+	h.settle()
 	state.switchMode(workspace.Channels)
 
 	tt := ui.NewTester(state.View, 1400, 900)

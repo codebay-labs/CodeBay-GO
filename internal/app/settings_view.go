@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -272,19 +273,22 @@ func (a *App) settingsSkin() string {
 	return fmt.Sprintf("%v|%v|%v|%d|%t", p.Dark, p.SettingsGround, p.Ink, a.settingsPage, a.settingsOpen)
 }
 
-// settingsLoadOnce reads settings.json the first time the window opens. The
-// Swift client may have written it since launch, so a fresh read is right.
+// settingsLoadOnce reads the settings tree from the daemon the first time the
+// window opens. The Swift client may have written it since launch, so a fresh
+// read is right.
 func (a *App) settingsLoadOnce() {
 	if a.settingsValues != nil {
 		return
 	}
-	doc, err := a.settingsStore.Load()
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	defer cancel()
+	values, err := a.loadSettingsValues(ctx)
 	if err != nil {
 		a.err = err.Error()
-		a.settingsValues = map[string]any{}
+		a.setSettingsValues(map[string]any{})
 		return
 	}
-	a.settingsValues = doc.Values
+	a.setSettingsValues(values)
 	a.applyLSP()
 	a.applyUpdateProxy()
 }
@@ -323,13 +327,14 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 		a.invalidateMainWindow()
 		return
 	}
-	doc, err := a.settingsStore.Patch(patch)
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	values, err := a.patchSettingsValues(ctx, patch)
+	cancel()
 	if err != nil {
 		*writeErr = t("保存失败：", "Save failed: ") + err.Error()
 		return
 	}
-	a.settingsValues = doc.Values
-	currentRemoteSettings = doc.Values
+	a.setSettingsValues(values)
 	// An agent enabled here must re-arm the empty page's pre-start, whose key
 	// may still hold an earlier refusal.
 	a.coverStartKey = ""
@@ -352,7 +357,7 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	}
 	a.applyLanguage()
 	a.applyUpdateProxy()
-	if appearance, ok := doc.Values["appearance"].(string); ok {
+	if appearance, ok := values["appearance"].(string); ok {
 		a.appearance = appearance
 	}
 	a.palette = PaletteFor(a.appearance, a.systemDark).onGround(a.terminalGround())

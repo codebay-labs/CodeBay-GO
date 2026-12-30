@@ -2,51 +2,69 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestChannelIdleExit(t *testing.T) {
 	a, ch, _, m := policyTestApp(t, nil)
+	h := daemonFor(t, a)
 	top := ch.Topics[0]
-	d := &stubChannelDriver{}
-	h := channels.NewHub(a.channels.store, d, nil)
-	a.channels.hub = h
-	_, err := h.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "test", []string{m.ID}, nil)
+	_, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "test", []string{m.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := d.turns[0]
-	send := func(k string, e any) {
-		raw, _ := json.Marshal(e)
-		a.applyChannelAgentEvent(protocol.Event{Type: k, Payload: raw})
+	turns := h.driver.Turns()
+	if len(turns) != 1 {
+		t.Fatalf("expected one turn, got %d", len(turns))
 	}
+	r := turns[0]
 	for _, s := range []string{acpservice.StatusRunning, acpservice.StatusReady} {
-		send(protocol.EventAgentStatus, acpservice.StatusEvent{ID: r.SessionKey, ChannelAttempt: r.Attempt, Status: s})
+		h.emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: r.SessionKey, ChannelAttempt: r.Attempt, Status: s})
 	}
-	send(protocol.EventAgentExit, acpservice.ExitEvent{ID: r.SessionKey, ChannelAttempt: r.Attempt, Code: 1})
-	v := a.channelSessionSnapshot(ch.ID, top.ID, m.ID)
-	if v.Started || v.LastStatus != acpservice.StatusFailed || h.MemberStatus(ch.ID, top.ID, m.ID).State != channels.MemberIdle {
-		t.Fatal("stale idle status", v)
+	// An idle process exiting after its committed turn must not poison the
+	// daemon Hub state or the completed reply.
+	h.emit(protocol.EventAgentExit, acpservice.ExitEvent{ID: r.SessionKey, ChannelAttempt: r.Attempt, Code: 1})
+	if got := h.hub.MemberStatus(ch.ID, top.ID, m.ID).State; got != channels.MemberIdle {
+		t.Fatalf("member state after idle exit = %v, want idle", got)
+	}
+	msgs, err := h.store.ListTopicMessages(top.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := 0
+	for _, msg := range msgs {
+		if msg.SenderType != channels.SenderMember || msg.SenderID != m.ID {
+			continue
+		}
+		replies++
+		if msg.Status == channels.MessageError || strings.Contains(msg.Error, "process exited") {
+			t.Fatalf("idle exit marked reply failed: %+v", msg)
+		}
+	}
+	if replies != 1 {
+		t.Fatalf("expected one member reply, got %d", replies)
+	}
+	if v := a.channelSessionSnapshot(ch.ID, top.ID, m.ID); v.Started || v.LastStatus != "" {
+		t.Fatalf("app mirrored raw lifecycle events: %+v", v)
 	}
 }
 
 func TestChannelHistoryNavigation(t *testing.T) {
 	a, ch, _, _ := policyTestApp(t, nil)
+	h := daemonFor(t, a)
 	top := ch.Topics[0]
 	var first channels.Message
 	for i := 0; i < 402; i++ {
-		m, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: fmt.Sprintf("msg-%d", i), Status: channels.MessageDone})
+		m, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: fmt.Sprintf("msg-%d", i), Status: channels.MessageDone})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +72,7 @@ func TestChannelHistoryNavigation(t *testing.T) {
 			first = m
 		}
 	}
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1300, 870)
 	tt.Frame()
@@ -91,8 +109,12 @@ func TestChannelHistoryNavigation(t *testing.T) {
 }
 
 func TestChannelRosterManage(t *testing.T) {
+	settingsTestHome(t)
 	a, ch, vm, mac := policyTestApp(t, nil)
-	a.settingsStore = settings.Open(filepath.Join(t.TempDir(), "settings.json"))
+	// Roster order and grouping persist through the daemon settings RPC; wire
+	// the in-process daemon for settings while channels keep using the harness.
+	isolateDaemonData(t)
+	wireTestRPC(t, a)
 	a.settingsLoadOnce()
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
@@ -201,12 +223,13 @@ func TestChannelFailureHints(t *testing.T) {
 
 func TestChannelSentQuote(t *testing.T) {
 	a, ch, _, m := policyTestApp(t, nil)
+	h := daemonFor(t, a)
 	top := ch.Topics[0]
-	source, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: m.ID, SenderName: m.Label(), Text: "第一行\n第二行", Status: channels.MessageDone})
+	source, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: m.ID, SenderName: m.Label(), Text: "第一行\n第二行", Status: channels.MessageDone})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1300, 870)
 	tt.Frame()
@@ -263,7 +286,8 @@ func TestChannelSidebarContextMenu(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			a, ch, _, _ := policyTestApp(t, nil)
 			st := a.channels
-			other, err := st.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "测试右键频道"})
+			h := daemonFor(t, a)
+			other, err := h.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "测试右键频道"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -294,7 +318,7 @@ func TestChannelSidebarContextMenu(t *testing.T) {
 					t.Fatal(err)
 				}
 				tt.Advance(250 * time.Millisecond)
-				if _, err := st.store.GetChannel(other.ID); err != nil || st.confirmDeleteID != "" {
+				if _, err := h.store.GetChannel(other.ID); err != nil || st.confirmDeleteID != "" {
 					t.Fatal("cancel did not preserve channel", err)
 				}
 			}

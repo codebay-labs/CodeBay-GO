@@ -1,9 +1,9 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,8 +11,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 func settingsAgentsTester(t *testing.T, values map[string]any) (*App, *ui.Tester) {
@@ -98,12 +98,9 @@ func TestAgentSettingsSearchAndFiltersRespond(t *testing.T) {
 
 func TestAISettingsSendButtonShowsResultWithoutProject(t *testing.T) {
 	settingsTestHome(t)
-	keyPath := ai.NewKeyStore().Path()
-	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(keyPath, []byte("sk-test"), 0o600); err != nil {
-		t.Fatal(err)
+	daemon := isolateDaemonData(t)
+	if err := daemon.call(context.Background(), protocol.MethodAIKeySet, map[string]any{"key": "sk-test"}, nil); err != nil {
+		t.Fatalf("seed AI key: %v", err)
 	}
 	requests := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

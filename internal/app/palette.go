@@ -424,7 +424,7 @@ func (a *App) paletteRecentPlan() palettePlan {
 func (a *App) runPaletteSearch() {
 	st := a.uiSt()
 	query := strings.TrimSpace(a.paletteQuery)
-	index := a.index
+	canSearch := a.daemonAvailable()
 	project, hasProject := a.project(a.activeProject)
 	hasFiles := hasProject && strings.TrimSpace(project.Path) != ""
 
@@ -433,7 +433,7 @@ func (a *App) runPaletteSearch() {
 	gen := st.gen
 	// The previous hits stay on screen while the new ones are on their way: a
 	// list that empties on every keystroke reads as a flicker.
-	st.searching = query != "" && index != nil
+	st.searching = query != "" && canSearch
 	st.fileSearching = query != "" && hasFiles
 	if st.fileCancel != nil {
 		st.fileCancel()
@@ -445,11 +445,11 @@ func (a *App) runPaletteSearch() {
 		return
 	}
 
-	if index != nil {
+	if canSearch {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			found, err := index.Search(ctx, query, nil, paletteSessionLimit*4)
+			found, err := a.searchSessionsRPC(ctx, query, paletteSessionLimit*4)
 			if err == nil {
 				found = a.filterNonChannelSessions(found, paletteSessionLimit*2)
 			}

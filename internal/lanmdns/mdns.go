@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +32,9 @@ type Config struct {
 
 // Advertiser answers DNS-SD queries and sends periodic announcements.
 type Advertiser struct {
+	// mu guards cfg, which Run may update with the detected LAN addresses.
+	// Response is exported and may be called while Run is starting.
+	mu       sync.RWMutex
 	cfg      Config
 	instance string
 	host     string
@@ -166,17 +170,21 @@ func (a *Advertiser) Response(ttl uint32) []byte {
 	if ttl == 0 {
 		ttl = DefaultTTL
 	}
+	a.mu.RLock()
+	cfg := a.cfg
+	ips := append([]netip.Addr(nil), a.cfg.IPv4s...)
+	a.mu.RUnlock()
 	// DNS header: id=0, QR+AA response, qd=0, an=len(records), ns=0, ar=0.
 	buf := []byte{0, 0, 0x84, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 	ptr := record{name: ServiceType, typ: 12, ttl: ttl, data: encodeName(a.instance), cacheFlush: false}
 	srvData := []byte{0, 0, 0, 0, 0, 0}
 	binary.BigEndian.PutUint16(srvData[0:2], 0)
 	binary.BigEndian.PutUint16(srvData[2:4], 0)
-	binary.BigEndian.PutUint16(srvData[4:6], uint16(a.cfg.Port))
+	binary.BigEndian.PutUint16(srvData[4:6], uint16(cfg.Port))
 	srv := record{name: a.instance, typ: 33, ttl: ttl, data: append(encodeName(a.host), srvData...), cacheFlush: true}
-	txt := record{name: a.instance, typ: 16, ttl: ttl, data: encodeTXT(a.cfg), cacheFlush: true}
+	txt := record{name: a.instance, typ: 16, ttl: ttl, data: encodeTXT(cfg), cacheFlush: true}
 	records := []record{ptr, srv, txt}
-	for _, ip := range a.cfg.IPv4s {
+	for _, ip := range ips {
 		addr := ip.As4()
 		records = append(records, record{name: a.host, typ: 1, ttl: ttl, data: append([]byte(nil), addr[:]...), cacheFlush: true})
 	}
@@ -303,10 +311,13 @@ func parseQuestion(pkt []byte) (name string, qtype uint16, ok bool) {
 
 // Run advertises until ctx is canceled. It returns nil on normal cancellation.
 func (a *Advertiser) Run(ctx context.Context) error {
+	a.mu.Lock()
 	if len(a.cfg.IPv4s) == 0 {
 		a.cfg.IPv4s = LocalIPv4s()
 	}
-	if len(a.cfg.IPv4s) == 0 {
+	noAddr := len(a.cfg.IPv4s) == 0
+	a.mu.Unlock()
+	if noAddr {
 		return errors.New("mdns: no lan ipv4 address")
 	}
 	group := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}

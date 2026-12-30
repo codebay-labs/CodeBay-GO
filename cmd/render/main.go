@@ -14,6 +14,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/app"
+	"github.com/codebay-labs/codebay-go/internal/localdaemon"
 )
 
 // only names the frames to write (the stem of /tmp/codebay-go-<name>.png);
@@ -47,6 +48,9 @@ func main() {
 		}
 	}
 	state := app.New()
+	daemon := localdaemon.New()
+	defer daemon.Close()
+	state.SetLocalRPC(daemon.Call)
 	state.Reload()
 
 	// Give the dock's async reads a moment so the first frame is not "读取中".

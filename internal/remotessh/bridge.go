@@ -1168,6 +1168,7 @@ func (b *Bridge) QuotaSnapshot(ctx context.Context, remote string, custom []quot
 	if err := link.callRPC(protocol.MethodQuotaSnapshot, map[string]any{
 		"custom": fwd,
 		"force":  force,
+		"direct": true,
 	}, &res); err != nil {
 		return quota.SnapshotResult{}, err
 	}

@@ -12,24 +12,25 @@ import (
 
 func TestChannelFindOverlayShortcutSearchAndNavigation(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	top := ch.Topics[0]
 	now := time.Now().Add(-10 * time.Minute)
 
-	mBody, err := a.channels.store.AppendMessage(channels.Message{
+	mBody, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 		Text: "请排查 AlphaToken 超时问题", Status: channels.MessageDone, CreatedAt: now,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
 		SenderID: mac.ID, SenderName: mac.Label(),
 		Text: "普通回复，不含关键字", Status: channels.MessageDone, CreatedAt: now.Add(time.Minute),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	mTool, err := a.channels.store.AppendMessage(channels.Message{
+	mTool, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
 		SenderID: mac.ID, SenderName: mac.Label(),
 		Text:   "日志已检查完毕",
@@ -40,10 +41,10 @@ func TestChannelFindOverlayShortcutSearchAndNavigation(tst *testing.T) {
 		tst.Fatal(err)
 	}
 
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
-	a.refreshChannelsCache(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 
 	tt := ui.NewTester(a.View, 1280, 860)
 	tt.Frame()
@@ -128,10 +129,11 @@ func TestChannelFindOverlayShortcutSearchAndNavigation(tst *testing.T) {
 
 func TestChannelFindLoadsOlderHistoryPage(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	top := ch.Topics[0]
 	base := time.Now().Add(-10 * time.Hour)
 
-	oldMsg, err := a.channels.store.AppendMessage(channels.Message{
+	oldMsg, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 		Text: "古老的历史线索 DeepArchiveNeedle", Status: channels.MessageDone, CreatedAt: base,
 	})
@@ -139,7 +141,7 @@ func TestChannelFindLoadsOlderHistoryPage(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	for i := 0; i < channelPageSize+5; i++ {
-		if _, err := a.channels.store.AppendMessage(channels.Message{
+		if _, err := h.store.AppendMessage(channels.Message{
 			ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 			Text: fmt.Sprintf("填充消息 %d", i), Status: channels.MessageDone, CreatedAt: base.Add(time.Duration(i+1) * time.Minute),
 		}); err != nil {
@@ -147,9 +149,9 @@ func TestChannelFindLoadsOlderHistoryPage(tst *testing.T) {
 		}
 	}
 
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
-	a.refreshChannelsCache(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 	if !a.channels.older[top.ID] {
 		tst.Fatalf("expected topic to report older messages")
 	}

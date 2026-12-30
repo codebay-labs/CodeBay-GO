@@ -36,7 +36,15 @@ func TestMobileOpenDM(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := call(m.ID)
-	if err != nil || first.(map[string]string)["id"] != again.(map[string]string)["id"] {
+	firstMap, ok := first.(map[string]any)
+	if !ok {
+		t.Fatalf("openDM result type = %T, want map[string]any", first)
+	}
+	againMap, ok := again.(map[string]any)
+	if !ok || firstMap["id"] == "" || firstMap["id"] != againMap["id"] {
 		t.Fatal("DM was not reused", err)
+	}
+	if _, ok := firstMap["channel"].(channelRPCResponse); !ok {
+		t.Fatalf("openDM channel type = %T, want channelRPCResponse", firstMap["channel"])
 	}
 }

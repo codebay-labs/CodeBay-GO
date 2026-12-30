@@ -3,7 +3,6 @@ package app
 import (
 	"image"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,13 +31,6 @@ func groupMessageGroundBaseline(dark bool) s.Color {
 		return hex(0x090A0D)
 	}
 	return hex(0xF6F6F7)
-}
-
-func themeLabel(dark bool) string {
-	if dark {
-		return "dark"
-	}
-	return "light"
 }
 
 type cardGroundPoint struct {
@@ -72,21 +64,13 @@ func assertSplitGrounds(t *testing.T, dark bool, listPx, mainPx s.Color, where s
 	}
 }
 
-func setTestAppearance(a *App, dark bool) {
-	a.appearance = "light"
-	if dark {
-		a.appearance = "dark"
-		a.systemDark = true
-	}
-}
-
 func newWorkspaceCardChannelsApp(t *testing.T, dark bool) (*App, channels.Channel, channels.Channel) {
 	t.Helper()
 	settingsTestHome(t)
 	a := New()
 	a.closeChannels()
+	h := mountChannelsDaemon(t, a, &stubChannelDriver{})
 	t.Cleanup(a.closeChannels)
-	a.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
 	setTestAppearance(a, dark)
 	p := PaletteFor("", dark)
 	a.palette = p.onGround(a.terminalGround())
@@ -99,34 +83,36 @@ func newWorkspaceCardChannelsApp(t *testing.T, dark bool) (*App, channels.Channe
 	a.activeProject = proj.ID
 	a.activeMode = workspace.Channels
 
-	group, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: proj.Name, Name: "service-a"})
+	group, err := h.store.CreateChannel(channels.Channel{ProjectKey: proj.Name, Name: "service-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.channels.store.AddMember(channels.Member{
+	if _, err := h.store.AddMember(channels.Member{
 		ChannelID:   group.ID,
 		Handle:      "service-a",
 		DisplayName: "service-a",
 		AgentKind:   "claude",
 		WorkDir:     "/tmp/demo",
 		Enabled:     true,
+		SkillMode:   channels.SkillOff,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	profile, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	profile, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "demo-bot",
 		AgentKind: "claude",
 		WorkDir:   "/tmp/demo",
+		SkillMode: channels.SkillOff,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dm, err := a.channels.store.FindOrCreateDMByProfile(profile)
+	dm, err := h.store.FindOrCreateDMByProfile(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.ensureChannelsLoaded()
-	a.selectTopic(group.ID, group.Topics[0].ID)
+	h.selectTopic(group.ID, group.Topics[0].ID)
 	return a, group, dm
 }
 

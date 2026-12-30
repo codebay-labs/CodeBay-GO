@@ -35,45 +35,33 @@ func TestApplyUpdateProxyTracksSettingChanges(t *testing.T) {
 	}
 
 	// Switching to direct restores mygo's default client (nil).
-	doc, err := state.settingsStore.Patch(map[string]any{
+	state.settingsValues = mustPatchTestSettings(t, state, map[string]any{
 		"updates": map[string]any{"source": updateproxy.SourceDirect},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.settingsValues = doc.Values
 	state.applyUpdateProxy()
 	if len(applied) != 2 || applied[1] != nil {
 		t.Fatalf("direct source = %v, want nil client", applied)
 	}
 
 	// Invalid custom URL falls back to nil client cleanly.
-	doc, err = state.settingsStore.Patch(map[string]any{
+	state.settingsValues = mustPatchTestSettings(t, state, map[string]any{
 		"updates": map[string]any{
 			"source":      updateproxy.SourceCustom,
 			"customProxy": "http://not-https.example.com",
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.settingsValues = doc.Values
 	state.applyUpdateProxy()
 	if len(applied) != 3 || applied[2] != nil {
 		t.Fatalf("invalid custom URL = %v, want nil fallback", applied)
 	}
 
 	// Valid custom URL installs a custom transport.
-	doc, err = state.settingsStore.Patch(map[string]any{
+	state.settingsValues = mustPatchTestSettings(t, state, map[string]any{
 		"updates": map[string]any{
 			"source":      updateproxy.SourceCustom,
 			"customProxy": "https://mirror.example.com/gh",
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.settingsValues = doc.Values
 	state.applyUpdateProxy()
 	if len(applied) != 4 || applied[3] == nil {
 		t.Fatalf("valid custom URL did not install client: %v", applied)

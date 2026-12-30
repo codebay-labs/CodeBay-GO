@@ -308,8 +308,8 @@ func (a *App) computeChannelFindMatches(ch channels.Channel, topicID, rawQuery s
 		}
 	}
 
-	if st.older[topicID] && st.store != nil {
-		if olderIDs, err := st.store.SearchTopicMessageIDs(topicID, q, earliestLoadedID); err == nil {
+	if st.older[topicID] && a.channelStoreReady() {
+		if olderIDs, err := a.channelGW().SearchTopicMessageIDs(topicID, q, earliestLoadedID); err == nil {
 			for _, id := range olderIDs {
 				addID(id)
 			}

@@ -390,7 +390,7 @@ func (a *App) channelDockOverviewSections(ch channels.Channel, top channels.Topi
 									ui.Spacer()
 									a.workGhostAction(fmt.Sprintf("dock-pending-done:%d:%d", note.Source, i), "check", t("已处理", "Done"),
 										t("仅标记已处理，不会授权或启动任务", "Marks handled without authorizing work"), true, func() {
-											if err := a.channels.store.CloseNote(top.ID, note); err != nil {
+											if err := a.channelGW().CloseNote(top.ID, note); err != nil {
 												a.err = err.Error()
 											} else {
 												a.loadTopicWork(top.ID)
@@ -1580,12 +1580,7 @@ func (a *App) channelKnowledgeSection(ch channels.Channel) {
 	p := a.channelDockPalette()
 	var items []channels.KnowledgeItem
 	if ch.KnowledgeCount > 0 {
-		var err error
-		items, err = a.channels.store.ListChannelKnowledge(ch.ID, false)
-		if err != nil {
-			ui.Text(t("知识库读取失败", "Could not load channel knowledge")).Style(s.FontSize(metaFont), s.TextColor(p.Red)).Tooltip(err.Error())
-			return
-		}
+		items = a.channelGW().RenderKnowledge(ch)
 	}
 	reload := func() { a.refreshChannelsCache(ch.ID, a.channels.activeTopicID) }
 	ui.Column().Key("ch-knowledge-sec").Style(s.Width(s.Fill), s.Gap(6), s.Padding(6, 8), s.Radius(8), s.Background(p.DrawerWell)).Children(func() {
@@ -1615,7 +1610,7 @@ func (a *App) channelKnowledgeSection(ch channels.Channel) {
 					}
 					ui.Button(pinText).Style(s.Height(24), s.Padding(0, 8), s.FontSize(11), panelPlainStyle(p)).OnClick(func() {
 						item.Pinned = !item.Pinned
-						if _, err := a.channels.store.UpdateKnowledge(item); err == nil {
+						if _, err := a.channelGW().UpdateKnowledge(item); err == nil {
 							reload()
 						}
 					})
@@ -1629,12 +1624,12 @@ func (a *App) channelKnowledgeSection(ch channels.Channel) {
 						} else {
 							item.Status = channels.KnowledgeSuperseded
 						}
-						if _, err := a.channels.store.UpdateKnowledge(item); err == nil {
+						if _, err := a.channelGW().UpdateKnowledge(item); err == nil {
 							reload()
 						}
 					})
 					ui.Button(t("删除", "Delete")).Style(s.Height(24), s.Padding(0, 8), s.FontSize(11), panelDangerStyle(p)).OnClick(func() {
-						if err := a.channels.store.DeleteKnowledge(item.ID); err == nil {
+						if err := a.channelGW().DeleteKnowledge(item.ID, ch.ID); err == nil {
 							reload()
 						}
 					})

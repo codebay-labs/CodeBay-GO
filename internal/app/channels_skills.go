@@ -246,11 +246,11 @@ func (a *App) skillDescription(m channels.Member, name string) string {
 // channel learns it exists.
 func (a *App) adoptSkill(chID string, m channels.Member, name string) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return
 	}
 	cur := m
-	if fresh, err := st.store.GetMember(m.ID); err == nil {
+	if fresh, err := a.channelGW().GetMember(m.ID); err == nil {
 		cur = fresh
 	}
 	for _, have := range cur.Skills {

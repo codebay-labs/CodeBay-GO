@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,22 +11,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/completion"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
-
-const inlineEditSystemPrompt = `You are an expert code editor assistant performing an in-place edit requested by the developer.
-Input:
-- <file_context>: read-only surrounding code in the file.
-- <diagnostics>: optional compiler/LSP errors near the target code.
-- <selected_code>: the exact code block to modify.
-- <instruction>: what the developer wants changed.
-
-Rules:
-1. Return ONLY the replacement for <selected_code> inside <edit></edit> tags.
-2. Output no markdown fences, no commentary, no explanation outside <edit></edit>.
-3. Preserve surrounding indentation and style byte-for-byte where unchanged.
-4. Keep the change minimal and strictly focused on <instruction>.`
 
 type inlineEditState struct {
 	open     bool
@@ -101,16 +89,6 @@ func (a *App) submitInlineEdit() {
 	}
 	settings := a.aiSettings()
 	config := a.completionConfig()
-	model := config.Model
-	if model == "" {
-		model = settings.Model
-	}
-	apiKey := ai.NewKeyStore().Load()
-	chatURL, _ := completionEndpoints(config, settings)
-	if model == "" || apiKey == "" || chatURL == "" {
-		ie.err = t("请先在设置 → AI 里配置服务器、模型与密钥。", "Configure server, model, and API key in Settings → AI first.")
-		return
-	}
 	text := ie.state.Buffer.String()
 	if ie.end > len(text) || ie.start > ie.end {
 		ie.err = t("选区已失效，请重新打开。", "Selection is stale; reopen Inline Edit.")
@@ -125,14 +103,20 @@ func (a *App) submitInlineEdit() {
 	line := completion.LineOf(text, ie.start)
 	diags := completion.RenderDiagnostics(completionDiagnostics(ie.tab), line, 6, 800)
 
-	var user strings.Builder
-	fmt.Fprintf(&user, "<file path=%q language=%q>\n<file_context>\n%s\n[... selected_code ...]\n%s\n</file_context>\n</file>\n",
-		ie.tab.path, languageName, text[beforeStart:ie.start], text[ie.end:afterEnd])
-	if diags != "" {
-		user.WriteString("\n<diagnostics>\n" + diags + "\n</diagnostics>\n")
+	// The daemon builds the prompt, resolves the model and endpoint, and calls
+	// the upstream model with the key it owns.
+	params := map[string]any{
+		"path":          ie.tab.path,
+		"language":      languageName,
+		"contextBefore": text[beforeStart:ie.start],
+		"contextAfter":  text[ie.end:afterEnd],
+		"diagnostics":   diags,
+		"selectedCode":  ie.original,
+		"instruction":   instruction,
+		"settings":      settings,
+		"completion":    config,
+		"timeoutMs":     30000,
 	}
-	user.WriteString("\n<selected_code>\n" + ie.original + "\n</selected_code>\n")
-	user.WriteString("\n<instruction>\n" + instruction + "\n</instruction>")
 
 	if ie.cancel != nil {
 		ie.cancel()
@@ -145,16 +129,11 @@ func (a *App) submitInlineEdit() {
 	ie.result = ""
 
 	go func() {
-		client := completion.NewClient()
-		raw, err := client.NES(ctx, completion.NESRequest{
-			Endpoint:    chatURL,
-			Model:       model,
-			Key:         apiKey,
-			System:      inlineEditSystemPrompt,
-			User:        user.String(),
-			MaxTokens:   max(len(ie.original)/2+512, 1024),
-			Temperature: 0.1,
-		}, 0)
+		defer cancel()
+		var result struct {
+			Text string `json:"text"`
+		}
+		err := a.daemonCall(ctx, protocol.MethodAIInlineEdit, params, &result)
 		a.post(func() {
 			if a.inlineEdit != ie {
 				return
@@ -162,14 +141,16 @@ func (a *App) submitInlineEdit() {
 			ie.busy = false
 			ie.cancel = nil
 			if err != nil {
+				var protocolErr *protocol.Error
+				if errors.As(err, &protocolErr) &&
+					(protocolErr.Code == protocol.CodeUnauthorized || protocolErr.Code == protocol.CodeInvalidParams) {
+					ie.err = t("请先在设置 → AI 里配置服务器、模型与密钥。", "Configure server, model, and API key in Settings → AI first.")
+					return
+				}
 				ie.err = err.Error()
 				return
 			}
-			cleaned := completion.CleanNES(raw)
-			if cleaned == "" && strings.TrimSpace(raw) != "" {
-				cleaned = strings.TrimSpace(raw)
-			}
-			ie.result = cleaned
+			ie.result = result.Text
 			ie.hasDiff = true
 		})
 	}()

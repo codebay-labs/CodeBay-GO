@@ -20,13 +20,17 @@ import (
 
 func TestChannelWorkspaceDock(tst *testing.T) {
 	a, ch, vm, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	store := h.store
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
 	a.dockWidth = dockMinWidth
 	a.dockSt().widthRestored = true
 	id := ch.Topics[0].ID
-	a.channels.hub.SendUserMessage(context.Background(), ch.ID, id, "@dev 排查")
-	a.channels.hub.OnTurnDone(context.Background(), ch.ID, id, vm.ID, "有新发现")
+	h.hub.SendUserMessage(context.Background(), ch.ID, id, "@dev 排查")
+	h.settle()
+	h.hub.OnTurnDone(context.Background(), ch.ID, id, vm.ID, "有新发现")
+	h.settle()
 	tt := ui.NewTester(a.View, 1400, 1120)
 	tt.Frame()
 	if err := tt.Click("当前任务"); err != nil {
@@ -83,7 +87,7 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 	if !a.commitChannelModal() {
 		tst.Fatal(a.channels.chModalErr)
 	}
-	w, err := a.channels.store.GetChannel(ch.ID)
+	w, err := store.GetChannel(ch.ID)
 	if err != nil || w.Collaboration.Mode != "once" || w.Collaboration.Instructions != "统一回报验收结果" || w.Collaboration.Builder == "" || !w.Collaboration.DisableSharedFiles {
 		tst.Fatal(w, err)
 	}
@@ -91,10 +95,11 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 
 func TestChannelAdvancedPreferences(tst *testing.T) {
 	a, ch, _, m := policyTestApp(tst, nil)
+	store := daemonFor(tst, a).store
 	m.Persona = "  核实原始证据，完成后 @Mac  "
 	m.Skills = []string{"my-skill"}
 	m.SkillMode = channels.SkillManual
-	m, _, err := a.channels.store.UpdateMember(m)
+	m, _, err := store.UpdateMember(m)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -122,7 +127,7 @@ func TestChannelAdvancedPreferences(tst *testing.T) {
 	if !a.commitMemberModal() {
 		tst.Fatal(a.channels.memModalErr)
 	}
-	saved, err := a.channels.store.GetMember(m.ID)
+	saved, err := store.GetMember(m.ID)
 	if err != nil || saved.EffectiveSkillMode() != channels.SkillAuto || saved.Persona != m.Persona || len(saved.Skills) != 1 {
 		tst.Fatal(saved, err)
 	}
@@ -136,7 +141,7 @@ func TestChannelAdvancedPreferences(tst *testing.T) {
 	if !a.commitMemberModal() {
 		tst.Fatal(a.channels.memModalErr)
 	}
-	fresh, err := a.channels.store.GetChannel(ch.ID)
+	fresh, err := store.GetChannel(ch.ID)
 	if err != nil || len(fresh.Members) != 3 {
 		tst.Fatal(fresh, err)
 	}
@@ -148,6 +153,7 @@ func TestChannelAdvancedPreferences(tst *testing.T) {
 
 func TestChannelCustomRouteEditor(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	store := daemonFor(tst, a).store
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
 	a.dockWidth = dockMinWidth
@@ -177,7 +183,7 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 	a.channels.chRouteDescription = "负责订单日志"
 	tt.Frame()
 	click("保存类型")
-	got, err := a.channels.store.GetChannel(ch.ID)
+	got, err := store.GetChannel(ch.ID)
 	if err != nil || len(got.Collaboration.Routes) != 4 {
 		tst.Fatal(got.Collaboration, err)
 	}
@@ -199,6 +205,15 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 
 func TestChannelDockTopicCard(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	// The daemon does not allow resolving the channel's main topic, so exercise
+	// the status controls on an ordinary topic.
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排查导出一致性"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	h.refreshChannelsCache(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
 	tt := ui.NewTester(a.View, 1400, 900)
@@ -220,9 +235,9 @@ func TestChannelDockTopicCard(tst *testing.T) {
 	a.channels.chModalOpen = false
 	tt.Frame()
 	click("暂停接力")
-	if !tt.HasText("接力已暂停") || !a.channels.hub.IsTopicPaused(ch.Topics[0].ID) {
-		tst.Fatal("pause not reflected", tt.Texts())
-	}
+	waitUntil(tst, tt, func() bool {
+		return tt.HasText("接力已暂停") && h.hub.IsTopicPaused(top.ID)
+	}, "pause not reflected")
 	click("恢复接力")
 	click("完成话题")
 	if !tt.HasText("已完成") || tt.HasText("暂停接力") {
@@ -233,7 +248,7 @@ func TestChannelDockTopicCard(tst *testing.T) {
 		tst.Fatal("reopened state", tt.Texts())
 	}
 	click("编辑当前话题")
-	if !a.channels.topicModalOpen || a.channels.topicModalEditID != ch.Topics[0].ID {
+	if !a.channels.topicModalOpen || a.channels.topicModalEditID != top.ID {
 		tst.Fatal("wrong topic editor")
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -254,14 +269,17 @@ func TestChannelDockIcons(t *testing.T) {
 
 func TestChannelWorkspacePhase4Features(tst *testing.T) {
 	a, ch, vm, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
 	a.dockWidth = 360
 	a.dockSt().widthRestored = true
 	topID := ch.Topics[0].ID
 
-	a.channels.hub.SendUserMessage(context.Background(), ch.ID, topID, "@dev 排查内存占用")
-	a.channels.hub.CompleteTurn(context.Background(), ch.ID, topID, vm.ID, "定位到缓存未清理\n[[待决:是否将上限调整为 256MB？]]", 2400, nil)
+	h.hub.SendUserMessage(context.Background(), ch.ID, topID, "@dev 排查内存占用")
+	h.settle()
+	h.hub.CompleteTurn(context.Background(), ch.ID, topID, vm.ID, "定位到缓存未清理\n[[待决:是否将上限调整为 256MB？]]", 2400, nil)
+	h.settle()
 
 	// Simulate two ACP MetaEvent usage updates where context shrinks (compaction).
 	sessKey := channels.SessionKey(ch.ID, topID, vm.ID)
@@ -275,7 +293,7 @@ func TestChannelWorkspacePhase4Features(tst *testing.T) {
 		}
 		a.applyChannelAgentEvent(protocol.Event{Type: protocol.EventAgentMeta, Payload: payload})
 	}
-	a.refreshChannelsCache(ch.ID, topID)
+	h.refreshChannelsCache(ch.ID, topID)
 
 	snap := a.channelSessionSnapshot(ch.ID, topID, vm.ID)
 	if snap.UsageUsed != 42500 || snap.UsageSize != 128000 || snap.Compactions != 1 {
@@ -415,6 +433,8 @@ func TestChannelDurationFormat(tst *testing.T) {
 
 func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	store := h.store
 	// The fixture runs with legacy billion-context explicitly configured so
 	// enabling the member does not fail closed on unloaded settings.
 	a.settingsValues = map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBillion}
@@ -447,20 +467,23 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	click(t("查看成员 ", "View member ") + mac.Label())
 	click(t("自动压缩上下文", "Auto-compact context"))
 	click(t("超过 80%", "Above 80%"))
-	saved, err := a.channels.store.GetMember(mac.ID)
+	saved, err := store.GetMember(mac.ID)
 	if err != nil || saved.CompactPercent != 80 {
 		tst.Fatalf("missing member threshold: %+v err=%v", saved, err)
 	}
-	drv := &stubChannelDriver{}
-	h := channels.NewHub(a.channels.store, drv, nil)
-	a.channels.hub = h
-	if _, err := h.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "测试", []string{mac.ID}, nil); err != nil {
+	if _, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "测试", []string{mac.ID}, nil); err != nil {
 		tst.Fatal(err)
 	}
-	r := drv.turns[0]
-	h.RecordTurnContext(r.SessionKey, r.Attempt, &acp.TurnContext{Used: 8200, Size: 10000, AfterUsed: 2100, AfterSize: 10000, Compact: "compacted"})
-	h.OnTurnDone(context.Background(), ch.ID, top.ID, mac.ID, "完成")
-	a.refreshChannelsCache(ch.ID, top.ID)
+	h.settle()
+	turns := h.driver.Turns()
+	if len(turns) == 0 {
+		tst.Fatal("missing recorded turn")
+	}
+	r := turns[len(turns)-1]
+	h.hub.RecordTurnContext(r.SessionKey, r.Attempt, &acp.TurnContext{Used: 8200, Size: 10000, AfterUsed: 2100, AfterSize: 10000, Compact: "compacted"})
+	h.hub.OnTurnDone(context.Background(), ch.ID, top.ID, mac.ID, "完成")
+	h.settle()
+	h.refreshChannelsCache(ch.ID, top.ID)
 	tt.Frame()
 	if !tt.HasText("21%") {
 		tst.Fatalf("expected compacted percentage '21%%'; texts = %v", tt.Texts())
@@ -470,7 +493,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	}
 	click(t("自动压缩上下文", "Auto-compact context"))
 	click(t("关闭", "Off"))
-	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.CompactPercent != 0 {
+	if saved, err = store.GetMember(mac.ID); err != nil || saved.CompactPercent != 0 {
 		tst.Fatalf("did not disable member threshold: %+v err=%v", saved, err)
 	}
 	// Member edit modal must reflect and persist CompactPercent as well.
@@ -479,7 +502,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	if !a.commitMemberModal() {
 		tst.Fatalf("commitMemberModal failed: %s", a.channels.memModalErr)
 	}
-	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.CompactPercent != 75 {
+	if saved, err = store.GetMember(mac.ID); err != nil || saved.CompactPercent != 75 {
 		tst.Fatalf("edit modal did not save CompactPercent=75: %+v err=%v", saved, err)
 	}
 	// Gate BillionContext when not yet installed on the member's machine.
@@ -492,7 +515,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 		tst.Fatalf("expected engine settings before installation; texts = %v", tt.Texts())
 	}
 	a.channelSetMemberBillionContext(ch.ID, saved, true)
-	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.BillionContext {
+	if saved, err = store.GetMember(mac.ID); err != nil || saved.BillionContext {
 		tst.Fatalf("should refuse enabling BillionContext when machine is not ready: %+v err=%v", saved, err)
 	}
 	a.openEditMemberModal(saved)
@@ -508,7 +531,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 		tst.Fatal("expected engine settings after installation")
 	}
 	click(t("切换超长上下文", "Toggle Billion Context"))
-	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || !saved.BillionContext {
+	if saved, err = store.GetMember(mac.ID); err != nil || !saved.BillionContext {
 		tst.Fatalf("dock toggle did not enable BillionContext: %+v err=%v", saved, err)
 	}
 	if !tt.HasText(t("由 billion-context 接管", "Managed by billion-context")) {
@@ -521,7 +544,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	}
 	// Backend setter must also refuse changing CompactPercent while BillionContext is enabled.
 	a.channelSetMemberCompactPercent(ch.ID, saved, 80)
-	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.CompactPercent != 75 {
+	if saved, err = store.GetMember(mac.ID); err != nil || saved.CompactPercent != 75 {
 		tst.Fatalf("CompactPercent should stay 75 when BillionContext is enabled: %+v err=%v", saved, err)
 	}
 	a.openEditMemberModal(saved)
@@ -540,15 +563,17 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	if !a.commitMemberModal() {
 		tst.Fatalf("commitMemberModal failed: %s", a.channels.memModalErr)
 	}
-	if saved, err = a.channels.store.GetMember(mac.ID); err != nil || saved.BillionContext {
+	if saved, err = store.GetMember(mac.ID); err != nil || saved.BillionContext {
 		tst.Fatalf("edit modal did not save BillionContext=false: %+v err=%v", saved, err)
 	}
 }
 
 func TestChannelTimelineCollabStatusRows(tst *testing.T) {
 	a, ch, vm, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	store := h.store
 	top := ch.Topics[0]
-	uMsg, err := a.channels.store.AppendMessage(channels.Message{
+	uMsg, err := store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 		Text: "修复订单导出并让 Mac 验收", Status: channels.MessageDone,
 	})
@@ -577,7 +602,7 @@ func TestChannelTimelineCollabStatusRows(tst *testing.T) {
 	}
 	var seeded []channels.Message
 	for _, m := range msgs {
-		saved, err := a.channels.store.AppendMessage(m)
+		saved, err := store.AppendMessage(m)
 		if err != nil {
 			tst.Fatal(err)
 		}
@@ -589,8 +614,8 @@ func TestChannelTimelineCollabStatusRows(tst *testing.T) {
 		tst.Fatalf("expected all 4 messages preserved in display rows, got %d", len(rows))
 	}
 
-	a.selectTopic(ch.ID, top.ID)
-	a.refreshChannelsCache(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	// Inject WorkAction onto cached messages (production postShared writes work_json).
 	actionByID := map[int64]string{}
@@ -641,6 +666,8 @@ func indexOf(s, sub string) int {
 
 func TestChannelDockFlatOverviewAndTaskTree(tst *testing.T) {
 	a, ch, vm, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	store := h.store
 	top := ch.Topics[0]
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
@@ -648,19 +675,21 @@ func TestChannelDockFlatOverviewAndTaskTree(tst *testing.T) {
 	a.dockSt().widthRestored = true
 
 	ctx := context.Background()
-	a.channels.hub.SendUserMessage(ctx, ch.ID, top.ID, "@dev 修复订单导出问题")
-	a.channels.hub.CompleteTurn(ctx, ch.ID, top.ID, vm.ID, "已修复分页参数错误\n[[待决:是否允许修改数据库结构？]]", 1200, nil)
+	h.hub.SendUserMessage(ctx, ch.ID, top.ID, "@dev 修复订单导出问题")
+	h.settle()
+	h.hub.CompleteTurn(ctx, ch.ID, top.ID, vm.ID, "已修复分页参数错误\n[[待决:是否允许修改数据库结构？]]", 1200, nil)
 	// Publish a patch artifact on this topic.
-	if err := a.channels.hub.PublishFile(top.ID, "order-fix.patch", []byte("diff --git a/a b/a\n")); err != nil {
+	if err := h.hub.PublishFile(top.ID, "order-fix.patch", []byte("diff --git a/a b/a\n")); err != nil {
 		tst.Fatal(err)
 	}
+	h.settle()
 	// Seed a verify_report turn so the task tree renders a verdict badge.
-	w, err := a.channels.store.Workspace(top.ID)
+	w, err := store.Workspace(top.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
 	rootID := w.Turns[0].Root
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID,
 		SenderName: mac.Label(), SenderHandle: mac.Handle, Source: "channel_mcp",
 		WorkAction: "verify_report", TriggerID: rootID, Status: channels.MessageDone,
@@ -668,7 +697,7 @@ func TestChannelDockFlatOverviewAndTaskTree(tst *testing.T) {
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	a.refreshChannelsCache(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 	a.loadTopicWork(top.ID)
 
 	tt := ui.NewTester(a.View, 1400, 1200)
@@ -738,17 +767,19 @@ func TestChannelDefaultSavePath(tst *testing.T) {
 
 func TestChannelDockAlignmentAndArtifactPreview(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
 	a.dockWidth = dockMinWidth
 	a.dockSt().widthRestored = true
 	top := ch.Topics[0]
-	if err := a.channels.hub.PublishFile(top.ID, "order-fix.patch", []byte("@@ -1 +1 @@\n-old\n+new\n")); err != nil {
+	if err := h.hub.PublishFile(top.ID, "order-fix.patch", []byte("@@ -1 +1 @@\n-old\n+new\n")); err != nil {
 		tst.Fatal(err)
 	}
-	if err := a.channels.hub.PublishFile(top.ID, "blob.bin", []byte{0x00, 0x01, 0x02, 0xff}); err != nil {
+	if err := h.hub.PublishFile(top.ID, "blob.bin", []byte{0x00, 0x01, 0x02, 0xff}); err != nil {
 		tst.Fatal(err)
 	}
+	h.settle()
 	a.loadTopicWork(top.ID)
 
 	tt := ui.NewTester(a.View, 1400, 1200)
@@ -819,8 +850,10 @@ func TestChannelDockAlignmentAndArtifactPreview(tst *testing.T) {
 
 func TestChannelFoldedFilesPopoverAndPreview(tst *testing.T) {
 	a, ch, vm, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	store := h.store
 	top := ch.Topics[0]
-	uMsg, err := a.channels.store.AppendMessage(channels.Message{
+	uMsg, err := store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID,
 		SenderType: channels.SenderUser, Source: "codebay_ui",
 		Status: channels.MessageDone, Text: "@dev 测试多个共享文件",
@@ -828,7 +861,7 @@ func TestChannelFoldedFilesPopoverAndPreview(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	replyMsg, err := a.channels.store.AppendMessage(channels.Message{
+	replyMsg, err := store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID,
 		SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), SenderHandle: vm.Handle,
 		Source: "codebay_ui", TriggerID: uMsg.ID, Status: channels.MessageDone,
@@ -838,18 +871,19 @@ func TestChannelFoldedFilesPopoverAndPreview(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	// Publish two real artifacts linked to this topic so the popover resolves metadata and preview works.
-	if err := a.channels.hub.PublishFile(top.ID, "sample_preview.go", []byte("package sample\n\nfunc Hello() {}\n")); err != nil {
+	if err := h.hub.PublishFile(top.ID, "sample_preview.go", []byte("package sample\n\nfunc Hello() {}\n")); err != nil {
 		tst.Fatal(err)
 	}
-	if err := a.channels.hub.PublishFile(top.ID, "sample_fix.patch", []byte("@@ -1 +1 @@\n-old\n+new\n")); err != nil {
+	if err := h.hub.PublishFile(top.ID, "sample_fix.patch", []byte("@@ -1 +1 @@\n-old\n+new\n")); err != nil {
 		tst.Fatal(err)
 	}
-	arts, err := a.channels.store.Artifacts(top.ID, false)
+	h.settle()
+	arts, err := store.Artifacts(top.ID, false)
 	if err != nil || len(arts) != 2 {
 		tst.Fatalf("expected 2 artifacts, got %d (err=%v)", len(arts), err)
 	}
-	a.selectTopic(ch.ID, top.ID)
-	a.refreshChannelsCache(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	// Attach TriggerID and WorkAction to the cached artifact messages as postShared does in production.
 	actionByID := map[int64]string{}
@@ -915,8 +949,10 @@ func TestChannelFoldedFilesPopoverAndPreview(tst *testing.T) {
 
 func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
 	a, ch, vm, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	store := h.store
 	top := ch.Topics[0]
-	uMsg, err := a.channels.store.AppendMessage(channels.Message{
+	uMsg, err := store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID,
 		SenderType: channels.SenderUser, Source: "codebay_ui",
 		Status: channels.MessageDone, Text: "@dev 测试底栏两种样式",
@@ -924,7 +960,7 @@ func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID,
 		SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), SenderHandle: vm.Handle,
 		Source: "codebay_ui", TriggerID: uMsg.ID, Status: channels.MessageDone,
@@ -940,16 +976,17 @@ func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
 		{"sample_fix.patch", "@@ -1 +1 @@\n-old\n+new\n"},
 		{"sample_notes.md", "# notes\n"},
 	} {
-		if err := a.channels.hub.PublishFile(top.ID, item.name, []byte(item.body)); err != nil {
+		if err := h.hub.PublishFile(top.ID, item.name, []byte(item.body)); err != nil {
 			tst.Fatal(err)
 		}
 	}
-	arts, err := a.channels.store.Artifacts(top.ID, false)
+	h.settle()
+	arts, err := store.Artifacts(top.ID, false)
 	if err != nil || len(arts) != 3 {
 		tst.Fatalf("expected 3 artifacts, got %d (err=%v)", len(arts), err)
 	}
-	a.selectTopic(ch.ID, top.ID)
-	a.refreshChannelsCache(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	actionByID := map[int64]string{}
 	for _, art := range arts {

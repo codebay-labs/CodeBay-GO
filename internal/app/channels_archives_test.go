@@ -1,7 +1,6 @@
 package app
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,11 +12,10 @@ import (
 func TestChannelArchiveBackupAndReplayUI(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	a := dockTestApp(tst, project, root)
-	a.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { a.closeChannels() })
-	a.channels.hub = channels.NewHub(a.channels.store, &stubChannelDriver{}, nil)
+	h := mountChannelsDaemon(tst, a, &stubChannelDriver{})
+	store := h.store
 
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "team-dev"})
+	ch, err := store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "team-dev"})
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -26,13 +24,13 @@ func TestChannelArchiveBackupAndReplayUI(tst *testing.T) {
 		tst.Fatal("main topic missing")
 	}
 	base := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: main.ID, SenderType: channels.SenderUser, SenderName: "Alice", SenderHandle: "alice",
 		Text: "alpha payload one", Status: channels.MessageDone, CreatedAt: base,
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: main.ID, SenderType: channels.SenderMember, SenderName: "Bob", SenderHandle: "bob",
 		Text: "beta payload two", Status: channels.MessageDone, CreatedAt: base.Add(time.Minute),
 		Tools: []channels.ToolSummary{{Name: "read_file"}},
@@ -56,10 +54,10 @@ func TestChannelArchiveBackupAndReplayUI(tst *testing.T) {
 		tst.Fatalf("confirm backup clear: %v; texts=%v", err, tt.Texts())
 	}
 	waitUntil(tst, tt, func() bool {
-		msgs, err := a.channels.store.ListTopicMessages(main.ID, 0)
+		msgs, err := store.ListTopicMessages(main.ID, 0)
 		return err == nil && len(msgs) == 0
 	}, "active messages cleared")
-	archives, err := a.channels.store.ListTopicArchives(ch.ID)
+	archives, err := store.ListTopicArchives(ch.ID)
 	if err != nil || len(archives) != 1 || archives[0].Title != "Release notes backup" || archives[0].MessageCount != 2 {
 		tst.Fatalf("archives after clear = %+v err=%v", archives, err)
 	}
@@ -90,13 +88,13 @@ func TestChannelArchiveBackupAndReplayUI(tst *testing.T) {
 		tst.Fatalf("confirm archive delete: %v; texts=%v", err, tt.Texts())
 	}
 	waitUntil(tst, tt, func() bool {
-		list, err := a.channels.store.ListTopicArchives(ch.ID)
+		list, err := store.ListTopicArchives(ch.ID)
 		return err == nil && len(list) == 0
 	}, "archive deleted from store")
 	waitUntil(tst, tt, func() bool {
 		return tt.HasText(t("暂无历史备份，清空消息时会自动保存一份备份。", "No backups yet. Clearing messages automatically saves a backup."))
 	}, "archive empty state after delete")
-	updated, err := a.channels.store.GetChannel(ch.ID)
+	updated, err := store.GetChannel(ch.ID)
 	if err != nil || updated.ArchiveCount != 0 {
 		tst.Fatalf("ArchiveCount after delete = %d err=%v", updated.ArchiveCount, err)
 	}

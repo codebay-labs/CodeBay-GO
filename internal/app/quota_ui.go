@@ -18,21 +18,51 @@ import (
 )
 
 const (
-	quotaCritical                = 90
-	quotaWarning                 = 70
-	quotaPopoverWidth    float32 = 420
-	quotaPopoverMaxH     float32 = 576
-	quotaRefreshCooldown         = 5 * time.Second
-	quotaCacheNamespace          = "quota_snap_v4"
+	quotaCritical             = 90
+	quotaWarning              = 70
+	quotaPopoverWidth float32 = 420
+	quotaPopoverMaxH  float32 = 576
+	quotaRPCTimeout           = 25 * time.Second
+	quotaTestTimeout          = 12 * time.Second
 )
 
+// quotaSourceView mirrors the secret-free custom source metadata returned by
+// the daemon; secrets never leave the daemon process.
+type quotaSourceView struct {
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Protocol     string  `json:"protocol"`
+	BaseURL      string  `json:"base_url"`
+	UserID       string  `json:"user_id,omitempty"`
+	QuotaPerUnit float64 `json:"quota_per_unit,omitempty"`
+	Currency     string  `json:"currency,omitempty"`
+	RemoteHost   string  `json:"remote_host,omitempty"`
+	HasSecret    bool    `json:"has_secret"`
+}
+
+// quotaSnapshotResponse is the aggregated quota.snapshot RPC response: the
+// authoritative snapshot for the requested host plus host and source metadata.
+type quotaSnapshotResponse struct {
+	quota.SnapshotResult
+	Hosts           []string          `json:"hosts"`
+	Sources         []quotaSourceView `json:"sources"`
+	PeakPercent     float64           `json:"peak_percent"`
+	PeakKnown       bool              `json:"peak_known"`
+	Cached          bool              `json:"cached"`
+	Fresh           bool              `json:"fresh"`
+	CooldownSeconds int               `json:"cooldown_seconds"`
+	FetchError      string            `json:"fetch_error"`
+}
+
 type quotaUIState struct {
-	open         bool
-	scopeHost    string // "" = local machine, otherwise SSH remote host
-	loading      map[string]bool
-	lastManualAt map[string]time.Time
-	snapshots    map[string]quota.SnapshotResult
-	fetchErr     map[string]string
+	open        bool
+	scopeHost   string // "" = local machine, otherwise SSH remote host
+	hosts       []string
+	sources     []quotaSourceView
+	loading     map[string]bool
+	cooldownSec map[string]int
+	snapshots   map[string]quota.SnapshotResult
+	fetchErr    map[string]string
 
 	tokenPeriods   map[string]string // providerID -> "today" | "7d" | "30d"
 	agyExpanded    bool
@@ -53,87 +83,44 @@ type quotaUIState struct {
 	formErr        string
 	testBusy       bool
 	testResult     *quota.ProviderSnapshot
-
-	service *quota.Service
-	store   *quota.Store
-	sources []quota.CustomSource
-	loaded  bool
+	saving         bool
+	loaded         bool
 }
 
 func (a *App) quotaState() *quotaUIState {
 	if a.quota == nil {
 		a.quota = &quotaUIState{
 			loading:      map[string]bool{},
-			lastManualAt: map[string]time.Time{},
+			cooldownSec:  map[string]int{},
 			snapshots:    map[string]quota.SnapshotResult{},
 			fetchErr:     map[string]string{},
 			tokenPeriods: map[string]string{},
-			service:      quota.NewService(),
-			store:        quota.NewStore(),
 		}
 	}
-	if !a.quota.loaded {
-		a.quota.loaded = true
-		if list, err := a.quota.store.List(); err == nil {
-			a.quota.sources = list
-		}
-		a.restoreCachedQuotaSnapshots()
-	}
+	a.quota.loaded = true
 	return a.quota
-}
-
-func (a *App) hydrateQuotaCache(host string) {
-	if a.remoteCache == nil || a.quota == nil {
-		return
-	}
-	if _, exists := a.quota.snapshots[host]; exists {
-		return
-	}
-	if raw, ok := a.remoteCache.Get(quotaCacheNamespace, host); ok {
-		var snap quota.SnapshotResult
-		if json.Unmarshal([]byte(raw), &snap) == nil && len(snap.Providers) > 0 {
-			a.quota.snapshots[host] = snap
-		}
-	}
-}
-
-func (a *App) restoreCachedQuotaSnapshots() {
-	if a.remoteCache == nil || a.quota == nil {
-		return
-	}
-	for _, h := range a.quotaScopeHosts() {
-		a.hydrateQuotaCache(h)
-	}
-}
-
-// hydrateAllQuotaCaches loads persisted local and remote quota snapshots into
-// memory so the rail badge and popover open instantaneously without a spinner.
-func (a *App) hydrateAllQuotaCaches() {
-	if a.remoteCache == nil {
-		return
-	}
-	_ = a.quotaState()
-	a.restoreCachedQuotaSnapshots()
-}
-
-func (a *App) persistQuotaSnapshot(host string, snap quota.SnapshotResult) {
-	if a.remoteCache == nil {
-		return
-	}
-	if raw, err := json.Marshal(snap); err == nil {
-		a.remoteCache.Put(quotaCacheNamespace, host, string(raw))
-	}
 }
 
 // quotaScopeHosts returns "" (local) followed by every unique configured SSH host.
 func (a *App) quotaScopeHosts() []string {
 	hosts := []string{""}
 	seen := map[string]bool{"": true}
-	for _, p := range a.projectList {
-		h := strings.TrimSpace(p.Remote)
+	add := func(h string) {
+		h = strings.TrimSpace(h)
 		if h != "" && !seen[h] {
 			seen[h] = true
 			hosts = append(hosts, h)
+		}
+	}
+	for _, p := range a.projectList {
+		add(p.Remote)
+	}
+	if st := a.quota; st != nil {
+		for _, h := range st.hosts {
+			add(h)
+		}
+		for _, src := range st.sources {
+			add(src.RemoteHost)
 		}
 	}
 	return hosts
@@ -172,7 +159,6 @@ func (a *App) quotaScopeSnapshot() quota.SnapshotResult {
 			host = strings.TrimSpace(p.Remote)
 		}
 	}
-	a.hydrateQuotaCache(host)
 	return st.snapshots[host].Current(time.Now())
 }
 
@@ -255,105 +241,166 @@ func quotaRing(p Palette, peak float64, known bool) {
 	})
 }
 
-// refreshQuota fetches built-in and custom quota snapshots for host ("" = local).
+func quotaSnapshotParams(host string, force, cachedOnly bool) map[string]any {
+	return map[string]any{
+		"host":              host,
+		"force":             force,
+		"cached_only":       cachedOnly,
+		"use_stored_custom": true,
+	}
+}
+
+// quotaEventHost extracts the host carried by a quota.changed event payload.
+func quotaEventHost(ev protocol.Event) string {
+	var payload struct {
+		Host string `json:"host"`
+	}
+	if len(ev.Payload) > 0 {
+		_ = json.Unmarshal(ev.Payload, &payload)
+	}
+	return strings.TrimSpace(payload.Host)
+}
+
+// refreshQuota fetches built-in and custom quota snapshots for host ("" = local)
+// through the local daemon. The daemon owns cache, cooldown and upstream I/O.
 func (a *App) refreshQuota(host string, force bool) {
+	a.refreshQuotaWith(host, force, false)
+}
+
+// refreshQuotaCached loads the daemon-cached snapshot for host without touching
+// upstream providers.
+func (a *App) refreshQuotaCached(host string) {
+	a.refreshQuotaWith(host, false, true)
+}
+
+// refreshQuotaCaches warms cached snapshots for every known host so the rail
+// badge and popover open instantaneously without a spinner.
+func (a *App) refreshQuotaCaches() {
+	for _, h := range a.quotaScopeHosts() {
+		a.refreshQuotaCached(h)
+	}
+}
+
+func (a *App) refreshQuotaWith(host string, force, cachedOnly bool) {
+	host = strings.TrimSpace(host)
 	st := a.quotaState()
-	a.hydrateQuotaCache(host)
+	call := a.rpcFunc()
+	if call == nil {
+		st.fetchErr[host] = errLocalDaemonUnavailable.Error()
+		return
+	}
 	if st.loading[host] {
 		return
 	}
-	if force {
-		if last, ok := st.lastManualAt[host]; ok && time.Since(last) < quotaRefreshCooldown {
-			return
-		}
-		st.lastManualAt[host] = time.Now()
-	} else if snap, ok := st.snapshots[host]; ok && snap.UpdatedAt > 0 {
-		if snap.Fresh(time.Now()) {
-			return
-		}
-	}
-
-	allCustom, _ := st.store.ListWithSecrets()
-	var scopedCustom []quota.CustomSource
-	for _, src := range allCustom {
-		if strings.TrimSpace(src.RemoteHost) == host {
-			scopedCustom = append(scopedCustom, src)
-		}
-	}
-
 	st.loading[host] = true
 	st.fetchErr[host] = ""
-
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), quotaRPCTimeout)
 		defer cancel()
-		var result quota.SnapshotResult
-		var fetchErr error
-		if host == "" {
-			result = st.service.Snapshot(ctx, scopedCustom, force)
-		} else {
-			result, fetchErr = a.fetchRemoteQuota(ctx, host, scopedCustom, force)
-		}
-		result.Host = host
+		var resp quotaSnapshotResponse
+		err := call(ctx, protocol.MethodQuotaSnapshot, quotaSnapshotParams(host, force, cachedOnly), &resp)
 		a.post(func() {
 			st.loading[host] = false
-			if fetchErr != nil {
-				st.fetchErr[host] = fetchErr.Error()
+			if err != nil {
+				st.fetchErr[host] = err.Error()
 				return
 			}
-			merged := quota.MergeStaleFallback(st.snapshots[host], result)
-			st.snapshots[host] = merged
-			a.persistQuotaSnapshot(host, merged)
+			a.applyQuotaResponse(host, resp)
+			if cachedOnly && host == "" {
+				for _, h := range resp.Hosts {
+					if h == "" || st.snapshots[h].UpdatedAt > 0 || st.loading[h] {
+						continue
+					}
+					a.refreshQuotaCached(h)
+				}
+			}
 		})
 	}()
 }
 
-func (a *App) fetchRemoteQuota(ctx context.Context, host string, custom []quota.CustomSource, force bool) (quota.SnapshotResult, error) {
-	b := a.remoteBackendFor(host)
-	if b == nil {
-		var err error
-		b, err = a.ensureRemoteBackend(host)
-		if err != nil {
-			return quota.SnapshotResult{}, err
-		}
-		// ensureRemoteBackend may spend several seconds shipping an updated
-		// remote daemon; give the RPC its own fresh budget once connected.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
+// applyQuotaResponse installs the daemon response into the UI state.
+func (a *App) applyQuotaResponse(host string, resp quotaSnapshotResponse) {
+	st := a.quotaState()
+	if len(resp.Hosts) > 0 {
+		st.hosts = resp.Hosts
 	}
-	var out quota.SnapshotResult
-	err := b.transport.rpc(ctx, protocol.MethodQuotaSnapshot, map[string]any{
-		"custom": custom,
-		"force":  force,
-	}, &out)
-	return out, err
+	if resp.Sources != nil {
+		st.sources = resp.Sources
+	}
+	if resp.FetchError != "" {
+		st.fetchErr[host] = resp.FetchError
+	} else {
+		st.fetchErr[host] = ""
+	}
+	st.cooldownSec[host] = resp.CooldownSeconds
+	snap := resp.SnapshotResult
+	snap.Host = host
+	if len(snap.Providers) > 0 || snap.UpdatedAt > 0 {
+		st.snapshots[host] = quota.MergeStaleFallback(st.snapshots[host], snap)
+	}
 }
 
-func (a *App) testQuotaCustomSource(src quota.CustomSource) {
+// refreshQuotaFromEvent applies a cached quota.changed refresh synchronously.
+func (a *App) refreshQuotaFromEvent(host string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	defer cancel()
+	var resp quotaSnapshotResponse
+	if err := a.daemonCall(ctx, protocol.MethodQuotaSnapshot, quotaSnapshotParams(host, false, true), &resp); err != nil {
+		return err
+	}
+	a.applyQuotaResponse(host, resp)
+	return nil
+}
+
+func quotaUpsertSourceView(list []quotaSourceView, saved quotaSourceView) []quotaSourceView {
+	out := make([]quotaSourceView, 0, len(list)+1)
+	replaced := false
+	for _, item := range list {
+		if item.ID == saved.ID {
+			out = append(out, saved)
+			replaced = true
+			continue
+		}
+		out = append(out, item)
+	}
+	if !replaced {
+		out = append(out, saved)
+	}
+	return out
+}
+
+func quotaRemoveSourceView(list []quotaSourceView, id string) []quotaSourceView {
+	out := make([]quotaSourceView, 0, len(list))
+	for _, item := range list {
+		if item.ID != id {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (a *App) testQuotaCustomSource(src quota.CustomSource, useStoredSecret bool) {
 	st := a.quotaState()
 	if st.testBusy {
+		return
+	}
+	call := a.rpcFunc()
+	if call == nil {
+		st.formErr = errLocalDaemonUnavailable.Error()
 		return
 	}
 	st.testBusy = true
 	st.formErr = ""
 	st.testResult = nil
+	params := map[string]any{
+		"source":            src,
+		"use_stored_secret": useStoredSecret,
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), quotaTestTimeout)
 		defer cancel()
 		var snap quota.ProviderSnapshot
-		var err error
-		if strings.TrimSpace(src.RemoteHost) == "" {
-			snap = st.service.TestCustom(ctx, src)
-		} else {
-			b := a.remoteBackendFor(src.RemoteHost)
-			if b == nil {
-				b, err = a.ensureRemoteBackend(src.RemoteHost)
-			}
-			if err == nil {
-				err = b.transport.rpc(ctx, protocol.MethodQuotaTest, map[string]any{"source": src}, &snap)
-			}
-		}
+		err := call(ctx, protocol.MethodQuotaTest, params, &snap)
 		a.post(func() {
 			st.testBusy = false
 			if err != nil {
@@ -425,20 +472,20 @@ func (a *App) quotaPopoverKey() string {
 	host := st.scopeHost
 	snapshot, _ := json.Marshal(st.snapshots[host])
 	sources, _ := json.Marshal(st.sources)
+	hosts, _ := json.Marshal(a.quotaScopeHosts())
 	testResult, _ := json.Marshal(st.testResult)
 	periods, _ := json.Marshal(st.tokenPeriods)
 	expanded, _ := json.Marshal(st.expandedModels)
-	return fmt.Sprintf("%t|%t|%s|%t|%t|%s|%s|%s|%s|%s|%s|%s|%t|%s|%t|%s|%s|%s|%t",
-		st.open, st.editing, host, st.loading[host], st.agyExpanded,
-		st.fetchErr[host], snapshot, sources, testResult, periods,
-		st.formErr, st.draftProtocol, st.testBusy, st.draftCurrency,
-		st.editHasSecret, st.editID, st.draftHost, expanded, a.palette.Dark)
+	return fmt.Sprintf("%t|%t|%s|%t|%t|%t|%t|%d|%s|%s|%s|%s|%s|%s|%s|%t|%s|%s|%s|%t|%s|%s",
+		st.open, st.editing, host, st.loading[host], st.agyExpanded, st.testBusy, st.saving,
+		st.cooldownSec[host], st.fetchErr[host], snapshot, sources, hosts,
+		testResult, periods, st.formErr, st.editHasSecret, st.editID, st.draftProtocol,
+		st.draftCurrency, a.palette.Dark, expanded, st.draftHost)
 }
 
 func (a *App) quotaOverviewView(st *quotaUIState) {
 	p := a.palette
 	host := st.scopeHost
-	a.hydrateQuotaCache(host)
 	now := time.Now()
 	snap := st.snapshots[host].Current(now)
 	busy := st.loading[host]
@@ -491,8 +538,12 @@ func (a *App) quotaOverviewView(st *quotaUIState) {
 				ui.Text(sub).Style(style.FontSize(metaFont), style.TextColor(subColor), style.SingleLine(true), style.Ellipsis("…")).Tooltip(sub)
 			})
 			// Refresh icon button
+			refreshTip := t("立即刷新（5 秒冷却防限流）", "Refresh now (5s cooldown)")
+			if cd := st.cooldownSec[host]; cd > 0 {
+				refreshTip = fmt.Sprintf(t("刷新冷却中（%d 秒后可重试）", "Refresh cooling down (%ds)"), cd)
+			}
 			refreshBtn := ui.ButtonBase().Style(style.Width(30), style.Height(30), style.Radius(panelControlRadius), style.Background(statusCardColor(p)), style.Justify(style.Center), style.Align(style.Center)).
-				Label(t("刷新额度", "Refresh quota")).Tooltip(t("立即刷新（5 秒冷却防限流）", "Refresh now (5s cooldown)"))
+				Label(t("刷新额度", "Refresh quota")).Tooltip(refreshTip)
 			refreshBtn.Style(style.Hover(style.Background(p.Hover)))
 			refreshBtn.Children(func() {
 				if busy {
@@ -1113,7 +1164,7 @@ func (a *App) quotaCustomSection(st *quotaUIState, cards []quota.ProviderSnapsho
 	for _, card := range cards {
 		cardByID[card.CustomID] = card
 	}
-	var scoped []quota.CustomSource
+	var scoped []quotaSourceView
 	for _, src := range st.sources {
 		if strings.TrimSpace(src.RemoteHost) == host {
 			scoped = append(scoped, src)
@@ -1143,7 +1194,7 @@ func (a *App) quotaCustomSection(st *quotaUIState, cards []quota.ProviderSnapsho
 	})
 }
 
-func (a *App) quotaCustomCard(st *quotaUIState, src quota.CustomSource, card quota.ProviderSnapshot) {
+func (a *App) quotaCustomCard(st *quotaUIState, src quotaSourceView, card quota.ProviderSnapshot) {
 	p := a.palette
 	box := ui.Column().Style(quotaCardStyle(p))
 	hovered := hoverSignal(box)
@@ -1259,7 +1310,7 @@ func (a *App) quotaUnconfiguredRow(list []quota.ProviderSnapshot) {
 }
 
 // openQuotaEditor switches the popover to the inline add/edit custom source form.
-func (a *App) openQuotaEditor(existing *quota.CustomSource) {
+func (a *App) openQuotaEditor(existing *quotaSourceView) {
 	st := a.quotaState()
 	st.editing = true
 	st.formErr = ""
@@ -1279,7 +1330,7 @@ func (a *App) openQuotaEditor(existing *quota.CustomSource) {
 		return
 	}
 	st.editID = existing.ID
-	st.editHasSecret = st.store.Secret(existing.ID) != ""
+	st.editHasSecret = existing.HasSecret
 	st.draftName = existing.Name
 	st.draftProtocol = existing.Protocol
 	if st.draftProtocol == "" {
@@ -1293,16 +1344,16 @@ func (a *App) openQuotaEditor(existing *quota.CustomSource) {
 	} else {
 		st.draftQuotaUnit = "500000"
 	}
-	st.draftCurrency = existing.EffectiveCurrency()
+	st.draftCurrency = existing.Currency
+	if st.draftCurrency == "" {
+		st.draftCurrency = "$"
+	}
 	st.draftHost = existing.RemoteHost
 }
 
 func (a *App) draftCustomSource(st *quotaUIState) quota.CustomSource {
 	unit, _ := strconv.ParseFloat(strings.TrimSpace(st.draftQuotaUnit), 64)
 	secret := strings.TrimSpace(st.draftSecret)
-	if secret == "" && st.editID != "" {
-		secret = st.store.Secret(st.editID)
-	}
 	return quota.CustomSource{
 		ID:           st.editID,
 		Name:         strings.TrimSpace(st.draftName),
@@ -1316,8 +1367,13 @@ func (a *App) draftCustomSource(st *quotaUIState) quota.CustomSource {
 	}
 }
 
+// saveQuotaEditor persists the custom source through the local daemon. Editing
+// an existing source with a blank secret keeps the stored secret unchanged.
 func (a *App) saveQuotaEditor() {
 	st := a.quotaState()
+	if st.saving {
+		return
+	}
 	src := a.draftCustomSource(st)
 	if src.Name == "" {
 		st.formErr = t("请填写名称", "Name is required")
@@ -1327,42 +1383,86 @@ func (a *App) saveQuotaEditor() {
 		st.formErr = t("请填写站点 Base URL", "Base URL is required")
 		return
 	}
-	if src.Secret == "" {
+	if strings.TrimSpace(st.draftSecret) == "" && !(st.editID != "" && st.editHasSecret) {
 		st.formErr = t("请填写访问令牌或 API Key", "Token or API key is required")
 		return
 	}
-	saved, err := st.store.Save(src, st.draftSecret, st.editID == "")
-	if err != nil {
-		st.formErr = err.Error()
+	call := a.rpcFunc()
+	if call == nil {
+		st.formErr = errLocalDaemonUnavailable.Error()
 		return
 	}
-	if list, err := st.store.List(); err == nil {
-		st.sources = list
+	params := map[string]any{
+		"source":         src,
+		"secret":         strings.TrimSpace(st.draftSecret),
+		"replace_secret": st.editID == "",
 	}
-	st.editing = false
-	st.scopeHost = saved.RemoteHost
-	delete(st.lastManualAt, saved.RemoteHost)
-	a.refreshQuota(saved.RemoteHost, true)
+	st.saving = true
+	st.formErr = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+		defer cancel()
+		var resp struct {
+			Source quotaSourceView `json:"source"`
+		}
+		err := call(ctx, protocol.MethodQuotaSourcesSave, params, &resp)
+		a.post(func() {
+			st.saving = false
+			if err != nil {
+				st.formErr = err.Error()
+				return
+			}
+			saved := resp.Source
+			if saved.ID == "" {
+				saved.ID = src.ID
+			}
+			st.sources = quotaUpsertSourceView(st.sources, saved)
+			st.editing = false
+			st.scopeHost = strings.TrimSpace(saved.RemoteHost)
+			a.refreshQuota(st.scopeHost, true)
+		})
+	}()
 }
 
+// deleteQuotaSource removes a custom source through the local daemon and
+// drops its cached cards; the daemon also cleans its cached snapshots.
 func (a *App) deleteQuotaSource(id string) {
 	st := a.quotaState()
-	_ = st.store.Delete(id)
-	if list, err := st.store.List(); err == nil {
-		st.sources = list
+	call := a.rpcFunc()
+	if call == nil {
+		st.fetchErr[st.scopeHost] = errLocalDaemonUnavailable.Error()
+		return
 	}
-	// Remove deleted card immediately from cached snapshots.
-	for host, snap := range st.snapshots {
-		filtered := make([]quota.ProviderSnapshot, 0, len(snap.Providers))
-		for _, prov := range snap.Providers {
-			if prov.CustomID != id {
-				filtered = append(filtered, prov)
-			}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+		defer cancel()
+		var resp struct {
+			OK bool `json:"ok"`
 		}
-		snap.Providers = filtered
-		st.snapshots[host] = snap
-		a.persistQuotaSnapshot(host, snap)
-	}
+		err := call(ctx, protocol.MethodQuotaSourcesDelete, map[string]any{"id": id}, &resp)
+		a.post(func() {
+			if err != nil {
+				st.fetchErr[st.scopeHost] = err.Error()
+				return
+			}
+			st.sources = quotaRemoveSourceView(st.sources, id)
+			// Remove the deleted card immediately from cached snapshots.
+			for host, snap := range st.snapshots {
+				filtered := make([]quota.ProviderSnapshot, 0, len(snap.Providers))
+				for _, prov := range snap.Providers {
+					if prov.CustomID != id {
+						filtered = append(filtered, prov)
+					}
+				}
+				if len(filtered) == len(snap.Providers) {
+					continue
+				}
+				snap.Providers = filtered
+				st.snapshots[host] = snap
+			}
+			a.refreshQuotaCached(st.scopeHost)
+		})
+	}()
 }
 
 func (a *App) quotaEditorView(st *quotaUIState) {
@@ -1507,10 +1607,11 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 		ui.Button(testLabel).Style(style.FontSize(11.5)).OnClick(func() {
 			if !st.testBusy {
 				src := a.draftCustomSource(st)
-				if src.BaseURL == "" || src.Secret == "" {
+				hasStoredSecret := st.editID != "" && st.editHasSecret
+				if src.BaseURL == "" || (src.Secret == "" && !hasStoredSecret) {
 					st.formErr = t("请先填写 Base URL 与访问令牌", "Enter Base URL and token first")
 				} else {
-					a.testQuotaCustomSource(src)
+					a.testQuotaCustomSource(src, src.Secret == "" && hasStoredSecret)
 				}
 			}
 		})
@@ -1518,7 +1619,11 @@ func (a *App) quotaEditorView(st *quotaUIState) {
 		ui.Button(t("取消", "Cancel")).Style(style.FontSize(11.5)).OnClick(func() {
 			st.editing = false
 		})
-		saveBtn := panelPrimaryButton(t("保存", "Save")).Style(style.FontSize(11.5))
+		saveLabel := t("保存", "Save")
+		if st.saving {
+			saveLabel = t("保存中…", "Saving…")
+		}
+		saveBtn := panelPrimaryButton(saveLabel).Style(style.FontSize(11.5))
 		saveBtn.OnClick(func() {
 			a.saveQuotaEditor()
 		})

@@ -16,8 +16,10 @@ import (
 func skillClaimApp(tst *testing.T) (*App, channels.Channel, channels.Member) {
 	tst.Helper()
 	state, ch, _, mac := policyTestApp(tst, nil)
+	store := daemonFor(tst, state).store
 	mac.Skills = []string{"redash-prod", "mock-dialog"}
-	if _, _, err := state.channels.store.UpdateMember(mac); err != nil {
+	mac.SkillMode = channels.SkillAuto
+	if _, _, err := store.UpdateMember(mac); err != nil {
 		tst.Fatal(err)
 	}
 	state.channels.skills.put(mac.ID, skillScan{
@@ -27,7 +29,7 @@ func skillClaimApp(tst *testing.T) (*App, channels.Channel, channels.Member) {
 			{Name: "keban-mock-order", Description: "Use when 要造测试订单", Scope: "user"},
 		},
 	})
-	fresh, err := state.channels.store.GetChannel(ch.ID)
+	fresh, err := store.GetChannel(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -77,8 +79,16 @@ func TestUnreachableMachineLeavesClaimsUngraded(tst *testing.T) {
 // Adopting a discovered skill is what lets the rest of the channel route here.
 func TestAdoptingASkillMakesItAClaim(tst *testing.T) {
 	state, ch, m := skillClaimApp(tst)
+	h := daemonFor(tst, state)
+	store := h.store
+	// adoptSkill runs on the UI goroutine in production; in a headless test
+	// without a Tester its daemon broadcast can be delivered synchronously on
+	// the pump goroutine, so hold stateMu to mirror that serialization.
+	state.stateMu.Lock()
 	state.adoptSkill(ch.ID, m, "keban-mock-order")
-	fresh, _ := state.channels.store.GetMember(m.ID)
+	state.stateMu.Unlock()
+	h.settle()
+	fresh, _ := store.GetMember(m.ID)
 	var found bool
 	for _, s := range fresh.Skills {
 		if s == "keban-mock-order" {
@@ -89,8 +99,11 @@ func TestAdoptingASkillMakesItAClaim(tst *testing.T) {
 		tst.Fatalf("skill not adopted: %+v", fresh.Skills)
 	}
 	// Adopting twice must not duplicate it.
+	state.stateMu.Lock()
 	state.adoptSkill(ch.ID, fresh, "keban-mock-order")
-	again, _ := state.channels.store.GetMember(m.ID)
+	state.stateMu.Unlock()
+	h.settle()
+	again, _ := store.GetMember(m.ID)
 	count := 0
 	for _, s := range again.Skills {
 		if s == "keban-mock-order" {
@@ -105,6 +118,7 @@ func TestAdoptingASkillMakesItAClaim(tst *testing.T) {
 // Detailed descriptions are retrieved on demand without inflating every roster.
 func TestRosterUsesSkillLookup(tst *testing.T) {
 	state, ch, m := skillClaimApp(tst)
+	h := daemonFor(tst, state)
 	filled := state.fillSkillNotes(ch)
 	got, _ := filled.MemberByID(m.ID)
 	if got.SkillNotes["redash-prod"] != "Use when 要查正式环境日志" {
@@ -115,8 +129,8 @@ func TestRosterUsesSkillLookup(tst *testing.T) {
 	if strings.Contains(prompt, "要查正式环境日志") || !strings.Contains(prompt, "member_list") {
 		tst.Fatal(prompt)
 	}
-	state.channels.hub.SetSkillNotes(state.fillSkillNotes)
-	lookup := state.channels.hub.ChannelTool(other.Remote, channelmcp.Ticket{ID: channels.SessionKey(ch.ID, ch.Topics[0].ID, other.ID)}, channelmcp.Call{Name: "member_list", Args: channelmcp.Args{Target: m.Handle, Text: "正式"}})
+	h.hub.SetSkillNotes(state.fillSkillNotes)
+	lookup := h.hub.ChannelTool(other.Remote, channelmcp.Ticket{ID: channels.SessionKey(ch.ID, ch.Topics[0].ID, other.ID)}, channelmcp.Call{Name: "member_list", Args: channelmcp.Args{Target: m.Handle, Text: "正式"}})
 	if lookup.Error != "" || !strings.Contains(lookup.Text, "要查正式环境日志") || strings.Contains(lookup.Text, "mock-dialog") {
 		tst.Fatal(lookup)
 	}
@@ -125,12 +139,13 @@ func TestRosterUsesSkillLookup(tst *testing.T) {
 // A runtime fact must never reach storage or the wire.
 func TestSkillNotesAreNeverPersisted(tst *testing.T) {
 	state, ch, m := skillClaimApp(tst)
+	store := daemonFor(tst, state).store
 	filled := state.fillSkillNotes(ch)
 	got, _ := filled.MemberByID(m.ID)
 	if len(got.SkillNotes) == 0 {
 		tst.Fatal("notes were not filled")
 	}
-	stored, err := state.channels.store.GetMember(m.ID)
+	stored, err := store.GetMember(m.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -190,12 +205,13 @@ func TestRosterUsesAgentDescriptions(tst *testing.T) {
 
 func TestMemberAutoSkillRecommendations(tst *testing.T) {
 	a, ch, m := skillClaimApp(tst)
+	store := daemonFor(tst, a).store
 	for _, mode := range []channels.SkillMode{channels.SkillAuto, channels.SkillOff, channels.SkillManual} {
 		m.SkillMode = mode
-		if _, _, err := a.channels.store.UpdateMember(m); err != nil {
+		if _, _, err := store.UpdateMember(m); err != nil {
 			tst.Fatal(err)
 		}
-		ch, err := a.channels.store.GetChannel(ch.ID)
+		ch, err := store.GetChannel(ch.ID)
 		if err != nil {
 			tst.Fatal(err)
 		}

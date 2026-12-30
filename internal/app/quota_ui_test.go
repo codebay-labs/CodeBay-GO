@@ -1,7 +1,6 @@
 package app
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,8 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/quota"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
 )
 
 func TestQuotaPopoverRendersBuiltinsCustomAndUnconfigured(t *testing.T) {
@@ -24,14 +23,9 @@ func TestQuotaPopoverRendersBuiltinsCustomAndUnconfigured(t *testing.T) {
 	a.activeProject = "p1"
 
 	st := a.quotaState()
-	st.store = quota.StoreIn(t.TempDir())
-	saved, err := st.store.Save(quota.CustomSource{
-		Name: "公司 New-API", Protocol: quota.KindNewAPI, BaseURL: "https://relay.internal", UserID: "1", Currency: "$",
-	}, "tok-123", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.sources = []quota.CustomSource{saved}
+	st.sources = []quotaSourceView{{
+		ID: "src-1", Name: "公司 New-API", Protocol: quota.KindNewAPI, BaseURL: "https://relay.internal", UserID: "1", Currency: "$", HasSecret: true,
+	}}
 	st.open = true
 	st.scopeHost = ""
 	st.snapshots[""] = quota.SnapshotResult{
@@ -54,7 +48,7 @@ func TestQuotaPopoverRendersBuiltinsCustomAndUnconfigured(t *testing.T) {
 				},
 			},
 			{
-				ID: saved.ID, CustomID: saved.ID, Kind: quota.KindNewAPI, Name: saved.Name, Subtitle: "relay.internal", Status: quota.StatusOK,
+				ID: "src-1", CustomID: "src-1", Kind: quota.KindNewAPI, Name: "公司 New-API", Subtitle: "relay.internal", Status: quota.StatusOK,
 				Balance: &quota.BalanceInfo{Remaining: 18.40, Used: 11.60, Total: 30.00, Currency: "$", RequestCount: 152, Group: "default"},
 			},
 		},
@@ -88,16 +82,8 @@ func TestQuotaPopoverRendersBuiltinsCustomAndUnconfigured(t *testing.T) {
 	}
 }
 
-func TestQuotaDiskCacheHydratesRemoteHostAcrossRestarts(t *testing.T) {
-	cachePath := filepath.Join(t.TempDir(), "remote-cache.sqlite")
-	store, err := remotecache.Open(cachePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-
-	a1 := New()
-	a1.remoteCache = store
+func TestQuotaDaemonCacheHydratesRemoteHostAcrossRestarts(t *testing.T) {
+	d := isolateDaemonData(t)
 	snap := quota.SnapshotResult{
 		Host:      "vm121",
 		UpdatedAt: time.Now().Unix(),
@@ -108,16 +94,31 @@ func TestQuotaDiskCacheHydratesRemoteHostAcrossRestarts(t *testing.T) {
 			},
 		},
 	}
-	a1.persistQuotaSnapshot("vm121", snap)
+	d.setTestQuotaSnapshot("vm121", snap)
+	d.setTestQuotaExtraHost("vm121")
 
-	// Fresh App instance with the same SQLite cache restores vm121 lazily even
-	// when projectList wasn't loaded yet at quotaState() init time.
-	a2 := New()
-	a2.remoteCache = store
-	a2.projectList = []projects.Project{{ID: "p2", Name: "keban", Path: "/srv/keban", Remote: "vm121"}}
-	a2.activeProject = "p2"
-	if peak := a2.quotaHighWater(); peak != 95 {
-		t.Fatalf("quotaHighWater() after restart = %.1f, want 95", peak)
+	// A fresh App keeps no local quota cache: the snapshot only appears after
+	// asking the daemon for its cached copy.
+	a := New()
+	a.projectList = []projects.Project{{ID: "p2", Name: "DevBox", Path: "/srv/dev", Remote: "vm121"}}
+	a.activeProject = "p2"
+	if peak := a.quotaHighWater(); peak != 0 {
+		t.Fatalf("quotaHighWater() before daemon fetch = %.1f, want 0", peak)
+	}
+	a.refreshQuotaCached("vm121")
+	waitQuotaApp(t, a, func() bool {
+		return len(a.quotaState().snapshots["vm121"].Providers) > 0
+	}, "daemon cached snapshot backfill")
+	if peak := a.quotaHighWater(); peak != 95 {
+		t.Fatalf("quotaHighWater() after daemon cache backfill = %.1f, want 95", peak)
+	}
+	calls := d.testQuotaCalls()
+	if len(calls) == 0 {
+		t.Fatal("expected quota.snapshot RPC to the daemon")
+	}
+	last := calls[len(calls)-1]
+	if last.Method != protocol.MethodQuotaSnapshot || last.Host != "vm121" || !last.CachedOnly || !last.UseStoredCustom {
+		t.Fatalf("unexpected daemon call: %+v", last)
 	}
 }
 
@@ -128,7 +129,6 @@ func TestQuotaRailButtonOpensPopover(t *testing.T) {
 	a.projectList = []projects.Project{{ID: "p1", Name: "Local", Path: t.TempDir()}}
 	a.activeProject = "p1"
 	st := a.quotaState()
-	st.store = quota.StoreIn(t.TempDir())
 	st.snapshots[""] = quota.SnapshotResult{
 		UpdatedAt: time.Now().Unix(),
 		Providers: []quota.ProviderSnapshot{
@@ -137,6 +137,7 @@ func TestQuotaRailButtonOpensPopover(t *testing.T) {
 		},
 	}
 	tt := ui.NewTester(func() {
+		a.bindUIContext()
 		a.activityRail()
 		a.quotaPopover()
 	}, 1280, 820)

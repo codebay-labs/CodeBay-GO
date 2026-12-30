@@ -187,7 +187,7 @@ func (a *App) defaultBotWorkDir(remote string) string {
 
 func (a *App) botDirDuplicate(e botDirectoryEntry) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
 	if _, err := a.duplicateProfileByID(e.profile.ID); err != nil {
@@ -198,7 +198,7 @@ func (a *App) botDirDuplicate(e botDirectoryEntry) {
 
 func (a *App) botDirDeleteProfile(profileID string) {
 	st := a.channels
-	if st == nil || st.store == nil || profileID == "" {
+	if st == nil || !a.channelStoreReady() || profileID == "" {
 		return
 	}
 	if err := a.channelDeleteProfile(profileID); err != nil {
@@ -218,7 +218,7 @@ func (a *App) botDirDeleteProfile(profileID string) {
 
 func (a *App) botDirAddToGroup(e botDirectoryEntry, ch channels.Channel) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
 	if _, err := a.copyProfileToChannel(e.profile.ID, ch.ID); err != nil {
@@ -233,10 +233,10 @@ func (a *App) botDirAddToGroup(e botDirectoryEntry, ch channels.Channel) {
 
 func (a *App) botDirRemoveFromGroup(memberID string) {
 	st := a.channels
-	if st == nil || st.store == nil || memberID == "" {
+	if !a.channelStoreReady() || memberID == "" {
 		return
 	}
-	m, err := st.store.GetMember(memberID)
+	m, err := a.channelGW().GetMember(memberID)
 	if err != nil {
 		st.botDir.err = err.Error()
 		st.botDir.rev++

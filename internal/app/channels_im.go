@@ -15,10 +15,10 @@ import (
 )
 
 func (a *App) openOrCreateMessageThread(ch channels.Channel, msg channels.Message) {
-	if a.channels == nil || a.channels.store == nil || ch.IsDM() || msg.ID <= 0 {
+	if !a.channelStoreReady() || ch.IsDM() || msg.ID <= 0 {
 		return
 	}
-	top, err := a.channels.store.FindOrCreateMessageThread(ch.ID, msg)
+	top, err := a.channelGW().FindOrCreateMessageThread(ch.ID, msg)
 	if err != nil {
 		a.err = err.Error()
 		return
@@ -60,7 +60,7 @@ func (a *App) expandThreadDrawerToMain() {
 
 func (a *App) openOrCreateDMWithProfile(prof channels.MemberProfile) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
 	ch, err := a.channelOpenDMByProfile(prof)
@@ -87,7 +87,7 @@ func (a *App) openOrCreateDMWithProfile(prof channels.MemberProfile) {
 
 func (a *App) openOrCreateDMFromMember(m channels.Member) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
 	ch, err := a.channelOpenDMFromMember(m)
@@ -151,7 +151,7 @@ type botDirectoryEntry struct {
 
 func (a *App) collectBotDirectoryEntries() []botDirectoryEntry {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return nil
 	}
 	var out []botDirectoryEntry
@@ -168,7 +168,7 @@ func (a *App) collectBotDirectoryEntries() []botDirectoryEntry {
 			dmByProfile[m.ProfileID] = true
 		}
 	}
-	if profs, err := st.store.ListMemberProfiles(); err == nil {
+	if profs := a.channelGW().RenderProfiles(); len(profs) > 0 {
 		for _, prof := range profs {
 			key := "prof:" + prof.ID
 			if seen[key] {
@@ -511,8 +511,8 @@ func (a *App) groupAvatarPicker(st *channelsState, instantSave bool) {
 		st.chModalAvatarReq++
 		st.chModalAvatar = key
 		st.chModalErr = ""
-		if instantSave && st.chModalEditID != "" && st.store != nil {
-			if err := st.store.SetChannelAvatar(st.chModalEditID, key); err != nil {
+		if instantSave && st.chModalEditID != "" && a.channelStoreReady() {
+			if err := a.channelGW().SetChannelAvatar(st.chModalEditID, key); err != nil {
 				st.chModalErr = err.Error()
 				return
 			}
@@ -716,10 +716,10 @@ func feishuTimeLabelAt(ts, now time.Time) string {
 
 func (a *App) toggleChannelPinned(ch channels.Channel) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return
 	}
-	if err := st.store.SetChannelPinned(ch.ID, !ch.Pinned); err != nil {
+	if err := a.channelGW().SetChannelPinned(ch.ID, !ch.Pinned); err != nil {
 		a.err = err.Error()
 		return
 	}

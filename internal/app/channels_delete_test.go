@@ -2,17 +2,11 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	"net"
-	"path/filepath"
-	"sync"
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
-	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
 
 type deletionBridge struct {
@@ -31,38 +25,12 @@ func TestChannelDaemonDeleteStopsTurns(t *testing.T) {
 	for _, target := range []string{"member", "topic", "channel", "disconnected"} {
 		t.Run(target, func(t *testing.T) {
 			settingsTestHome(t)
-			db := filepath.Join(t.TempDir(), "channels.sqlite")
-			svc, err := channelsapi.New(channelsapi.Options{DBPath: db})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer svc.Close()
+			a := New()
+			h := mountChannelsDaemon(t, a, nil)
+			svc, store := h.svc, h.store
 			bridge := &deletionBridge{closed: make(chan string, 2)}
 			svc.SetRemoteBridge(bridge)
-			a := New()
-			a.initChannelsAt(db)
-			defer a.closeChannels()
-			a.channels.daemonBacked = true
-			registry := rpc.NewRegistry()
-			svc.Register(registry)
-			client, server := net.Pipe()
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				defer server.Close()
-				for {
-					f, err := ipc.ReadFrame(server)
-					if err != nil {
-						return
-					}
-					if err := ipc.WriteFrame(server, ipc.Frame{Type: ipc.TypeRPC, Payload: registry.Handle(context.Background(), f.Payload)}); err != nil {
-						return
-					}
-				}
-			}()
-			defer func() { client.Close(); <-done }()
-			a.agentRPC = newAgentClientForTest(ipc.NewClient(client))
-			store := svc.Store()
+
 			c, err := store.CreateChannel(channels.Channel{ProjectKey: "p", Name: "test"})
 			if err != nil {
 				t.Fatal(err)
@@ -75,11 +43,12 @@ func TestChannelDaemonDeleteStopsTurns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := svc.Hub().SendUserMessage(context.Background(), c.ID, top.ID, "@dev edit"); err != nil {
+			if _, err := h.hub.SendUserMessage(context.Background(), c.ID, top.ID, "@dev edit"); err != nil {
 				t.Fatal(err)
 			}
+			h.settle()
 			req := bridge.turn
-			active := func() bool { return svc.Hub().IsActiveAttempt(req.SessionKey, req.Attempt) }
+			active := func() bool { return h.hub.IsActiveAttempt(req.SessionKey, req.Attempt) }
 			if !active() {
 				t.Fatal("missing active attempt")
 			}
@@ -107,6 +76,7 @@ func TestChannelDaemonDeleteStopsTurns(t *testing.T) {
 				}
 				return
 			}
+			h.settle()
 			if err != channels.ErrNotFound || active() {
 				t.Fatalf("deletion err=%v active=%t app err=%s", err, active(), a.err)
 			}
@@ -123,63 +93,8 @@ func TestChannelDaemonDeleteStopsTurns(t *testing.T) {
 }
 
 func TestDaemonBackedMemberAndProfileWritesUseRPC(t *testing.T) {
-	settingsTestHome(t)
-	db := filepath.Join(t.TempDir(), "channels.sqlite")
-	svc, err := channelsapi.New(channelsapi.Options{DBPath: db})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer svc.Close()
-
-	a := New()
-	a.initChannelsAt(db)
-	defer a.closeChannels()
-
-	registry := rpc.NewRegistry()
-	svc.Register(registry)
-	var mu sync.Mutex
-	seenMethods := map[string]int{}
-
-	client, server := net.Pipe()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer server.Close()
-		for {
-			f, err := ipc.ReadFrame(server)
-			if err != nil {
-				return
-			}
-			var head struct {
-				Method string `json:"method"`
-			}
-			if json.Unmarshal(f.Payload, &head) == nil && head.Method != "" {
-				mu.Lock()
-				seenMethods[head.Method]++
-				mu.Unlock()
-			}
-			if err := ipc.WriteFrame(server, ipc.Frame{Type: ipc.TypeRPC, Payload: registry.Handle(context.Background(), f.Payload)}); err != nil {
-				return
-			}
-		}
-	}()
-	defer func() { client.Close(); <-done }()
-
-	a.agentRPC = newAgentClientForTest(ipc.NewClient(client))
-	a.channels.daemonBacked = true
-	a.channels.daemonMethods = map[string]bool{
-		protocol.MethodChannelsMemberAdd:         true,
-		protocol.MethodChannelsMemberUpdate:      true,
-		protocol.MethodChannelsMemberDelete:      true,
-		protocol.MethodChannelsMemberSetEnabled:  true,
-		protocol.MethodChannelsProfilesSave:      true,
-		protocol.MethodChannelsProfilesDelete:    true,
-		protocol.MethodChannelsProfilesSync:      true,
-		protocol.MethodChannelsProfilesUnlinkAll: true,
-		protocol.MethodChannelsProfilesPromote:   true,
-		protocol.MethodChannelsProfilesDuplicate: true,
-		protocol.MethodChannelsOpenDM:            true,
-	}
+	h := newChannelsDaemon(t)
+	a, svc := h.app, h.svc
 
 	ch, err := svc.Store().CreateChannel(channels.Channel{ProjectKey: "my-app", Name: "daemon-group"})
 	if err != nil {
@@ -188,6 +103,7 @@ func TestDaemonBackedMemberAndProfileWritesUseRPC(t *testing.T) {
 	workDir := t.TempDir()
 	mem, err := a.channelAddMember(channels.Member{
 		ChannelID: ch.ID, DisplayName: "Dev", AgentKind: "codex", WorkDir: workDir, Avatar: "portrait:2", Enabled: true,
+		SkillMode: channels.SkillOff,
 	})
 	if err != nil || mem.Avatar != "portrait:2" {
 		t.Fatalf("channelAddMember via RPC failed: %+v err=%v", mem, err)
@@ -230,8 +146,6 @@ func TestDaemonBackedMemberAndProfileWritesUseRPC(t *testing.T) {
 		t.Fatalf("botDirRemoveFromGroup via RPC failed: %s", a.err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
 	for _, want := range []string{
 		protocol.MethodChannelsMemberAdd,
 		protocol.MethodChannelsMemberUpdate,
@@ -245,8 +159,8 @@ func TestDaemonBackedMemberAndProfileWritesUseRPC(t *testing.T) {
 		protocol.MethodChannelsProfilesDuplicate,
 		protocol.MethodChannelsOpenDM,
 	} {
-		if seenMethods[want] == 0 {
-			t.Errorf("expected RPC %s to be called, saw=%+v", want, seenMethods)
+		if h.count(want) == 0 {
+			t.Errorf("expected RPC %s to be called, calls=%+v", want, h.callCounts())
 		}
 	}
 }

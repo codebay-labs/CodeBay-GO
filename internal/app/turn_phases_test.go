@@ -17,7 +17,7 @@ func TestChannelPhasedToolsAndConclusionOnly(tst *testing.T) {
 	top := ch.Topics[0]
 	now := time.Now().Add(-time.Minute)
 
-	msg, err := a.channels.store.AppendMessage(channels.Message{
+	msg, err := daemonFor(tst, a).store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
 		SenderID: mac.ID, SenderName: mac.Label(),
 		Text: "最终结论：提交 6fa2b52 已验证通过",
@@ -140,7 +140,7 @@ func TestChannelCompressionHistory(tst *testing.T) {
 	a, ch, _, m := policyTestApp(tst, nil)
 	top := ch.Topics[0]
 	const note = "📦 [ACP] Compressed m001–m003, m006–m009 → 2 block(s), ~39581 tokens saved. Excluded 1 protected message(s) m004.] folded at 2026-12-27 10:32:14"
-	msg, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: m.ID, SenderName: m.Label(), Status: channels.MessageDone, Text: "完成", Tools: []channels.ToolSummary{
+	msg, err := daemonFor(tst, a).store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: m.ID, SenderName: m.Label(), Status: channels.MessageDone, Text: "完成", Tools: []channels.ToolSummary{
 		{Name: "read a.go", PhaseIdx: 1, Phase: "核查实现"},
 		{Name: "read b.go", PhaseIdx: 2, Phase: note},
 		{Name: "read c.go", PhaseIdx: 2, Phase: note},

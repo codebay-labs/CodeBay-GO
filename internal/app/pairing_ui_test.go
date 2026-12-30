@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,14 +16,13 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
 func newPairingTestApp(t *testing.T) *App {
 	t.Helper()
+	settingsTestHome(t)
 	a := New()
 	a.palette = Light()
-	a.settingsStore = settings.Open(filepath.Join(t.TempDir(), "settings.json"))
 	return a
 }
 
@@ -225,11 +223,8 @@ func TestPairingPortSettingDefaultBoundsAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := settings.Open(a.settingsStore.Path()).Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := settingsInt(doc.Values, 0, "pairing", "port"); got != 9123 {
+	values := loadTestSettings(t)
+	if got := settingsInt(values, 0, "pairing", "port"); got != 9123 {
 		t.Fatalf("persisted pairing.port = %d, want 9123", got)
 	}
 	stored := string(raw)
@@ -245,11 +240,7 @@ func TestPairingPopoverStartsWithConfiguredPortShowsQRAndStopsOnEscape(tst *test
 	if err := a.savePairingPortSetting(9123); err != nil {
 		tst.Fatal(err)
 	}
-	doc, err := a.settingsStore.Load()
-	if err != nil {
-		tst.Fatal(err)
-	}
-	a.settingsValues = doc.Values
+	a.settingsValues = loadTestSettings(tst)
 
 	st := a.pairingState()
 	st.pollInterval = time.Hour
@@ -695,14 +686,11 @@ func TestPairingPopoverPortValidationAndApply(tst *testing.T) {
 	if len(gotPorts) != 2 || gotPorts[0] != 8787 || gotPorts[1] != 9123 {
 		tst.Fatalf("start ports = %v, want [8787 9123]", gotPorts)
 	}
-	doc, err := settings.Open(a.settingsStore.Path()).Load()
-	if err != nil {
-		tst.Fatal(err)
-	}
-	if got := settingsInt(doc.Values, 0, "pairing", "port"); got != 9123 {
+	values := loadTestSettings(tst)
+	if got := settingsInt(values, 0, "pairing", "port"); got != 9123 {
 		tst.Fatalf("persisted pairing.port = %d, want 9123", got)
 	}
-	raw, err := json.Marshal(doc.Values)
+	raw, err := json.Marshal(values)
 	if err != nil {
 		tst.Fatal(err)
 	}

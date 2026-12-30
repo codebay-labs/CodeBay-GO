@@ -131,13 +131,13 @@ func (a *App) toggleReaderWrap() {
 // take the reader down with it: the failure shows in the status bar, and the
 // reader keeps the choice it already made in memory.
 func (a *App) persistEditorSetting(path []string, value any) {
-	if a.settingsStore == nil {
+	if !a.daemonAvailable() {
 		return
 	}
-	doc, err := a.settingsStore.Patch(settingsPatch(path, value))
+	values, err := a.patchSettingsNow(settingsPatch(path, value))
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
-	a.settingsValues = doc.Values
+	a.setSettingsValues(values)
 }

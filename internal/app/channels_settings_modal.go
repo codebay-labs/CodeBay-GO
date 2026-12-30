@@ -32,10 +32,8 @@ func (a *App) channelSettingsTarget(st *channelsState) (channels.Channel, bool) 
 			return ch, true
 		}
 	}
-	if st.store != nil {
-		if ch, err := st.store.GetChannel(id); err == nil {
-			return ch, true
-		}
+	if ch, ok := a.channelGW().RenderChannel(id); ok {
+		return ch, true
 	}
 	return channels.Channel{}, false
 }

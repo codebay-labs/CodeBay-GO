@@ -2,345 +2,401 @@ package chatbridge
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
+	"net/url"
+	"reflect"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/codebay-labs/codebay-go/internal/acp"
-	"github.com/codebay-labs/codebay-go/internal/acpservice"
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
-	"github.com/codebay-labs/codebay-go/internal/ipc"
+	"github.com/codebay-labs/codebay-go/internal/agentopts"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
 
-func TestMemberOptionsLocalAggregationAndRemoteIsolation(t *testing.T) {
-	cachePath := filepath.Join(t.TempDir(), "remote-cache.sqlite")
-	saveCachedCatalog(cachePath, "", "claudeCode", cachedAgentCatalog{
-		At: 1000,
-		Config: []acp.ConfigOption{
-			{
-				ID:           "model",
-				Category:     "model",
-				CurrentValue: `"sonnet"`,
-				Options:      []acp.ConfigValue{{Value: `"sonnet"`, Name: "Sonnet"}},
-			},
-			{
-				ID:       "thought_level",
-				Category: "thought_level",
-				Options:  []acp.ConfigValue{{Value: `"medium"`, Name: "Medium"}},
-			},
+func TestMemberOptionsProxySingleRPC(t *testing.T) {
+	wantResp := agentopts.OptionsResponse{
+		Remote:    "dev-server",
+		AgentKind: "claudeCode",
+		WorkDir:   "/srv/app",
+		Workspaces: []agentopts.WorkspaceOption{
+			{ID: "p1", Name: "backend", Path: "/workspace/backend", Remote: "dev-server"},
 		},
-		Modes:       []acp.ModeOption{{ID: "plan", Name: "Plan"}},
-		CurrentMode: "plan",
-		ModelThoughts: map[string][]acp.ConfigValue{
-			`"opus"`: {{Value: `"xhigh"`, Name: "XHigh"}},
+		Hosts: []agentopts.HostOption{
+			{Host: "dev-server", Connected: true, Reconnecting: true, Error: "retrying"},
 		},
-	})
-	remoteAgentsRaw, _ := json.Marshal(map[string]string{"codex": "/usr/local/bin/codex"})
-	writeCacheValue(cachePath, memberAgentsCacheTable, "ssh:dev-server", string(remoteAgentsRaw))
-
-	var localProbeCalls int
-	fake := newFakeIPC(t, func(method string, raw json.RawMessage) (any, error) {
-		switch method {
-		case protocol.MethodProjectsList:
-			return map[string]any{
-				"projects": []map[string]any{
-					{"id": "p1", "name": "backend", "path": "/workspace/backend", "remote": ""},
-					{"id": "p2", "name": "api", "path": "/srv/api", "remote": "dev-server"},
-				},
-			}, nil
-		case protocol.MethodChannelsList:
-			return []map[string]any{
-				{"id": "g1", "members": []map[string]any{{"remote": "dev-server"}}},
-			}, nil
-		case protocol.MethodChannelsRemoteStatus:
-			return map[string]any{
-				"dev-server": map[string]any{"host": "dev-server", "connected": true},
-			}, nil
-		case protocol.MethodSettingsGet:
-			return map[string]any{
-				"settings": map[string]any{"contextEngine": "builtin"},
-			}, nil
-		case protocol.MethodAgentsList:
-			localProbeCalls++
-			return map[string]any{
-				"installed": map[string]string{"claudeCode": "/usr/bin/claude"},
-				"bili":      bilicontext.Status{Ready: false},
-			}, nil
-		case protocol.MethodAgentList:
-			return map[string]any{"sessions": []any{}}, nil
-		case protocol.MethodSkillsList:
-			localProbeCalls++
-			return map[string]any{
-				"skills": []map[string]any{
-					{"name": "go-test", "description": "Run focused Go tests", "scope": "user"},
-				},
-			}, nil
-		default:
-			return nil, protocol.Errorf(protocol.CodeMethodNotFound, "unexpected %s", method)
-		}
-	})
-	backend := NewIPCBackend(fake.socket, 2*time.Second)
-	backend.CachePath = cachePath
-	server, err := NewServer(Config{
-		Backend:         backend,
-		Tailscale:       newFakeTailscale(),
-		Token:           testToken,
-		UpstreamTimeout: 2 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
+		Engines: []agentopts.EngineOption{
+			{Kind: "claudeCode", Name: "Claude Code", Installed: true},
+		},
+		EnginesCached: true,
+		Bili: agentopts.BiliOptionStatus{
+			ContextEngine:  "builtin",
+			NodeInstalled:  true,
+			BiliInstalled:  true,
+			Ready:          true,
+			Running:        true,
+			EffectiveReady: true,
+		},
+		Models:        []agentopts.ChoiceOption{{Value: "opus", Name: "Opus"}},
+		Thoughts:      []agentopts.ChoiceOption{{Value: "high", Name: "High"}},
+		ModelThoughts: map[string][]agentopts.ChoiceOption{"opus": {{Value: "high", Name: "High"}}},
+		Modes:         []agentopts.ChoiceOption{{Value: "plan", Name: "Plan", Description: "Plan first"}},
+		CurrentMode:   "plan",
+		Skills:        []agentopts.SkillOption{{Name: "go-test", Description: "Run focused Go tests", Scope: "user"}},
+		CatalogAt:     1700000000,
+		Cached:        true,
+		Refreshed:     true,
 	}
+	var gotMethod string
+	var gotParams agentopts.OptionsRequest
+	server, fake := newBridgeWithIPC(t, func(method string, params json.RawMessage) (any, error) {
+		gotMethod = method
+		if err := json.Unmarshal(params, &gotParams); err != nil {
+			return nil, err
+		}
+		return wantResp, nil
+	})
 
-	// Local request aggregates workspaces, hosts, engines, builtin bili readiness, cached models/modes, and skills.
-	rec := request(server, http.MethodGet, `/v1/member-options?agent_kind=claudeCode&work_dir=/workspace/backend&model=%22opus%22`, "", nil)
+	target := "/v1/member-options?" + url.Values{
+		"remote":     {"dev-server"},
+		"agent_kind": {"claudeCode"},
+		"work_dir":   {"/srv/app"},
+		"model":      {"opus"},
+		"refresh":    {"1"},
+	}.Encode()
+	rec := request(server, http.MethodGet, target, "", nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("local member-options status = %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("member-options status = %d; body=%s", rec.Code, rec.Body.String())
 	}
-	var local MemberOptionsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &local); err != nil {
-		t.Fatalf("decode local options: %v", err)
+	var got MemberOptionsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode member-options response: %v", err)
 	}
-	if len(local.Workspaces) != 2 || len(local.Hosts) != 1 || !local.Hosts[0].Connected {
-		t.Fatalf("unexpected workspaces/hosts: %+v %+v", local.Workspaces, local.Hosts)
-	}
-	if !local.Bili.EffectiveReady || local.Bili.ContextEngine != "builtin" || local.Bili.Unknown {
-		t.Fatalf("unexpected bili status: %+v", local.Bili)
-	}
-	if len(local.Models) != 1 || len(local.Thoughts) != 1 || local.Thoughts[0].Value != `"xhigh"` {
-		t.Fatalf("expected per-model thoughts for opus: models=%+v thoughts=%+v", local.Models, local.Thoughts)
-	}
-	if len(local.Modes) != 1 || local.Modes[0].Value != "plan" || len(local.Skills) != 1 || local.Skills[0].Name != "go-test" {
-		t.Fatalf("unexpected modes/skills: %+v %+v", local.Modes, local.Skills)
+	if !reflect.DeepEqual(got, wantResp) {
+		t.Fatalf("member-options response mismatch:\n got=%+v\nwant=%+v", got, wantResp)
 	}
 
-	// Remote request never invokes local agents.list / skills.list / bili.status.
-	localProbeCalls = 0
-	remRec := request(server, http.MethodGet, `/v1/member-options?remote=dev-server&agent_kind=codex&work_dir=/srv/api&refresh=1`, "", nil)
-	if remRec.Code != http.StatusOK {
-		t.Fatalf("remote member-options status = %d body=%s", remRec.Code, remRec.Body.String())
+	calls := fake.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("member-options must issue exactly one IPC call, got %d: %+v", len(calls), calls)
 	}
-	if localProbeCalls != 0 {
-		t.Fatalf("remote member-options must not probe local host, got %d local calls", localProbeCalls)
+	const wantMethod = "agent.options"
+	if protocol.MethodAgentOptions != wantMethod {
+		t.Fatalf("protocol.MethodAgentOptions = %q, want %q", protocol.MethodAgentOptions, wantMethod)
 	}
-	var remote MemberOptionsResponse
-	if err := json.Unmarshal(remRec.Body.Bytes(), &remote); err != nil {
-		t.Fatalf("decode remote options: %v", err)
+	if calls[0].Method != wantMethod {
+		t.Fatalf("member-options IPC method = %q, want %q", calls[0].Method, wantMethod)
 	}
-	if !remote.Bili.Unknown || !remote.EnginesCached || remote.RefreshError == "" {
-		t.Fatalf("unexpected remote options: bili=%+v engines_cached=%v refresh_err=%q", remote.Bili, remote.EnginesCached, remote.RefreshError)
+	wantParams := agentopts.OptionsRequest{
+		Remote:    "dev-server",
+		AgentKind: "claudeCode",
+		WorkDir:   "/srv/app",
+		Model:     "opus",
+		Refresh:   true,
 	}
-	codexInstalled := false
-	for _, e := range remote.Engines {
-		if e.Kind == "codex" && e.Installed {
-			codexInstalled = true
+	if gotMethod != protocol.MethodAgentOptions || !reflect.DeepEqual(gotParams, wantParams) {
+		t.Fatalf("agent.options request = method %q params %+v, want method %q params %+v",
+			gotMethod, gotParams, protocol.MethodAgentOptions, wantParams)
+	}
+	for _, key := range []string{"remote", "agent_kind", "work_dir", "model", "refresh"} {
+		if _, ok := calls[0].Params[key]; !ok {
+			t.Fatalf("agent.options params missing %q: %+v", key, calls[0].Params)
 		}
 	}
-	if !codexInstalled {
-		t.Fatalf("expected cached codex engine on remote host: %+v", remote.Engines)
+	if len(calls[0].Params) != 5 {
+		t.Fatalf("agent.options params keys = %v, want exactly five", paramKeys(calls[0]))
 	}
 }
 
-type streamingOptionsFakeIPC struct {
-	hub       *rpc.Hub
-	reg       *rpc.Registry
-	mu        sync.Mutex
-	conns     map[string]func(ipc.Frame) bool
-	order     []string
-	closedID  string
-	startedID string
-	socket    string
-	srv       *ipc.Server
-}
-
-func newStreamingOptionsFakeIPC(t *testing.T) *streamingOptionsFakeIPC {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "cbopt-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
+func TestMemberOptionsProxyNormalizesNilSlices(t *testing.T) {
+	arrayKeys := []string{"workspaces", "hosts", "engines", "models", "thoughts", "modes", "skills"}
+	cases := []struct {
+		name       string
+		result     any
+		wantModels int
+		wantRemote string
+	}{
+		{
+			name:   "empty object",
+			result: map[string]any{},
+		},
+		{
+			name: "explicit null arrays",
+			result: map[string]any{
+				"remote":         "dev-server",
+				"workspaces":     nil,
+				"hosts":          nil,
+				"engines":        nil,
+				"models":         nil,
+				"thoughts":       nil,
+				"modes":          nil,
+				"skills":         nil,
+				"model_thoughts": nil,
+			},
+			wantRemote: "dev-server",
+		},
+		{
+			name: "partial payload with one model",
+			result: map[string]any{
+				"models": []map[string]any{{"value": "opus", "name": "Opus"}},
+			},
+			wantModels: 1,
+		},
 	}
-	f := &streamingOptionsFakeIPC{
-		hub:    rpc.NewHub(),
-		reg:    rpc.NewRegistry(),
-		conns:  map[string]func(ipc.Frame) bool{},
-		socket: filepath.Join(dir, "daemon.sock"),
-	}
-	srv, err := ipc.Listen(f.socket, f)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		t.Fatalf("ipc.Listen: %v", err)
-	}
-	f.srv = srv
-	t.Cleanup(func() {
-		srv.Close()
-		_ = os.RemoveAll(dir)
-	})
-	return f
-}
-
-func (f *streamingOptionsFakeIPC) Open(c ipc.Conn) func() {
-	f.mu.Lock()
-	f.conns[c.ID] = c.Send
-	f.mu.Unlock()
-	return func() {
-		f.mu.Lock()
-		delete(f.conns, c.ID)
-		f.mu.Unlock()
-		f.hub.Unsubscribe(c.ID)
-	}
-}
-
-func (f *streamingOptionsFakeIPC) broadcast(typ string, payload any) {
-	targets, body, err := f.hub.Publish(f.reg, typ, payload)
-	if err != nil {
-		return
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, id := range targets {
-		if send := f.conns[id]; send != nil {
-			send(ipc.Frame{Type: ipc.TypeRPC, Payload: body})
-		}
-	}
-}
-
-func (f *streamingOptionsFakeIPC) Handle(from string, frame ipc.Frame) ([]ipc.Frame, error) {
-	if frame.Type != ipc.TypeRPC {
-		return nil, fmt.Errorf("unexpected frame type %d", frame.Type)
-	}
-	req, err := protocol.DecodeRequest(frame.Payload)
-	if err != nil {
-		return nil, err
-	}
-	f.mu.Lock()
-	f.order = append(f.order, req.Method)
-	f.mu.Unlock()
-
-	var result any
-	var rpcErr error
-	switch req.Method {
-	case "events.subscribe":
-		var p protocol.SubscribeParams
-		_ = json.Unmarshal(req.Params, &p)
-		f.hub.Subscribe(from, p.Kinds)
-		result = protocol.SubscribeResult{Kinds: p.Kinds}
-	case protocol.MethodProjectsList:
-		result = map[string]any{"projects": []any{}}
-	case protocol.MethodChannelsList:
-		result = []any{}
-	case protocol.MethodChannelsRemoteStatus:
-		result = map[string]any{}
-	case protocol.MethodSettingsGet:
-		result = map[string]any{"settings": map[string]any{}}
-	case protocol.MethodAgentsList:
-		result = map[string]any{"installed": map[string]string{"claudeCode": "/usr/bin/claude"}, "bili": bilicontext.Status{Ready: true}}
-	case protocol.MethodAgentsResolve:
-		result = map[string]any{"argv": []string{"claude-acp"}}
-	case protocol.MethodSkillsList:
-		result = map[string]any{"skills": []any{}}
-	case protocol.MethodAgentList:
-		result = map[string]any{"sessions": []any{}}
-	case protocol.MethodAgentStart:
-		var p acpservice.StartParams
-		_ = json.Unmarshal(req.Params, &p)
-		f.mu.Lock()
-		f.startedID = p.ID
-		f.mu.Unlock()
-		result = map[string]any{"id": p.ID}
-		go func() {
-			time.Sleep(15 * time.Millisecond)
-			f.broadcast(protocol.EventAgentStatus, acpservice.StatusEvent{ID: p.ID, Status: acpservice.StatusReady})
-			f.broadcast(protocol.EventAgentMeta, acpservice.MetaEvent{
-				ID: p.ID,
-				Config: []acp.ConfigOption{
-					{
-						ID:           "model",
-						Category:     "model",
-						CurrentValue: `"claude-sonnet"`,
-						Options:      []acp.ConfigValue{{Value: `"claude-sonnet"`, Name: "Claude Sonnet"}},
-					},
-					{
-						ID:       "thought_level",
-						Category: "thought_level",
-						Options:  []acp.ConfigValue{{Value: `"high"`, Name: "High"}},
-					},
-				},
-				Modes:       []acp.ModeOption{{ID: "acceptEdits", Name: "Accept edits"}},
-				CurrentMode: "acceptEdits",
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := newBridgeWithIPC(t, func(method string, _ json.RawMessage) (any, error) {
+				if method != protocol.MethodAgentOptions {
+					return nil, protocol.Errorf(protocol.CodeMethodNotFound, "unexpected %s", method)
+				}
+				return tc.result, nil
 			})
-		}()
-	case protocol.MethodAgentClose:
-		var p struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		f.mu.Lock()
-		f.closedID = p.ID
-		f.mu.Unlock()
-		result = map[string]any{"id": p.ID}
-	default:
-		rpcErr = protocol.Errorf(protocol.CodeMethodNotFound, "unexpected %s", req.Method)
+			rec := request(server, http.MethodGet, "/v1/member-options", "", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("member-options status = %d; body=%s", rec.Code, rec.Body.String())
+			}
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+				t.Fatalf("decode raw body: %v; body=%s", err, rec.Body.String())
+			}
+			for _, key := range arrayKeys {
+				value, ok := raw[key]
+				if !ok {
+					t.Fatalf("response missing %q: %s", key, rec.Body.String())
+				}
+				if key == "models" && tc.wantModels > 0 {
+					var models []agentopts.ChoiceOption
+					if err := json.Unmarshal(value, &models); err != nil || len(models) != tc.wantModels {
+						t.Fatalf("models = %s (err=%v), want %d entries", value, err, tc.wantModels)
+					}
+					continue
+				}
+				if string(value) != "[]" {
+					t.Fatalf("response %q = %s, want [] (nil slices must be normalized)", key, value)
+				}
+			}
+			if tc.wantModels == 0 {
+				if _, ok := raw["model_thoughts"]; ok {
+					t.Fatalf("nil model_thoughts must stay omitted: %s", rec.Body.String())
+				}
+			}
+			var resp MemberOptionsResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode typed response: %v", err)
+			}
+			if resp.Remote != tc.wantRemote {
+				t.Fatalf("remote = %q, want %q", resp.Remote, tc.wantRemote)
+			}
+			if len(resp.Models) != tc.wantModels {
+				t.Fatalf("models len = %d, want %d", len(resp.Models), tc.wantModels)
+			}
+		})
 	}
-	return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, result, rpcErr)}}, nil
 }
 
-func TestMemberOptionsRefreshSubscribesBeforeStartAndCloses(t *testing.T) {
-	cachePath := filepath.Join(t.TempDir(), "remote-cache.sqlite")
-	fake := newStreamingOptionsFakeIPC(t)
-	backend := NewIPCBackend(fake.socket, 3*time.Second)
-	backend.CachePath = cachePath
-	server, err := NewServer(Config{
-		Backend:         backend,
-		Tailscale:       newFakeTailscale(),
-		Token:           testToken,
-		UpstreamTimeout: 3 * time.Second,
+func TestMemberOptionsProxyErrorMapping(t *testing.T) {
+	cases := []struct {
+		name        string
+		err         error
+		wantStatus  int
+		wantMessage string
+		wantAuth    bool
+	}{
+		{
+			name:        "forbidden scope",
+			err:         protocol.Errorf(protocol.CodeForbiddenScope, "missing workspace:read and runtime:read"),
+			wantStatus:  http.StatusForbidden,
+			wantMessage: "forbidden_scope",
+		},
+		{
+			name:        "unauthorized",
+			err:         protocol.Errorf(protocol.CodeUnauthorized, "token revoked"),
+			wantStatus:  http.StatusUnauthorized,
+			wantMessage: "unauthorized",
+			wantAuth:    true,
+		},
+		{
+			name:        "local only",
+			err:         protocol.Errorf(protocol.CodeLocalOnly, "desktop session required"),
+			wantStatus:  http.StatusForbidden,
+			wantMessage: "local_only",
+		},
+		{
+			name:        "internal error",
+			err:         protocol.Errorf(protocol.CodeInternal, "agent options backend failed"),
+			wantStatus:  http.StatusBadGateway,
+			wantMessage: "upstream error",
+		},
+		{
+			name:        "host unavailable",
+			err:         protocol.Errorf(protocol.CodeHostUnavailable, "host offline"),
+			wantStatus:  http.StatusBadGateway,
+			wantMessage: "upstream error",
+		},
+		{
+			name:        "plain error",
+			err:         errors.New("unexpected failure"),
+			wantStatus:  http.StatusBadGateway,
+			wantMessage: "upstream error",
+		},
+		{
+			name:        "invalid params",
+			err:         protocol.Errorf(protocol.CodeInvalidParams, "agent_kind is required to refresh"),
+			wantStatus:  http.StatusBadRequest,
+			wantMessage: "invalid request",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, fake := newBridgeWithIPC(t, func(method string, _ json.RawMessage) (any, error) {
+				if method != protocol.MethodAgentOptions {
+					return nil, protocol.Errorf(protocol.CodeMethodNotFound, "unexpected %s", method)
+				}
+				return nil, tc.err
+			})
+			rec := request(server, http.MethodGet, "/v1/member-options?agent_kind=claudeCode&work_dir=%2Fworkspace%2Fapp&refresh=1", "", nil)
+			gotMessage := assertError(t, rec, tc.wantStatus)
+			if gotMessage != tc.wantMessage {
+				t.Fatalf("error message = %q, want %q; body=%s", gotMessage, tc.wantMessage, rec.Body.String())
+			}
+			if tc.wantAuth {
+				if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
+					t.Fatalf("WWW-Authenticate = %q, want Bearer", got)
+				}
+			}
+			calls := fake.Calls()
+			if len(calls) != 1 || calls[0].Method != protocol.MethodAgentOptions {
+				t.Fatalf("unexpected IPC calls: %+v", calls)
+			}
+		})
+	}
+}
+
+func TestMemberOptionsRefreshParsing(t *testing.T) {
+	cases := []struct {
+		name        string
+		query       string
+		wantRefresh bool
+	}{
+		{name: "absent", query: "", wantRefresh: false},
+		{name: "empty", query: "refresh=", wantRefresh: false},
+		{name: "zero", query: "refresh=0", wantRefresh: false},
+		{name: "false", query: "refresh=false", wantRefresh: false},
+		{name: "one", query: "refresh=1", wantRefresh: true},
+		{name: "true", query: "refresh=true", wantRefresh: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got agentopts.OptionsRequest
+			server, _ := newBridgeWithIPC(t, func(method string, params json.RawMessage) (any, error) {
+				if method != protocol.MethodAgentOptions {
+					return nil, protocol.Errorf(protocol.CodeMethodNotFound, "unexpected %s", method)
+				}
+				if err := json.Unmarshal(params, &got); err != nil {
+					return nil, err
+				}
+				return map[string]any{}, nil
+			})
+			target := "/v1/member-options?agent_kind=claudeCode"
+			if tc.query != "" {
+				target += "&" + tc.query
+			}
+			rec := request(server, http.MethodGet, target, "", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
+			}
+			if got.Refresh != tc.wantRefresh {
+				t.Fatalf("refresh param = %v, want %v", got.Refresh, tc.wantRefresh)
+			}
+		})
+	}
+}
+
+func TestMemberOptionsHTTPValidation(t *testing.T) {
+	server, fake := newBridgeWithIPC(t, func(method string, _ json.RawMessage) (any, error) {
+		return map[string]any{}, nil
 	})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
+	tooLongValue := strings.Repeat("a", maxFieldValueBytes+1)
+	tooLongWorkDir := strings.Repeat("a", maxFieldWorkDirBytes+1)
+	cases := []struct {
+		name       string
+		method     string
+		target     string
+		wantStatus int
+		wantError  string
+	}{
+		{
+			name:       "unsupported method",
+			method:     http.MethodPost,
+			target:     "/v1/member-options",
+			wantStatus: http.StatusMethodNotAllowed,
+			wantError:  "method not allowed",
+		},
+		{
+			name:       "unknown query field",
+			method:     http.MethodGet,
+			target:     "/v1/member-options?bogus=1",
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid query",
+		},
+		{
+			name:       "duplicate query field",
+			method:     http.MethodGet,
+			target:     "/v1/member-options?remote=a&remote=b",
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid query",
+		},
+		{
+			name:       "invalid refresh",
+			method:     http.MethodGet,
+			target:     "/v1/member-options?refresh=maybe",
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid refresh",
+		},
+		{
+			name:       "control character in field",
+			method:     http.MethodGet,
+			target:     "/v1/member-options?agent_kind=a%00b",
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid query",
+		},
+		{
+			name:       "remote too long",
+			method:     http.MethodGet,
+			target:     "/v1/member-options?remote=" + tooLongValue,
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid query",
+		},
+		{
+			name:       "work_dir too long",
+			method:     http.MethodGet,
+			target:     "/v1/member-options?work_dir=" + tooLongWorkDir,
+			wantStatus: http.StatusBadRequest,
+			wantError:  "invalid query",
+		},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := request(server, tc.method, tc.target, "", nil)
+			gotMessage := assertError(t, rec, tc.wantStatus)
+			if gotMessage != tc.wantError {
+				t.Fatalf("error = %q, want %q; body=%s", gotMessage, tc.wantError, rec.Body.String())
+			}
+			if tc.wantStatus == http.StatusMethodNotAllowed {
+				if allow := rec.Header().Get("Allow"); allow != "GET" {
+					t.Fatalf("Allow = %q, want GET", allow)
+				}
+			}
+		})
+	}
+	if calls := fake.Calls(); len(calls) != 0 {
+		t.Fatalf("invalid member-options requests must not reach the daemon, got %+v", calls)
+	}
+}
 
-	rec := request(server, http.MethodGet, `/v1/member-options?agent_kind=claudeCode&work_dir=/workspace/app&refresh=1`, "", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("refresh status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var resp MemberOptionsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if !resp.Refreshed || resp.RefreshError != "" {
-		t.Fatalf("expected refreshed without error: %+v", resp)
-	}
-	if len(resp.Models) != 1 || resp.Models[0].Value != `"claude-sonnet"` || len(resp.Modes) != 1 || resp.Modes[0].Value != "acceptEdits" {
-		t.Fatalf("unexpected refreshed choices: models=%+v modes=%+v", resp.Models, resp.Modes)
-	}
-
-	fake.mu.Lock()
-	subIdx, startIdx := -1, -1
-	for i, m := range fake.order {
-		if m == "events.subscribe" && subIdx == -1 {
-			subIdx = i
-		}
-		if m == protocol.MethodAgentStart && startIdx == -1 {
-			startIdx = i
-		}
-	}
-	startedID, closedID := fake.startedID, fake.closedID
-	fake.mu.Unlock()
-	if subIdx < 0 || startIdx < 0 || subIdx >= startIdx {
-		t.Fatalf("events.subscribe must happen before agent.start: order=%v", fake.order)
-	}
-	if !strings.HasPrefix(startedID, "chan:mobile-opt-") || closedID != startedID {
-		t.Fatalf("expected temp session closed: started=%q closed=%q", startedID, closedID)
-	}
-
-	cached, ok := loadCachedCatalog(cachePath, "", "claudeCode", "/workspace/app")
-	if !ok || len(cached.Config) == 0 || len(cached.Modes) == 0 {
-		t.Fatalf("expected refreshed catalog persisted to cache: ok=%v cat=%+v", ok, cached)
+func TestMemberOptionsBackendUnavailable(t *testing.T) {
+	server := newTestServer(t, newFakeBackend())
+	rec := request(server, http.MethodGet, "/v1/member-options", "", nil)
+	if gotMessage := assertError(t, rec, http.StatusServiceUnavailable); gotMessage != "upstream unavailable" {
+		t.Fatalf("error = %q, want upstream unavailable", gotMessage)
 	}
 }

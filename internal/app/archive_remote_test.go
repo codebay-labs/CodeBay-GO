@@ -48,7 +48,6 @@ func TestArchiveRemoteSessionRoutesToDaemon(t *testing.T) {
 	b.lastAlive.Store(time.Now().UnixNano())
 	b.staleChecked = true
 	a.remotes = map[string]*remoteBackend{"cc": b}
-	a.index = nil
 	a.archiveSession(a.projectList[0], agentsession.AgentSession{ID: "gone", ProjectID: "p1", Agent: agentsession.OpenCode})
 	select {
 	case p := <-server.archived:

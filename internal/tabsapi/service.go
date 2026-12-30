@@ -10,9 +10,22 @@ import (
 )
 
 // Service answers tabs.* methods.
-type Service struct{ store *tabs.Store }
+type Service struct {
+	store     *tabs.Store
+	broadcast func(kind string, payload any)
+}
 
 func New(store *tabs.Store) *Service { return &Service{store: store} }
+
+// SetBroadcast wires the daemon event publisher; nil disables notifications.
+func (s *Service) SetBroadcast(fn func(kind string, payload any)) { s.broadcast = fn }
+
+// broadcastChanged tells local clients to refetch tabs.list.
+func (s *Service) broadcastChanged() {
+	if s.broadcast != nil {
+		s.broadcast(protocol.EventTabsChanged, map[string]any{})
+	}
+}
 
 // List answers tabs.list.
 func (s *Service) List(context.Context, json.RawMessage) (any, error) {
@@ -40,6 +53,7 @@ func (s *Service) Save(_ context.Context, raw json.RawMessage) (any, error) {
 	if err := s.store.Replace(p.Workspace, p.Tabs); err != nil {
 		return nil, err
 	}
+	s.broadcastChanged()
 	return map[string]any{"saved": p.Workspace, "count": len(p.Tabs)}, nil
 }
 
@@ -59,6 +73,7 @@ func (s *Service) Reorder(_ context.Context, raw json.RawMessage) (any, error) {
 	if err := s.store.Reorder(p.IDs); err != nil {
 		return nil, err
 	}
+	s.broadcastChanged()
 	return map[string]any{"count": len(p.IDs)}, nil
 }
 
@@ -78,6 +93,7 @@ func (s *Service) RemoveWorkspace(_ context.Context, raw json.RawMessage) (any, 
 	if err := s.store.RemoveWorkspace(p.Workspace); err != nil {
 		return nil, err
 	}
+	s.broadcastChanged()
 	return map[string]any{"removed": p.Workspace}, nil
 }
 

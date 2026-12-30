@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -101,6 +100,7 @@ func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
 		tst.Run(themeLabel(dark), func(tst *testing.T) {
 			settingsTestHome(tst)
 			a, ch, _, mac := policyTestApp(tst, nil)
+			h := daemonFor(tst, a)
 			setTestAppearance(a, dark)
 			a.palette = PaletteFor("", dark).onGround(a.terminalGround())
 			top := ch.Topics[0]
@@ -109,14 +109,14 @@ func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
 			userText := "排查 AlphaToken 告警：alphatoken 重复出现"
 			memberText := "日志 AlphaToken 已核查，另见 alphatoken 记录"
 			toolOut := "found alphatoken and AlphaToken in handler.go"
-			mUser, err := a.channels.store.AppendMessage(channels.Message{
+			mUser, err := h.store.AppendMessage(channels.Message{
 				ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 				Text: userText, Status: channels.MessageDone, CreatedAt: now,
 			})
 			if err != nil {
 				tst.Fatal(err)
 			}
-			mMember, err := a.channels.store.AppendMessage(channels.Message{
+			mMember, err := h.store.AppendMessage(channels.Message{
 				ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
 				SenderID: mac.ID, SenderName: mac.Label(),
 				Text: memberText, Status: channels.MessageDone, CreatedAt: now.Add(time.Minute),
@@ -124,7 +124,7 @@ func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
 			if err != nil {
 				tst.Fatal(err)
 			}
-			mTool, err := a.channels.store.AppendMessage(channels.Message{
+			mTool, err := h.store.AppendMessage(channels.Message{
 				ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
 				SenderID: mac.ID, SenderName: mac.Label(),
 				Text: "工具调用完毕",
@@ -138,10 +138,10 @@ func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
 				tst.Fatal(err)
 			}
 
-			a.selectTopic(ch.ID, top.ID)
+			h.selectTopic(ch.ID, top.ID)
 			a.switchMode(workspace.Channels)
 			a.dockCollapsed = false
-			a.refreshChannelsCache(ch.ID, top.ID)
+			h.refreshChannelsCache(ch.ID, top.ID)
 			tt := ui.NewTester(a.View, 1280, 900)
 			if dark {
 				tt.SetDark(true)
@@ -274,18 +274,18 @@ func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
 
 			// Switching to another topic drops the old marks and does not carry
 			// the query's orange/yellow state into the new topic.
-			other, err := a.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "另一个话题"})
+			other, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "另一个话题"})
 			if err != nil {
 				tst.Fatal(err)
 			}
 			otherText := "另一个话题里也有 AlphaToken"
-			if _, err := a.channels.store.AppendMessage(channels.Message{
+			if _, err := h.store.AppendMessage(channels.Message{
 				ChannelID: ch.ID, TopicID: other.ID, SenderType: channels.SenderUser,
 				Text: otherText, Status: channels.MessageDone, CreatedAt: now.Add(3 * time.Minute),
 			}); err != nil {
 				tst.Fatal(err)
 			}
-			a.selectTopic(ch.ID, other.ID)
+			h.selectTopic(ch.ID, other.ID)
 			tt.Frame()
 			tt.Frame()
 			if a.channels.findOpen {
@@ -295,7 +295,7 @@ func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
 			assertHighlightMark(tst, tt.Image(), otherRect, "new topic after switch", false, false)
 
 			// Return to the original topic: no query, no residual marks.
-			a.selectTopic(ch.ID, top.ID)
+			h.selectTopic(ch.ID, top.ID)
 			tt.Frame()
 			tt.Frame()
 			assertHighlightMark(tst, tt.Image(), findRect(userText), "returned topic user", false, false)
@@ -322,9 +322,10 @@ func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
 func TestChannelFindHighlightsSenderIDAndError(tst *testing.T) {
 	settingsTestHome(tst)
 	a, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	top := ch.Topics[0]
 	now := time.Now().Add(-5 * time.Minute)
-	nova, err := a.channels.store.AddMember(channels.Member{
+	nova, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "nova", DisplayName: "NovaAgent", AgentKind: "claudeCode",
 		WorkDir: tst.TempDir(), Enabled: true,
 	})
@@ -333,7 +334,7 @@ func TestChannelFindHighlightsSenderIDAndError(tst *testing.T) {
 	}
 	bodyText := "AlphaToken 处理中断"
 	errorText := "AlphaToken timeout while calling API"
-	msg, err := a.channels.store.AppendMessage(channels.Message{
+	msg, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember,
 		SenderID: nova.ID, SenderName: nova.Label(),
 		Text: bodyText, Error: errorText, Status: channels.MessageError, CreatedAt: now,
@@ -342,9 +343,9 @@ func TestChannelFindHighlightsSenderIDAndError(tst *testing.T) {
 		tst.Fatal(err)
 	}
 
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	a.dockCollapsed = false
-	a.refreshChannelsCache(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 
 	// Mount only the timeline so member labels are not ambiguous with the
 	// channel sidebar's roster.
@@ -400,7 +401,8 @@ func TestChannelFindHighlightsSenderIDAndError(tst *testing.T) {
 func TestChannelFindHighlightsChineseQueryAndDirectMessage(tst *testing.T) {
 	settingsTestHome(tst)
 	a, _, _, _ := policyTestApp(tst, nil)
-	dm, err := a.channels.store.CreateDMChannel(channels.Member{
+	h := daemonFor(tst, a)
+	dm, err := h.store.CreateDMChannel(channels.Member{
 		Handle: "helper", DisplayName: "Helper", AgentKind: "claudeCode",
 		WorkDir: tst.TempDir(), Enabled: true,
 	}, "")
@@ -415,13 +417,13 @@ func TestChannelFindHighlightsChineseQueryAndDirectMessage(tst *testing.T) {
 	now := time.Now().Add(-3 * time.Minute)
 	userText := "请排查告警：夜间告警重复触发"
 	memberText := "已确认告警来自测试环境，后续告警已静音"
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: dm.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 		Text: userText, Status: channels.MessageDone, CreatedAt: now,
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: dm.ID, TopicID: top.ID, SenderType: channels.SenderMember,
 		SenderID: helper.ID, SenderName: helper.Label(),
 		Text: memberText, Status: channels.MessageDone, CreatedAt: now.Add(time.Minute),
@@ -429,9 +431,9 @@ func TestChannelFindHighlightsChineseQueryAndDirectMessage(tst *testing.T) {
 		tst.Fatal(err)
 	}
 
-	a.selectTopic(dm.ID, top.ID)
+	h.selectTopic(dm.ID, top.ID)
 	a.dockCollapsed = false
-	a.refreshChannelsCache(dm.ID, top.ID)
+	h.refreshChannelsCache(dm.ID, top.ID)
 	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 1000, 760)
 	tt.Frame()
 	tt.Frame()
@@ -476,19 +478,14 @@ func TestChannelFindHighlightsChineseQueryAndDirectMessage(tst *testing.T) {
 }
 
 func TestChannelFindHighlightsStreamingBody(tst *testing.T) {
-	settingsTestHome(tst)
-	a := New()
-	a.closeChannels()
-	tst.Cleanup(a.closeChannels)
-	a.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	a.channels.hub = channels.NewHub(a.channels.store, noopChannelDriver{}, nil)
-	a.channels.hub.SetOnEvent(a.onChannelHubEvent)
+	h := newChannelsDaemon(tst)
+	a := h.app
 
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay-GO", Name: "stream-find"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: "demo-project", Name: "stream-find"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	m, err := a.channels.store.AddMember(channels.Member{
+	m, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "dev", DisplayName: "Streamer", AgentKind: "codex",
 		WorkDir: tst.TempDir(), Enabled: true,
 	})
@@ -496,26 +493,27 @@ func TestChannelFindHighlightsStreamingBody(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	topID := ch.Topics[0].ID
-	a.selectTopic(ch.ID, topID)
-	if _, err := a.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, topID, "start", []string{m.ID}, nil); err != nil {
-		tst.Fatal(err)
-	}
-	msgs, err := a.channels.store.ListTopicMessages(topID, 50)
-	if err != nil {
-		tst.Fatal(err)
-	}
-	var msgID int64
-	for _, mm := range msgs {
-		if mm.SenderType == channels.SenderMember {
-			msgID = mm.ID
-		}
-	}
-	if msgID == 0 {
-		tst.Fatalf("expected a streaming member message, got %+v", msgs)
-	}
-
 	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 1000, 760)
 	tt.Frame()
+	h.selectTopic(ch.ID, topID)
+	tt.Frame()
+	if _, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, topID, "start", []string{m.ID}, nil); err != nil {
+		tst.Fatal(err)
+	}
+	h.settle()
+	var msgID int64
+	waitForCondition(tst, tt, func() bool {
+		for _, mm := range a.channels.messages[topID] {
+			if mm.SenderType == channels.SenderMember {
+				msgID = mm.ID
+				return true
+			}
+		}
+		return false
+	}, "streaming member message")
+	if msgID == 0 {
+		tst.Fatal("expected a streaming member message")
+	}
 	tt.Frame()
 
 	a.openChannelFind()
@@ -526,7 +524,7 @@ func TestChannelFindHighlightsStreamingBody(tst *testing.T) {
 		tst.Fatalf("expected no matches before stream text; texts = %v", tt.Texts())
 	}
 
-	a.channels.hub.OnStreamText(ch.ID, topID, m.ID, "streaming Needle appears ", false)
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "streaming Needle appears ", false)
 	waitForCondition(tst, tt, func() bool { return tt.HasText("1/1") }, "stream match count")
 	tt.Advance(2 * time.Second)
 	tt.Frame()
@@ -542,7 +540,7 @@ func TestChannelFindHighlightsStreamingBody(tst *testing.T) {
 	}
 	assertHighlightMark(tst, tt.Image(), bodyRect(), "streaming current match", false, true)
 
-	a.channels.hub.OnStreamText(ch.ID, topID, m.ID, "and needle again", false)
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "and needle again", false)
 	tt.Advance(2 * time.Second)
 	waitForCondition(tst, tt, func() bool { return tt.HasText("1/1") && tt.HasText("streaming Needle appears and needle again") }, "second stream chunk")
 	tt.Frame()
@@ -559,7 +557,7 @@ func TestChannelFindHighlightsStreamingBody(tst *testing.T) {
 	}
 	a.channels.expandedTools[msgID] = true
 	a.channels.expandedToolItems[fmt.Sprintf("%d:0", msgID)] = true
-	a.channels.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
+	h.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
 		CallID: "call-1", Name: "bash", Command: "echo data", Output: "Needle tool detail",
 		Status: "completed", StartedMs: 10, EndedMs: 20,
 	})
@@ -576,9 +574,12 @@ func TestChannelFindHighlightsStreamingBody(tst *testing.T) {
 	assertHighlightMark(tst, img, detailRect, "tool detail current", false, true)
 	assertHighlightMark(tst, img, bodyRect(), "body after tool mount ordinary", true, false)
 
-	a.channels.hub.OnTurnDone(context.Background(), ch.ID, topID, m.ID, "streaming Needle appears and needle again")
-	tt.Frame()
-	tt.Frame()
+	h.hub.OnTurnDone(context.Background(), ch.ID, topID, m.ID, "streaming Needle appears and needle again")
+	waitForCondition(tst, tt, func() bool {
+		latest, ok := a.channels.latestMessage(topID, msgID)
+		return ok && latest.Status == channels.MessageDone && tt.HasText("streaming Needle appears and needle again")
+	}, "completed streaming turn")
+	tt.Advance(2 * time.Second)
 	tt.Frame()
 	assertHighlightMark(tst, tt.Image(), bodyRect(), "completed markdown after stream ordinary", true, false)
 }

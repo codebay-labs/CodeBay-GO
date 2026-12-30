@@ -966,7 +966,7 @@ func (a *App) agentSplitDiffFaceBody(tab *Tab, expanded bool) {
 			ui.Textf(t("%d 条审阅批注", "%d review note(s)"), len(notes)).
 				Style(s.FontSize(11), s.TextColor(p.Muted), s.Grow(1))
 			a.iconButton("trash", t("清空批注", "Clear notes"), func() {
-				if err := diffNoteClear(tab.agentSplitDiffPath); err != nil {
+				if err := a.clearDiffNotes(tab.agentSplitDiffPath); err != nil {
 					a.err = err.Error()
 				}
 			}).Style(s.MinWidth(0))
@@ -1046,7 +1046,7 @@ func (a *App) splitDiffNoteCard(path string, annotation editor.DiffAnnotation) {
 			ui.Box().Style(s.Width(2.5), s.Height(16), s.Radius(1.5), s.Background(p.Brand), s.NoShrink(true))
 			ui.Text(key.text).Style(s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(3), s.Ellipsis("…"))
 			a.chromeButton("x", 24, t("删除批注", "Delete note"), false, func() {
-				if err := diffNoteDelete(path, key.index); err != nil {
+				if err := a.deleteDiffNote(path, key.index); err != nil {
 					a.err = err.Error()
 				}
 			})

@@ -559,8 +559,8 @@ func (a *App) feishuTopicModal() {
 									a.selectTopic(cid, tid)
 									if ch, ok := a.activeChannel(); ok && ch.ID == cid {
 										a.openEditChannelModalTab(ch, 3)
-									} else if a.channels != nil && a.channels.store != nil {
-										if loaded, err := a.channels.store.GetChannel(cid); err == nil {
+									} else if a.channelStoreReady() {
+										if loaded, err := a.channelGW().GetChannel(cid); err == nil {
 											a.openEditChannelModalTab(loaded, 3)
 										}
 									}

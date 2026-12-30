@@ -17,22 +17,22 @@ import (
 
 func TestChannelEditAndRerun(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	st := a.channels
-	drv := &stubChannelDriver{}
-	st.hub = channels.NewHub(st.store, drv, nil)
+	drv := h.driver
 	topic := ch.Topics[0].ID
 	original := "@Mac 检查旧版"
 	edited := "@Mac 检查新版"
-	msg, err := st.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderUser, Text: original})
+	msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderUser, Text: original})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	_, err = st.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderMember, SenderID: mac.ID, SenderKind: mac.AgentKind, Text: "旧回答"})
+	_, err = h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderMember, SenderID: mac.ID, SenderKind: mac.AgentKind, Text: "旧回答"})
 	if err != nil {
 		tst.Fatal(err)
 	}
 	*st.draftPtr(topic) = "未发送的草稿"
-	a.selectTopic(ch.ID, topic)
+	h.selectTopic(ch.ID, topic)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
@@ -46,7 +46,7 @@ func TestChannelEditAndRerun(tst *testing.T) {
 	label := fmt.Sprintf(t("编辑消息 #%d", "Edit message #%d"), msg.ID)
 	click(label)
 	click(t("取消", "Cancel"))
-	if len(drv.turns) != 0 || !tt.HasText("旧回答") {
+	if len(drv.Turns()) != 0 || !tt.HasText("旧回答") {
 		tst.Fatal("cancel changed history")
 	}
 	click(label)
@@ -54,28 +54,33 @@ func TestChannelEditAndRerun(tst *testing.T) {
 	tt.Type(edited)
 	tt.Frame()
 	click(t("保存并重新运行", "Save and rerun"))
-	if len(drv.turns) != 0 || !tt.HasText("旧回答") {
+	if len(drv.Turns()) != 0 || !tt.HasText("旧回答") {
 		tst.Fatal("deleted without confirmation")
 	}
 	click(t("确认重新运行", "Confirm rerun"))
-	if len(drv.turns) != 1 || drv.turns[0].Member.ID != mac.ID || !drv.turns[0].ResetSession || tt.HasText("旧回答") || !tt.HasText("检查新版") || *st.draftPtr(topic) != "未发送的草稿" {
+	waitUntil(tst, tt, func() bool {
+		turns := drv.Turns()
+		return len(turns) == 1 && !tt.HasText("旧回答") && tt.HasText("检查新版")
+	}, "edit and rerun")
+	turns := drv.Turns()
+	if turns[0].Member.ID != mac.ID || !turns[0].ResetSession || *st.draftPtr(topic) != "未发送的草稿" {
 		tst.Fatalf("bad edit result: %s %v", a.err, tt.Texts())
 	}
 }
 
 func TestChannelEditMentionsAndImages(tst *testing.T) {
 	a, ch, vm, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	st := a.channels
-	drv := &stubChannelDriver{}
-	st.hub = channels.NewHub(st.store, drv, nil)
+	drv := h.driver
 	topic := ch.Topics[0].ID
 	old := makeTestPNGBase64(tst, 20, 22, color.RGBA{R: 200, A: 255})
 	replacement := makeTestPNGBase64(tst, 20, 22, color.RGBA{B: 200, A: 255})
-	msg, err := st.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderUser, Text: "@Mac 检查", Images: []acp.Image{{MimeType: "image/png", Data: old}}})
+	msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderUser, Text: "@Mac 检查", Images: []acp.Image{{MimeType: "image/png", Data: old}}})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(ch.ID, topic)
+	h.selectTopic(ch.ID, topic)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
@@ -110,25 +115,29 @@ func TestChannelEditMentionsAndImages(tst *testing.T) {
 	click(t("返回编辑", "Back to edit"))
 	click(t("保存并重新运行", "Save and rerun"))
 	click(t("确认重新运行", "Confirm rerun"))
-	got, err := st.store.TopicMessage(topic, msg.ID)
-	if err != nil || len(drv.turns) != 1 || drv.turns[0].Member.ID != vm.ID || len(got.Images) != 1 || got.Images[0].Data == old || len(st.draftImages[topic]) != 0 || *st.draftPtr(topic) != "" {
+	waitUntil(tst, tt, func() bool {
+		return len(drv.Turns()) == 1 && st.edit == nil
+	}, "edit mentions and images rerun")
+	got, err := h.store.TopicMessage(topic, msg.ID)
+	turns := drv.Turns()
+	if err != nil || len(turns) != 1 || turns[0].Member.ID != vm.ID || len(got.Images) != 1 || got.Images[0].Data == old || len(st.draftImages[topic]) != 0 || *st.draftPtr(topic) != "" {
 		tst.Fatal("wrong edited images or recipient", err, got.Text, len(got.Images))
 	}
 }
 
 func TestChannelEditImageOnlyRefreshAndEmptyDisabled(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	st := a.channels
-	drv := &stubChannelDriver{}
-	st.hub = channels.NewHub(st.store, drv, nil)
+	drv := h.driver
 	topic := ch.Topics[0].ID
 	old := makeTestPNGBase64(tst, 20, 22, color.RGBA{R: 200, A: 255})
 	replacement := makeTestPNGBase64(tst, 20, 22, color.RGBA{G: 200, A: 255})
-	msg, err := st.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderUser, Text: "@Mac 看图", Images: []acp.Image{{MimeType: "image/png", Data: old}}})
+	msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: topic, SenderType: channels.SenderUser, Text: "@Mac 看图", Images: []acp.Image{{MimeType: "image/png", Data: old}}})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(ch.ID, topic)
+	h.selectTopic(ch.ID, topic)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
@@ -181,17 +190,18 @@ func TestChannelEditImageOnlyRefreshAndEmptyDisabled(tst *testing.T) {
 	waitUntil(tst, tt, func() bool {
 		return len(st.rowListEntries) > 0 && st.rowListEntries[len(st.rowListEntries)-1].imagesSig != oldSig
 	}, "timeline image signature update after image-only edit")
-	got, err := st.store.TopicMessage(topic, msg.ID)
-	if err != nil || len(drv.turns) != 1 || drv.turns[0].Member.ID != mac.ID || len(got.Images) != 1 || got.Images[0].Data == old {
-		tst.Fatalf("image-only edit failed: err=%v turns=%d imgs=%d", err, len(drv.turns), len(got.Images))
+	turns := drv.Turns()
+	got, err := h.store.TopicMessage(topic, msg.ID)
+	if err != nil || len(turns) != 1 || turns[0].Member.ID != mac.ID || len(got.Images) != 1 || got.Images[0].Data == old {
+		tst.Fatalf("image-only edit failed: err=%v turns=%d imgs=%d", err, len(turns), len(got.Images))
 	}
 }
 
 func TestChannelMessageFooterKnowledgeAction(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
-	st := a.channels
+	h := daemonFor(tst, a)
 	topic := ch.Topics[0].ID
-	if _, err := st.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID:    ch.ID,
 		TopicID:      topic,
 		SenderType:   channels.SenderMember,
@@ -204,7 +214,7 @@ func TestChannelMessageFooterKnowledgeAction(tst *testing.T) {
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := st.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID:    ch.ID,
 		TopicID:      topic,
 		SenderType:   channels.SenderMember,
@@ -217,7 +227,7 @@ func TestChannelMessageFooterKnowledgeAction(tst *testing.T) {
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(ch.ID, topic)
+	h.selectTopic(ch.ID, topic)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()

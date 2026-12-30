@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -80,17 +79,13 @@ func TestChannelMCPOverSSH(t *testing.T) {
 	if !regexp.MustCompile(`^/tmp/cbmp[.][a-zA-Z0-9]+$`).MatchString(dir) {
 		t.Fatal("invalid test directory")
 	}
-	store, err := channels.Open(filepath.Join(t.TempDir(), "topic.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	h := newChannelsDaemon(t)
+	store := h.store
 	ch, err := store.CreateChannel(channels.Channel{ProjectKey: "fixture", Name: "fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	top := ch.Topics[0]
-	h := channels.NewHub(store, &stubChannelDriver{}, nil)
 	type peer struct {
 		member string
 		call   func(string, map[string]any) string
@@ -102,11 +97,12 @@ func TestChannelMCPOverSSH(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := channels.SessionKey(ch.ID, top.ID, m.ID)
-		_, err = h.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "shared prompt "+name, []string{m.ID}, nil)
+		_, err = h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "shared prompt "+name, []string{m.ID}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		turn := h.MemberStatus(ch.ID, top.ID, m.ID).ActiveMsgID
+		h.settle()
+		turn := h.hub.MemberStatus(ch.ID, top.ID, m.ID).ActiveMsgID
 		events := make(chan protocol.Event, 100)
 		client, err := dialAgentClientWith(func() (*ipc.Client, error) {
 			if remote == "" {
@@ -123,7 +119,7 @@ func TestChannelMCPOverSSH(t *testing.T) {
 		}
 		t.Cleanup(func() { client.callRPC(protocol.MethodAgentClose, map[string]any{"id": id}, nil); client.Close() })
 		client.MCP.Bind(id, func(ticket channelmcp.Ticket, call channelmcp.Call) channelmcp.Result {
-			return h.ChannelTool(remote, ticket, call)
+			return h.hub.ChannelTool(remote, ticket, call)
 		})
 		wait := func() string {
 			var answer string
@@ -163,7 +159,7 @@ func TestChannelMCPOverSSH(t *testing.T) {
 		wait()
 		return peer{member: m.ID, client: client, call: func(tool string, args map[string]any) string {
 			payload, _ := json.Marshal(map[string]any{"name": tool, "arguments": args})
-			if err := client.callRPC(protocol.MethodAgentPrompt, map[string]any{"id": id, "channel_turn": h.MemberStatus(ch.ID, top.ID, m.ID).ActiveMsgID, "text": string(payload)}, nil); err != nil {
+			if err := client.callRPC(protocol.MethodAgentPrompt, map[string]any{"id": id, "channel_turn": h.hub.MemberStatus(ch.ID, top.ID, m.ID).ActiveMsgID, "text": string(payload)}, nil); err != nil {
 				t.Fatal(err)
 			}
 			answer := wait()
@@ -201,7 +197,8 @@ func TestChannelMCPOverSSH(t *testing.T) {
 		}
 		t.Logf("side %d -> peer: chat + tasks + %d bytes, SHA256 %s", i, file.Size, got)
 	}
-	h.OnTurnDone(context.Background(), ch.ID, top.ID, linux.member, "ready for patch")
+	h.hub.OnTurnDone(context.Background(), ch.ID, top.ID, linux.member, "ready for patch")
+	h.settle()
 	var patch channels.Artifact
 	if err = json.Unmarshal([]byte(mac.call("artifact_publish", args{"kind": "patch", "path": "verify.patch"})), &patch); err != nil {
 		t.Fatal(err)

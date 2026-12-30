@@ -3,11 +3,9 @@ package app
 import (
 	"bytes"
 	"encoding/base64"
-	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,30 +23,25 @@ const testPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
 func TestChannelComposerImageSend(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
-
-	drv := &stubChannelDriver{}
-	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "图片群"})
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
+	drv := h.driver
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "图片群"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev-lead", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
+	m, err := h.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev-lead", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ch.LeadMemberID = m.ID
-	if _, err := state.channels.store.UpdateChannel(ch); err != nil {
+	if _, err := h.store.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "看图", Kind: channels.TopicFeature})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "看图", Kind: channels.TopicFeature})
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 
 	seed := func() {
@@ -78,14 +71,15 @@ func TestChannelComposerImageSend(t *testing.T) {
 	if err := tt.Click("发送"); err != nil {
 		t.Fatalf("send with only a picture not clickable: %v", err)
 	}
+	waitFor(t, func() bool { return len(drv.Turns()) == 1 }, "channel send turn")
 	tt.Frame()
-	if len(drv.turns) != 1 || len(drv.turns[0].Images) != 1 || drv.turns[0].Images[0].Data != testPNGBase64 {
-		t.Fatalf("turn images = %+v, want the drafted picture", drv.turns)
+	if turns := drv.Turns(); len(turns[0].Images) != 1 || turns[0].Images[0].Data != testPNGBase64 {
+		t.Fatalf("turn images = %+v, want the drafted picture", turns)
 	}
 	if len(state.channels.draftImages[top.ID]) != 0 {
 		t.Fatal("send must drain the draft pictures")
 	}
-	msgs, err := state.channels.store.ListTopicMessages(top.ID, 10)
+	msgs, err := h.store.ListTopicMessages(top.ID, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,58 +97,51 @@ func TestChannelComposerImageSend(t *testing.T) {
 func TestChannelAddImageBytes(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+	mountChannelsDaemon(t, state, &stubChannelDriver{})
 
 	raw, err := base64.StdEncoding.DecodeString(testPNGBase64)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state.channelAddImageBytes("top-x", raw)
-	waitFor(t, func() bool { return len(state.channels.draftImages["top-x"]) == 1 }, "pasted picture never attached")
+	waitFor(t, func() bool {
+		state.stateMu.Lock()
+		defer state.stateMu.Unlock()
+		return len(state.channels.draftImages["top-x"]) == 1
+	}, "pasted picture never attached")
+	state.stateMu.Lock()
 	att := state.channels.draftImages["top-x"][0]
+	count := len(state.channels.draftImages["top-x"])
+	state.stateMu.Unlock()
 	if !att.IsImage || att.MimeType == "" || att.Data == "" {
 		t.Fatalf("attachment = %+v, want an encoded image", att)
 	}
 	state.channelAddImageBytes("top-x", make([]byte, (8<<20)+1))
-	if len(state.channels.draftImages["top-x"]) != 1 {
+	state.stateMu.Lock()
+	count = len(state.channels.draftImages["top-x"])
+	state.stateMu.Unlock()
+	if count != 1 {
 		t.Fatal("an over-8MB paste must be rejected")
 	}
-}
-
-func makeTestPNGBase64(tst *testing.T, w, h int, c color.RGBA) string {
-	tst.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := range h {
-		for x := range w {
-			img.SetRGBA(x, y, c)
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		tst.Fatal(err)
-	}
-	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
 func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "图片排版群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "图片排版群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "多图排版", Kind: channels.TopicFeature})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "多图排版", Kind: channels.TopicFeature})
 	if err != nil {
 		tst.Fatal(err)
 	}
 	widePNG := makeTestPNGBase64(tst, 40, 10, color.RGBA{R: 255, G: 0, B: 0, A: 255})
 	tallPNG := makeTestPNGBase64(tst, 10, 40, color.RGBA{R: 0, G: 120, B: 255, A: 255})
 	const caption = "这是一段比两张缩略图更宽的说明文本，用来确认上方图片严格靠右对齐而不是靠左对齐"
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID:  ch.ID,
 		TopicID:    top.ID,
 		SenderType: channels.SenderUser,
@@ -167,7 +154,7 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 
 	tt := ui.NewTester(state.View, 1400, 860)
@@ -207,14 +194,15 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 
 func TestChannelCopySentMessage(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	top := ch.Topics[0]
 	const body = `@Mac 继续核对
   保留缩进和 **Markdown**`
-	msg, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: body, Status: channels.MessageDone})
+	msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: body, Status: channels.MessageDone})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 860)
 	tt.Frame()
@@ -246,20 +234,21 @@ func TestChannelCopySentMessage(tst *testing.T) {
 
 func TestChannelPreviewCopyAndPaste(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	top := ch.Topics[0]
 	first := makeTestPNGBase64(tst, 30, 40, color.RGBA{R: 255, A: 255})
 	var jpegData bytes.Buffer
 	if err := jpeg.Encode(&jpegData, noisePicture(320, 180), nil); err != nil {
 		tst.Fatal(err)
 	}
-	_, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Status: channels.MessageDone, Images: []acp.Image{
+	_, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Status: channels.MessageDone, Images: []acp.Image{
 		{MimeType: "image/png", Data: first},
 		{MimeType: "image/jpeg", Data: base64.StdEncoding.EncodeToString(jpegData.Bytes())},
 	}})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 860)
 	tt.Frame()

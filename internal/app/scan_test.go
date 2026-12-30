@@ -1,14 +1,12 @@
 package app
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
@@ -40,11 +38,6 @@ func TestMayScanRemoteKeepsBackgroundRescanOffIdleHosts(t *testing.T) {
 // the busy flag the button wears clears when the scan lands.
 func TestRailRefreshRescansTheActiveProject(t *testing.T) {
 	state := homeTestApp(t)
-	store, err := indexdb.Open(filepath.Join(t.TempDir(), "session-index.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.index = store
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
 	if err := tt.Click("刷新会话"); err != nil {

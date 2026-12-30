@@ -2,10 +2,8 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
-	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -58,7 +56,7 @@ func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			values := a.settingsValuesForHost(project.Remote)
-			params := agentsapi.ScanParams{
+			params := protocol.ScanParams{
 				ProjectID:         project.ID,
 				ProjectPath:       project.Path,
 				Worktrees:         a.scanWorktrees(project),
@@ -85,7 +83,7 @@ func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
 		}()
 		return
 	}
-	if a.index == nil {
+	if !a.daemonAvailable() {
 		finish()
 		return
 	}
@@ -93,7 +91,7 @@ func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
 	if project.ID == a.activeProject {
 		a.ensurePanels(project)
 	}
-	params := agentsapi.ScanParams{
+	params := protocol.ScanParams{
 		ProjectID:         project.ID,
 		ProjectPath:       project.Path,
 		Worktrees:         a.scanWorktrees(project),
@@ -101,32 +99,25 @@ func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
 		Replace:           replace,
 		ExcludeSessionIDs: a.channelKnownSessionIDList(),
 	}
-	service := agentsapi.New(a.index)
 	a.loading[project.ID] = true
 	go func() {
 		defer finish()
-		defer a.post(func() { a.loading[project.ID] = false })
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		raw, err := json.Marshal(params)
-		if err != nil {
-			return
-		}
-		if _, err := service.Scan(ctx, raw); err != nil {
+		if err := a.daemonCall(ctx, protocol.MethodAgentsScan, params, nil); err != nil {
 			a.post(func() {
 				a.loading[project.ID] = false
 				a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
 			})
 			return
 		}
-		if a.index == nil {
-			return
-		}
-		list, err := a.index.Load(ctx, project.ID, nil, 400)
-		if err != nil {
-			return
-		}
+		list, err := a.listSessionsRPC(ctx, project.ID)
 		a.post(func() {
+			a.loading[project.ID] = false
+			if err != nil {
+				a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
+				return
+			}
 			a.sessions[project.ID] = list
 		})
 	}()
@@ -148,12 +139,12 @@ func (a *App) scanWorktrees(project projects.Project) []string {
 // scanAgentSettings maps one settings tree onto the scan's per-agent overrides.
 // Every built-in agent receives an explicit Enabled flag when settings are
 // loaded so disabled or un-enabled agents are skipped during scans.
-func scanAgentSettings(values map[string]any) map[string]agentsapi.AgentSettings {
-	out := make(map[string]agentsapi.AgentSettings)
+func scanAgentSettings(values map[string]any) map[string]protocol.AgentSettings {
+	out := make(map[string]protocol.AgentSettings)
 	if values != nil {
 		for _, kind := range launch.BuiltinKinds() {
 			enabled := agentEnabledIn(values, string(kind))
-			out[string(kind)] = agentsapi.AgentSettings{Enabled: &enabled}
+			out[string(kind)] = protocol.AgentSettings{Enabled: &enabled}
 		}
 	}
 	list, _ := values["agents"].([]any)
@@ -164,7 +155,7 @@ func scanAgentSettings(values map[string]any) map[string]agentsapi.AgentSettings
 		}
 		entry, _ := list[i+1].(map[string]any)
 		enabled := agentEnabledIn(values, kind)
-		settings := agentsapi.AgentSettings{Enabled: &enabled}
+		settings := protocol.AgentSettings{Enabled: &enabled}
 		if path := settingsString(entry, "executablePath"); path != "" {
 			settings.ExecutablePath = &path
 		}

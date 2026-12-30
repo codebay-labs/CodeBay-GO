@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/completion"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // TestCompletionListDropsThePrediction keeps the two offers from fighting:
@@ -352,12 +354,17 @@ func TestCompletionContinuesOverChatOnAServerWithoutFIM(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	app := &App{}
+	daemon := isolateDaemonData(t)
+	wireTestRPC(t, app)
+	if err := daemon.call(context.Background(), protocol.MethodAIKeySet, map[string]any{"key": "k"}, nil); err != nil {
+		t.Fatalf("seed AI key: %v", err)
+	}
 	request := completionRequest{
 		version: 1, cursor: 5, text: "a\nb\nc\n", path: "main.go",
 		mode: completion.ModeFIM, config: completion.DefaultConfig(),
 		chatURL: server.URL + "/chat/completions",
 		fimURL:  server.URL + "/completions",
-		model:   "m", apiKey: "k",
+		model:   "m", timeout: 5 * time.Second,
 		fimPrompt: "// main.go\na\nb\n", suffix: "c\n",
 		maxToken: 64, stop: []string{"\n"},
 	}
@@ -370,9 +377,6 @@ func TestCompletionContinuesOverChatOnAServerWithoutFIM(t *testing.T) {
 	}
 	if fimHits != 1 || chatHits != 1 {
 		t.Fatalf("hits = %d completions, %d chat; want one each", fimHits, chatHits)
-	}
-	if !app.fimUnavailable.Load() {
-		t.Fatal("the run did not remember the missing endpoint")
 	}
 
 	// The remembered server needs no second request to the route that 404s.
@@ -393,8 +397,14 @@ func TestRequestCompletionFallsBackToFIM(t *testing.T) {
 	cursor := len("a" + string([]byte{10}) + "b") // the line end next-edit would continue from
 	region := completion.NextEditRegion(text, cursor, config.NES)
 
-	serve := func(t *testing.T, at int, predicted string) (completionRequest, *int, *int) {
+	serve := func(t *testing.T, at int, predicted string) (*App, completionRequest, *int, *int) {
 		t.Helper()
+		daemon := isolateDaemonData(t)
+		app := &App{}
+		wireTestRPC(t, app)
+		if err := daemon.call(context.Background(), protocol.MethodAIKeySet, map[string]any{"key": "k"}, nil); err != nil {
+			t.Fatalf("seed AI key: %v", err)
+		}
 		nesHits, fimHits := 0, 0
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -420,16 +430,16 @@ func TestRequestCompletionFallsBackToFIM(t *testing.T) {
 			mode: completion.ModeNES, config: config, region: region,
 			chatURL: server.URL + "/chat/completions",
 			fimURL:  server.URL + "/beta/completions",
-			model:   "m", apiKey: "k",
+			model:   "m", timeout: 5 * time.Second,
 			fimPrompt: "// main.go\n" + region.Text,
 			maxToken:  32, stop: []string{"\n\n\n"},
 		}
-		return request, &nesHits, &fimHits
+		return app, request, &nesHits, &fimHits
 	}
 
 	t.Run("unchanged region falls back to a continuation", func(t *testing.T) {
-		request, nesHits, fimHits := serve(t, cursor, region.Text)
-		answer := (&App{}).requestCompletion(context.Background(), request)
+		app, request, nesHits, fimHits := serve(t, cursor, region.Text)
+		answer := app.requestCompletion(context.Background(), request)
 		if answer.err != nil {
 			t.Fatalf("request failed: %v", answer.err)
 		}
@@ -445,8 +455,8 @@ func TestRequestCompletionFallsBackToFIM(t *testing.T) {
 		// Mid-line, a continuation comes back as a rewrite of text already
 		// written: auto mode asks for none, so the caret waits for the next
 		// edit instead.
-		request, nesHits, fimHits := serve(t, completion.LineStart(text, 1), region.Text)
-		answer := (&App{}).requestCompletion(context.Background(), request)
+		app, request, nesHits, fimHits := serve(t, completion.LineStart(text, 1), region.Text)
+		answer := app.requestCompletion(context.Background(), request)
 		if answer.err != nil {
 			t.Fatalf("request failed: %v", answer.err)
 		}
@@ -459,8 +469,8 @@ func TestRequestCompletionFallsBackToFIM(t *testing.T) {
 	})
 
 	t.Run("a usable region needs no continuation", func(t *testing.T) {
-		request, nesHits, fimHits := serve(t, cursor, strings.Replace(region.Text, "b", "B", 1))
-		answer := (&App{}).requestCompletion(context.Background(), request)
+		app, request, nesHits, fimHits := serve(t, cursor, strings.Replace(region.Text, "b", "B", 1))
+		answer := app.requestCompletion(context.Background(), request)
 		if answer.err != nil {
 			t.Fatalf("request failed: %v", answer.err)
 		}
@@ -471,4 +481,205 @@ func TestRequestCompletionFallsBackToFIM(t *testing.T) {
 			t.Fatalf("hits = %d next-edit, %d continuation; want one and none", *nesHits, *fimHits)
 		}
 	})
+}
+
+// TestCompletionTimeoutDoesNotTripBreaker keeps a slow daemon answer from
+// pausing completion for good: across the RPC boundary a deadline arrives as a
+// protocol timeout error rather than context.DeadlineExceeded.
+func TestCompletionTimeoutDoesNotTripBreaker(t *testing.T) {
+	app := &App{}
+	state := &editor.State{Buffer: editor.NewBuffer("abc")}
+	tab := &readerTab{state: state, path: "main.go"}
+	app.readerActive = tab
+	app.bindCompletion(state, tab)
+	c := app.completionState(tab)
+	outcome := completionOutcome{version: state.Buffer.Version(), err: &protocol.Error{Code: protocol.CodeTimeout, Message: "deadline exceeded"}}
+	app.applyCompletion(tab, state, completionRequest{version: state.Buffer.Version()}, outcome)
+	if c.failures != 0 || !c.pauseUntil.IsZero() {
+		t.Fatalf("timeout fed the breaker: failures=%d pauseUntil=%v", c.failures, c.pauseUntil)
+	}
+	// A real failure still counts toward the breaker.
+	outcome.err = errors.New("server said no")
+	app.applyCompletion(tab, state, completionRequest{version: state.Buffer.Version()}, outcome)
+	if c.failures != 1 {
+		t.Fatalf("failures = %d, want 1 after a real failure", c.failures)
+	}
+}
+
+// focusedCompletionApp mounts a reader editor in a headless tester so
+// startCompletion runs against a focused document, the way the real window
+// does, with fn standing in for the daemon link.
+func focusedCompletionApp(t *testing.T, fn localRPCFunc) (*App, *readerTab, *editor.State) {
+	t.Helper()
+	app := &App{
+		settingsValues: map[string]any{
+			"ai": map[string]any{"baseURL": "http://127.0.0.1:9", "model": "test-model"},
+		},
+		localRPCFn: fn,
+	}
+	tab, state := mountFocusedCompletion(t, app, "package main\nfunc f() {\n\t")
+	return app, tab, state
+}
+
+// mountFocusedCompletion puts text in a reader tab and mounts it focused with
+// the caret at the end of the document, ready for a completion request.
+func mountFocusedCompletion(t *testing.T, app *App, text string) (*readerTab, *editor.State) {
+	t.Helper()
+	state := &editor.State{Buffer: editor.NewBuffer(text)}
+	state.Select(len(text), len(text))
+	tab := &readerTab{state: state, path: "main.go"}
+	app.readerActive = tab
+	app.bindCompletion(state, tab)
+	app.completionState(tab)
+	tt := ui.NewTester(func() { editor.View(state).Focus() }, 640, 420)
+	tt.Frame()
+	t.Cleanup(func() { tt.Frame() })
+	if !state.Focused() {
+		t.Fatal("editor did not take focus")
+	}
+	if got := state.Cursor(); got != len(text) {
+		t.Fatalf("caret = %d, want %d", got, len(text))
+	}
+	return tab, state
+}
+
+// waitCompletionState polls until the async completion round trip settles on
+// wantHint, and returns the breaker counters it left behind.
+func waitCompletionState(t *testing.T, app *App, tab *readerTab, wantHint string) (int, time.Time) {
+	t.Helper()
+	c := app.completionState(tab)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		app.stateMu.Lock()
+		hint, failures, pauseUntil, inflight := c.hint, c.failures, c.pauseUntil, c.inflight
+		app.stateMu.Unlock()
+		if inflight == 0 && hint == wantHint {
+			return failures, pauseUntil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	app.stateMu.Lock()
+	defer app.stateMu.Unlock()
+	t.Fatalf("completion did not settle on hint %q: hint=%q failures=%d pauseUntil=%v inflight=%d",
+		wantHint, c.hint, c.failures, c.pauseUntil, c.inflight)
+	return 0, time.Time{}
+}
+
+// TestStartCompletionNeverChecksKeyOnTheUIThread keeps a keystroke from
+// paying a synchronous ai.key.status round trip: the completion request runs
+// off the UI thread and missing keys come back as an async unauthorized error.
+func TestStartCompletionNeverChecksKeyOnTheUIThread(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+
+	app, tab, _ := focusedCompletionApp(t, func(ctx context.Context, method string, params, out any) error {
+		mu.Lock()
+		calls = append(calls, method)
+		mu.Unlock()
+		if method != protocol.MethodAICompletion {
+			return &protocol.Error{Code: protocol.CodeInternal, Message: "unexpected method " + method}
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return &protocol.Error{Code: protocol.CodeUnauthorized, Message: "no AI key on this machine"}
+	})
+
+	done := make(chan struct{})
+	defer func() {
+		unblock()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+	go func() {
+		app.startCompletion(tab, false)
+		close(done)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("startCompletion did not ask the daemon for a completion")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("startCompletion blocked the UI thread on the daemon round trip")
+	}
+
+	mu.Lock()
+	got := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != protocol.MethodAICompletion {
+		t.Fatalf("RPCs started by startCompletion = %v, want only %s", got, protocol.MethodAICompletion)
+	}
+
+	unblock()
+	wantHint := tr("代码补全未配置：在设置 → AI 里填上服务器、模型与密钥",
+		"Completion is not configured: set the server, model and key in Settings → AI")
+	failures, pauseUntil := waitCompletionState(t, app, tab, wantHint)
+	if failures != 0 || !pauseUntil.IsZero() {
+		t.Fatalf("missing key fed the breaker: failures=%d pauseUntil=%v", failures, pauseUntil)
+	}
+}
+
+// TestStartCompletionReportsMissingKeyWithoutTrippingBreaker drives the
+// missing-key path through the real in-process daemon: ai.completion answers
+// unauthorized before any upstream call, and the async handler shows the
+// configuration note without counting a failure.
+func TestStartCompletionReportsMissingKeyWithoutTrippingBreaker(t *testing.T) {
+	isolateDaemonData(t)
+	app := &App{}
+	wireTestRPC(t, app)
+	app.settingsValues = map[string]any{
+		"ai": map[string]any{"baseURL": "http://127.0.0.1:9", "model": "test-model"},
+	}
+	tab, _ := mountFocusedCompletion(t, app, "package main\nfunc f() {\n\t")
+
+	app.startCompletion(tab, false)
+	wantHint := tr("代码补全未配置：在设置 → AI 里填上服务器、模型与密钥",
+		"Completion is not configured: set the server, model and key in Settings → AI")
+	failures, pauseUntil := waitCompletionState(t, app, tab, wantHint)
+	if failures != 0 || !pauseUntil.IsZero() {
+		t.Fatalf("missing key fed the breaker: failures=%d pauseUntil=%v", failures, pauseUntil)
+	}
+}
+
+// TestStartCompletionSkipsRPCsWhileDaemonUnavailable keeps an offline daemon
+// from starting completion work: no RPC is sent and the last hint and breaker
+// state stay untouched.
+func TestStartCompletionSkipsRPCsWhileDaemonUnavailable(t *testing.T) {
+	called := make(chan string, 1)
+	app, tab, _ := focusedCompletionApp(t, func(ctx context.Context, method string, params, out any) error {
+		select {
+		case called <- method:
+		default:
+		}
+		return nil
+	})
+	c := app.completionState(tab)
+	c.hint = "keep this hint"
+	c.failures = 2
+	app.daemonUnavailable = true
+
+	app.startCompletion(tab, false)
+	select {
+	case method := <-called:
+		t.Fatalf("startCompletion asked the daemon for %s while it was unavailable", method)
+	case <-time.After(150 * time.Millisecond):
+	}
+	app.stateMu.Lock()
+	hint, failures, inflight := c.hint, c.failures, c.inflight
+	app.stateMu.Unlock()
+	if hint != "keep this hint" || failures != 2 || inflight != 0 {
+		t.Fatalf("offline startCompletion changed state: hint=%q failures=%d inflight=%d", hint, failures, inflight)
+	}
 }

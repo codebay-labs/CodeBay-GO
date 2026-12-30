@@ -69,10 +69,8 @@ func (a *App) memberModalTargetChannel(st *channelsState) channels.Channel {
 			return ch
 		}
 	}
-	if st.store != nil {
-		if ch, err := st.store.GetChannel(st.memModalChannelID); err == nil {
-			return ch
-		}
+	if ch, ok := a.channelGW().RenderChannel(st.memModalChannelID); ok {
+		return ch
 	}
 	return channels.Channel{ID: st.memModalChannelID}
 }
@@ -137,8 +135,7 @@ func (a *App) openMemberReuseModal(targetChannelID string, src channels.Member) 
 // copyMemberToChannel clones one member's configuration into another channel as
 // a fully independent member with a freshly generated handle.
 func (a *App) copyMemberToChannel(src channels.Member, targetID string) (channels.Member, error) {
-	c := a.channels
-	if c == nil || c.store == nil {
+	if !a.channelStoreReady() {
 		return channels.Member{}, fmt.Errorf("channel store is not ready")
 	}
 	clone := src
@@ -157,7 +154,8 @@ func (a *App) copyMemberToChannel(src channels.Member, targetID string) (channel
 	if err != nil {
 		return channels.Member{}, err
 	}
-	a.refreshChannelsCache(c.activeID, c.activeTopicID)
+	st := a.channels
+	a.refreshChannelsCache(st.activeID, st.activeTopicID)
 	return created, nil
 }
 
@@ -195,10 +193,8 @@ func (a *App) memberModalEditing(st *channelsState) (channels.Channel, channels.
 			return ch, m, true
 		}
 	}
-	if st.store != nil {
-		if m, err := st.store.GetMember(st.memModalEditID); err == nil {
-			return ch, m, true
-		}
+	if m, ok := a.channelGW().RenderMember(st.memModalEditID); ok {
+		return ch, m, true
 	}
 	return ch, channels.Member{}, false
 }
@@ -246,8 +242,8 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 			ui.PopoverMenuButton(t("复用已有成员", "Reuse member"), func(menu *ui.Menu) {
 				menu.MaxWidth(320)
 				count := 0
-				if st.store != nil {
-					if profiles, err := st.store.ListMemberProfiles(); err == nil && len(profiles) > 0 {
+				{
+					if profiles := a.channelGW().RenderProfiles(); len(profiles) > 0 {
 						menu.Item(t("全局成员档案", "Global profiles")).Disabled(true)
 						for _, prof := range profiles {
 							pr := prof
@@ -399,7 +395,7 @@ func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m chann
 	})
 	ui.MenuButton(t("更多操作", "More"), func(menu *ui.Menu) {
 		menu.MaxWidth(260)
-		if st.memModalProfileID == "" && st.store != nil {
+		if st.memModalProfileID == "" && a.channelStoreReady() {
 			menu.Item(t("存为全局档案", "Save as global profile")).ID("mem-more:promote").OnClick(func() {
 				prof, updated, err := a.channelPromoteMemberToProfile(m.ID, m.Label())
 				if err != nil {
@@ -617,16 +613,16 @@ func (a *App) memberFieldLabel(st *channelsState, label string, keys ...string) 
 
 func (a *App) copyProfileToChannel(profileID, targetID string) (channels.Member, error) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return channels.Member{}, fmt.Errorf("channel store is not ready")
 	}
-	prof, err := st.store.GetMemberProfile(profileID)
-	if err != nil {
-		return channels.Member{}, err
+	prof, ok := a.channelGW().RenderProfile(profileID)
+	if !ok {
+		return channels.Member{}, errors.New(t("全局档案尚未加载，请稍后重试。", "The global profile is not loaded yet; try again."))
 	}
-	target, err := st.store.GetChannel(targetID)
-	if err != nil {
-		return channels.Member{}, err
+	target, ok := a.channelGW().RenderChannel(targetID)
+	if !ok {
+		return channels.Member{}, errors.New(t("群聊尚未加载，请稍后重试。", "The group is not loaded yet; try again."))
 	}
 	workDir := strings.TrimSpace(prof.WorkDir)
 	if workDir == "" {
@@ -676,7 +672,7 @@ func (a *App) copyProfileToChannel(profileID, targetID string) (channels.Member,
 
 func (a *App) duplicateProfileByID(profileID string) (channels.MemberProfile, error) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return channels.MemberProfile{}, fmt.Errorf("channel store is not ready")
 	}
 	saved, err := a.channelDuplicateProfile(profileID)
@@ -709,7 +705,7 @@ func (a *App) syncProfileToAllLinked(st *channelsState) (int, error) {
 }
 
 func (a *App) unlinkAllProfileMembers(st *channelsState) (int, error) {
-	if st == nil || st.store == nil || st.memModalProfileID == "" {
+	if st == nil || !a.channelStoreReady() || st.memModalProfileID == "" {
 		return 0, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
 	}
 	count, err := a.channelUnlinkAllProfileMembers(st.memModalProfileID)
@@ -727,10 +723,10 @@ func (a *App) unlinkAllProfileMembers(st *channelsState) (int, error) {
 // global profile and clears this member's local overrides so it follows the
 // profile again.
 func (a *App) pushMemberToProfile(st *channelsState) (channels.MemberProfile, error) {
-	if st == nil || st.store == nil || st.memModalProfileID == "" {
+	if st == nil || !a.channelStoreReady() || st.memModalProfileID == "" {
 		return channels.MemberProfile{}, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
 	}
-	prof, err := st.store.GetMemberProfile(st.memModalProfileID)
+	prof, err := a.channelGW().GetMemberProfile(st.memModalProfileID)
 	if err != nil {
 		return channels.MemberProfile{}, err
 	}
@@ -740,7 +736,7 @@ func (a *App) pushMemberToProfile(st *channelsState) (channels.MemberProfile, er
 		return channels.MemberProfile{}, err
 	}
 	if st.memModalEditID != "" {
-		if cur, err := st.store.GetMember(st.memModalEditID); err == nil {
+		if cur, err := a.channelGW().GetMember(st.memModalEditID); err == nil {
 			applyProfileFieldsOntoMember(&cur, saved)
 			cur.ProfileID = saved.ID
 			cur.ProfileOverrides = nil
@@ -756,14 +752,14 @@ func (a *App) pushMemberToProfile(st *channelsState) (channels.MemberProfile, er
 // restoreMemberToProfile drops this member's local overrides and reloads the
 // draft from the global profile so every field follows it again.
 func (a *App) restoreMemberToProfile(st *channelsState) error {
-	if st == nil || st.store == nil || st.memModalEditID == "" || st.memModalProfileID == "" {
+	if st == nil || !a.channelStoreReady() || st.memModalEditID == "" || st.memModalProfileID == "" {
 		return errors.New(t("该成员未关联全局档案。", "This member is not linked to a global profile."))
 	}
-	cur, err := st.store.GetMember(st.memModalEditID)
+	cur, err := a.channelGW().GetMember(st.memModalEditID)
 	if err != nil {
 		return err
 	}
-	prof, err := st.store.GetMemberProfile(st.memModalProfileID)
+	prof, err := a.channelGW().GetMemberProfile(st.memModalProfileID)
 	if err != nil {
 		return err
 	}
@@ -775,7 +771,7 @@ func (a *App) restoreMemberToProfile(st *channelsState) error {
 	}
 	st.memModalOverrides = nil
 	a.refreshChannelsCache(st.memModalChannelID, st.activeTopicID)
-	if refreshed, err := st.store.GetMember(st.memModalEditID); err == nil {
+	if refreshed, err := a.channelGW().GetMember(st.memModalEditID); err == nil {
 		a.openEditMemberModal(refreshed)
 	}
 	return nil
@@ -1973,10 +1969,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 									})
 								} else {
 									ui.Button(t("发起私聊", "Start DM")).Style(s.Height(24), s.FontSize(11.5)).OnClick(func() {
-										if st.store == nil {
-											return
-										}
-										prof, err := st.store.GetMemberProfile(st.memModalProfileID)
+										prof, err := a.channelGW().GetMemberProfile(st.memModalProfileID)
 										if err != nil {
 											st.memModalErr = err.Error()
 											return
@@ -2139,8 +2132,8 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 				ui.Row().Style(s.Grow(1), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
 					ui.Button(t("重置", "Reset")).Style(s.Height(panelControlHeight), s.FontSize(12)).Tooltip(t("恢复为已保存的成员配置", "Restore the saved member settings")).OnClick(func() {
 						if st.memModalProfileOnly {
-							if st.memModalProfileID != "" && st.store != nil {
-								if prof, err := st.store.GetMemberProfile(st.memModalProfileID); err == nil {
+							if st.memModalProfileID != "" {
+								if prof, ok := a.channelGW().RenderProfile(st.memModalProfileID); ok {
 									a.openEditProfileModal(botDirectoryEntry{profile: prof})
 									return
 								}
@@ -2149,7 +2142,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 							return
 						}
 						if st.memModalEditID != "" {
-							if m, err := st.store.GetMember(st.memModalEditID); err == nil {
+							if m, ok := a.channelGW().RenderMember(st.memModalEditID); ok {
 								a.openEditMemberModal(m)
 								return
 							}

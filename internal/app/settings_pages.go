@@ -331,10 +331,10 @@ func (a *App) settingsNotificationsPage(writeErr *string) {
 func (a *App) settingsAIPage(writeErr *string) {
 	p := a.settingsPalette()
 	root := ui.Column().Style(s.Gap(panelBlockGap))
-	keyReady := settingsLocal(a, "settings-ai-key", func() bool {
-		return ai.NewKeyStore().Load() != ""
+	keyReady := settingsLocal(a, "settings-ai-token", func() bool {
+		return a.aiKeyConfigured()
 	})
-	draft := settingsLocal(a, "settings-ai-key-draft", func() string { return "" })
+	draft := settingsLocal(a, "settings-ai-token-draft", func() string { return "" })
 	testNote := settingsLocal(a, "settings-ai-test-note", func() string { return "" })
 	testBusy := settingsLocal(a, "settings-ai-test-busy", func() bool { return false })
 	testOK := settingsLocal(a, "settings-ai-test-ok", func() bool { return false })
@@ -352,21 +352,24 @@ func (a *App) settingsAIPage(writeErr *string) {
 					if *keyReady {
 						a.settingsPill("sk-••••••••", "green")
 						a.settingsSmallButton(t("移除", "Remove"), "danger").OnClick(func() {
-							if err := ai.NewKeyStore().Save(""); err == nil {
-								*keyReady = false
-								a.refreshSettings()
+							configured, err := a.setAIKey("")
+							if err != nil {
+								*writeErr = t("移除密钥失败：", "Could not remove the key: ") + err.Error()
+								return
 							}
+							*keyReady = configured
+							a.refreshSettings()
 						})
 						return
 					}
 					a.settingsInput(draft, "sk-…", 220).Password(true)
 					a.settingsSmallButton(t("保存", "Save"), "primary").OnClick(func() {
-						store := ai.NewKeyStore()
-						if err := store.Save(*draft); err != nil {
+						configured, err := a.setAIKey(*draft)
+						if err != nil {
 							*writeErr = t("保存密钥失败：", "Could not save the key: ") + err.Error()
 						} else {
 							*draft = ""
-							*keyReady = store.Load() != ""
+							*keyReady = configured
 							a.refreshSettings()
 						}
 					})

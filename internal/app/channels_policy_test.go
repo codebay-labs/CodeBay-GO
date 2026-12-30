@@ -1,105 +1,21 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
-
-// policyTestApp wires a channel with two members on two machines and a local
-// fake daemon, which is the smallest setup where a prohibition and an acceptance
-// check both mean something.
-func policyTestApp(tst *testing.T, rules []policy.Rule) (*App, channels.Channel, channels.Member, channels.Member) {
-	tst.Helper()
-	root, project := dockTestRepo(tst)
-	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
-	// A stub driver keeps these tests about routing and verdicts: launching a
-	// real agent would reach for SSH and npx.
-	state.channels.hub = channels.NewHub(state.channels.store, &stubChannelDriver{}, func(chID, topicID string) {
-		// These pure policy tests never attach a window or a Tester. Their hub calls
-		// can run inside a.post, which already holds stateMu; posting again here
-		// without a UI context would deadlock on that lock.
-		if state.win == nil && state.currentModelContext() == nil {
-			state.refreshChannelsCache(chID, topicID)
-			return
-		}
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
-
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "联调群"})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	for _, r := range rules {
-		r.ChannelID = ch.ID
-		if _, err := state.channels.store.AddPolicy(r); err != nil {
-			tst.Fatal(err)
-		}
-	}
-	vm, err := state.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力", AgentKind: "claudeCode",
-		Remote: "vm121", WorkDir: "/home/wu/app", Enabled: true,
-	})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	mac, err := state.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "Mac", DisplayName: "Mac", AgentKind: "claudeCode",
-		Remote: "", WorkDir: root, Enabled: true,
-	})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	// The remote member's agent has "spoken": with a command list on its session
-	// mirror, no folder scan is started, so these tests never reach a real SSH
-	// host and leave a master socket behind for other tests to trip over.
-	remoteSess := state.channelSession(ch.ID, ch.Topics[0].ID, vm.ID, vm.Remote)
-	state.channels.sessMu.Lock()
-	remoteSess.commands = []acp.Command{{Name: "noop", Description: "test fixture"}}
-	state.channels.sessMu.Unlock()
-	state.selectTopic(ch.ID, ch.Topics[0].ID)
-	fresh, err := state.channels.store.GetChannel(ch.ID)
-	if err != nil {
-		tst.Fatal(err)
-	}
-	return state, fresh, vm, mac
-}
-
-// attachFakeDaemon points the app's local agent client at a fake daemon.
-func attachFakeDaemon(tst *testing.T, state *App, server *startServer) {
-	tst.Helper()
-	dir, err := os.MkdirTemp("/tmp", "codebay-policy-")
-	if err != nil {
-		tst.Fatal(err)
-	}
-	tst.Cleanup(func() { _ = os.RemoveAll(dir) })
-	listener, err := ipc.Listen(filepath.Join(dir, "d.sock"), server)
-	if err != nil {
-		tst.Fatal(err)
-	}
-	tst.Cleanup(func() { listener.Close() })
-	client, err := dialAgentClient(filepath.Join(dir, "d.sock"), func(protocol.Event) {})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	tst.Cleanup(func() { client.Close() })
-	state.agentRPC = client
-}
 
 // A refusal must become something the owner can act on: the topic says why, and
 // one click hands the work to the machine the rule names.
@@ -107,6 +23,7 @@ func TestPolicyRefusalOffersAOneClickReroute(tst *testing.T) {
 	state, ch, vm, mac := policyTestApp(tst, []policy.Rule{{
 		Remote: "vm121", Deny: policy.CapBuild, Why: "共享 VM，磁盘曾写满", Reroute: "Mac",
 	}})
+	h := daemonFor(tst, state)
 	top := ch.Topics[0]
 	raw, err := json.Marshal(acpservice.PolicyEvent{
 		ID: channels.SessionKey(ch.ID, top.ID, vm.ID), Rule: ch.Policies[0],
@@ -115,9 +32,9 @@ func TestPolicyRefusalOffersAOneClickReroute(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.applyAgentEvent(protocol.Event{Type: protocol.EventAgentPolicy, Payload: raw})
+	state.applyAgentEvent(protocol.Event{Type: protocol.EventChannelPolicy, Payload: raw})
 
-	msgs, err := state.channels.store.ListTopicMessages(top.ID, 20)
+	msgs, err := h.store.ListTopicMessages(top.ID, 20)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -138,7 +55,7 @@ func TestPolicyRefusalOffersAOneClickReroute(tst *testing.T) {
 	}
 
 	state.acceptTopicAction(ch.ID, top.ID)
-	msgs, _ = state.channels.store.ListTopicMessages(top.ID, 20)
+	msgs, _ = h.store.ListTopicMessages(top.ID, 20)
 	var handed bool
 	for _, m := range msgs {
 		if m.SenderType == channels.SenderUser && strings.Contains(m.Text, "@Mac") {
@@ -157,12 +74,15 @@ func TestPolicyRefusalOffersAOneClickReroute(tst *testing.T) {
 // never grades itself.
 func TestVerifyPassResolvesTheTopicWithEvidence(tst *testing.T) {
 	state, ch, _, mac := policyTestApp(tst, nil)
-	attachFakeDaemon(tst, state, &startServer{started: make(chan map[string]any, 1)})
+	h := daemonFor(tst, state)
+	h.register(protocol.MethodVerifyRun, rpc.LocalOnlyMeta(true, true), func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"exit_code": 0, "output": "ok"}, nil
+	})
 	top := ch.Topics[0]
 	top.DoneMeans = "全量单测通过"
 	top.VerifyCommand = "go test ./..."
 	top.VerifyWorkDir = mac.WorkDir
-	if _, err := state.channels.store.UpdateTopic(top); err != nil {
+	if _, err := h.store.UpdateTopic(top); err != nil {
 		tst.Fatal(err)
 	}
 	state.runTopicVerify(ch.ID, top.ID)
@@ -170,10 +90,10 @@ func TestVerifyPassResolvesTheTopicWithEvidence(tst *testing.T) {
 	var got channels.Topic
 	var note string
 	for time.Now().Before(deadline) {
-		got, _ = state.channels.store.GetTopic(top.ID)
+		got, _ = h.store.GetTopic(top.ID)
 		// SetTopicVerify runs before PostSystemNote in finishTopicVerify: wait
 		// for the evidence message too, not just the state flip.
-		msgs, _ := state.channels.store.ListTopicMessages(top.ID, 20)
+		msgs, _ := h.store.ListTopicMessages(top.ID, 20)
 		for _, m := range msgs {
 			if m.SenderType == channels.SenderSystem {
 				note = m.Text
@@ -198,14 +118,14 @@ func TestVerifyPassResolvesTheTopicWithEvidence(tst *testing.T) {
 // itself: an automatic hand-off here is how a channel becomes a loop.
 func TestVerifyFailPreparesAFixWithoutWakingAnyone(tst *testing.T) {
 	state, ch, _, mac := policyTestApp(tst, nil)
-	attachFakeDaemon(tst, state, &startServer{
-		started: make(chan map[string]any, 1),
-		verify:  &verifyAnswer{ExitCode: 1, Output: "3 tests failed"},
+	h := daemonFor(tst, state)
+	h.register(protocol.MethodVerifyRun, rpc.LocalOnlyMeta(true, true), func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"exit_code": 1, "output": "3 tests failed"}, nil
 	})
 	top := ch.Topics[0]
 	top.VerifyCommand = "go test ./..."
 	top.VerifyWorkDir = mac.WorkDir
-	if _, err := state.channels.store.UpdateTopic(top); err != nil {
+	if _, err := h.store.UpdateTopic(top); err != nil {
 		tst.Fatal(err)
 	}
 	state.runTopicVerify(ch.ID, top.ID)
@@ -219,14 +139,14 @@ func TestVerifyFailPreparesAFixWithoutWakingAnyone(tst *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	got, _ := state.channels.store.GetTopic(top.ID)
+	got, _ := h.store.GetTopic(top.ID)
 	if !ok || act.Kind != "fix" || act.ToMember != mac.ID {
 		tst.Fatalf("a failed check must prepare a fix: act=%+v verify=%+v", act, got.Verify)
 	}
 	if got.Status != channels.TopicOpen {
 		tst.Fatal("a failed check must not resolve the topic")
 	}
-	msgs, _ := state.channels.store.ListTopicMessages(top.ID, 20)
+	msgs, _ := h.store.ListTopicMessages(top.ID, 20)
 	for _, m := range msgs {
 		if m.SenderType == channels.SenderUser {
 			tst.Fatalf("the verdict must not send a message as the owner: %s", m.Text)
@@ -237,13 +157,10 @@ func TestVerifyFailPreparesAFixWithoutWakingAnyone(tst *testing.T) {
 // The rules reach the daemon that would run the command, and only the ones
 // written for that machine.
 func TestOnlyThisMachinesRulesAreSent(tst *testing.T) {
-	state, ch, vm, _ := policyTestApp(tst, []policy.Rule{
+	_, ch, _, _ := policyTestApp(tst, []policy.Rule{
 		{Remote: "vm121", Deny: policy.CapBuild, Why: "共享 VM"},
 		{Remote: "", Deny: policy.CapInstall, Why: "本机保持干净"},
 	})
-	server := &startServer{started: make(chan map[string]any, 1)}
-	attachFakeDaemon(tst, state, server)
-	_ = vm
 	rules := policiesForHost(ch, "vm121")
 	if len(rules) != 1 || rules[0].Deny != policy.CapBuild {
 		tst.Fatalf("another machine's rule leaked: %+v", rules)
@@ -257,6 +174,7 @@ func TestOnlyThisMachinesRulesAreSent(tst *testing.T) {
 // not only in the store.
 func TestPolicyEditorRequiresAReason(tst *testing.T) {
 	state, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, state)
 	state.openPolicyModal(ch)
 	state.channels.polModalWhy = ""
 	if state.commitPolicyModal() {
@@ -271,7 +189,7 @@ func TestPolicyEditorRequiresAReason(tst *testing.T) {
 	if !state.commitPolicyModal() {
 		tst.Fatalf("a complete rule was refused: %s", state.channels.polModalErr)
 	}
-	fresh, _ := state.channels.store.GetChannel(ch.ID)
+	fresh, _ := h.store.GetChannel(ch.ID)
 	if len(fresh.Policies) != 1 {
 		tst.Fatalf("rule not stored: %+v", fresh.Policies)
 	}
@@ -306,11 +224,12 @@ func TestActionCardShowsReasonAndOneButton(tst *testing.T) {
 	state, ch, vm, mac := policyTestApp(tst, []policy.Rule{{
 		Remote: "vm121", Deny: policy.CapBuild, Why: "共享 VM", Reroute: "Mac",
 	}})
+	h := daemonFor(tst, state)
 	top := ch.Topics[0]
 	raw, _ := json.Marshal(acpservice.PolicyEvent{
 		ID: channels.SessionKey(ch.ID, top.ID, vm.ID), Rule: ch.Policies[0], Title: "go build",
 	})
-	state.applyAgentEvent(protocol.Event{Type: protocol.EventAgentPolicy, Payload: raw})
+	state.applyAgentEvent(protocol.Event{Type: protocol.EventChannelPolicy, Payload: raw})
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 	tt := ui.NewTester(state.View, 1400, 900)
@@ -322,7 +241,7 @@ func TestActionCardShowsReasonAndOneButton(tst *testing.T) {
 	if err := tt.Click(want); err != nil {
 		tst.Fatalf("the reroute button is not clickable: %v", err)
 	}
-	msgs, _ := state.channels.store.ListTopicMessages(top.ID, 20)
+	msgs, _ := h.store.ListTopicMessages(top.ID, 20)
 	var handed bool
 	for _, m := range msgs {
 		if m.SenderType == channels.SenderUser && strings.Contains(m.Text, "@Mac") {
@@ -338,14 +257,15 @@ func TestActionCardShowsReasonAndOneButton(tst *testing.T) {
 // implicit ban on running anything, and the denial points at a peer that can.
 func TestJudgeMemberCarriesAnImplicitExecBan(tst *testing.T) {
 	state, ch, _, mac := policyTestApp(tst, nil)
-	judge, err := state.channels.store.AddMember(channels.Member{
+	h := daemonFor(tst, state)
+	judge, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "design", DisplayName: "设计", AgentKind: "claudeCode",
 		Kind: channels.MemberJudge, RoleKind: channels.RoleDesign, WorkDir: mac.WorkDir, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	fresh, _ := state.channels.store.GetChannel(ch.ID)
+	fresh, _ := h.store.GetChannel(ch.ID)
 	rules := memberPolicies(fresh, judge)
 	if len(rules) != 2 || rules[0].Deny != policy.CapExec || rules[1].Deny != policy.CapWrite {
 		tst.Fatalf("a judging member must be forbidden to execute and write: %+v", rules)
@@ -368,14 +288,14 @@ func TestJudgeMemberCarriesAnImplicitExecBan(tst *testing.T) {
 		tst.Fatal("the judge's ban leaked onto an executing member")
 	}
 	// A design member keeps file tools to write docs/design proposals.
-	design, err := state.channels.store.AddMember(channels.Member{
+	design, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "doc", DisplayName: "文档设计", AgentKind: "claudeCode",
 		Kind: channels.MemberDesign, RoleKind: channels.RoleDesign, WorkDir: mac.WorkDir, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	fresh, _ = state.channels.store.GetChannel(ch.ID)
+	fresh, _ = h.store.GetChannel(ch.ID)
 	designRules := memberPolicies(fresh, design)
 	docCaps, docText := policy.Classify("Write", "edit", nil)
 	if r := policy.CheckPaths(designRules, design.Remote, docCaps, docText, []string{"docs/design.md"}); r != nil {
@@ -390,13 +310,12 @@ func TestJudgeMemberCarriesAnImplicitExecBan(tst *testing.T) {
 // Editing a rule must reach a live session without discarding its conversation.
 func TestRuleEditReachesLiveSessionsWithoutReset(tst *testing.T) {
 	state, ch, _, mac := policyTestApp(tst, nil)
-	server := &startServer{started: make(chan map[string]any, 1)}
-	attachFakeDaemon(tst, state, server)
-	key := channels.SessionKey(ch.ID, ch.Topics[0].ID, mac.ID)
+	h := daemonFor(tst, state)
 	sess := state.channelSession(ch.ID, ch.Topics[0].ID, mac.ID, "")
 	state.channels.sessMu.Lock()
 	sess.started = true
 	state.channels.sessMu.Unlock()
+	h.resetCounts()
 
 	state.openPolicyModal(ch)
 	state.channels.polModalWhy = "本机保持干净"
@@ -408,16 +327,17 @@ func TestRuleEditReachesLiveSessionsWithoutReset(tst *testing.T) {
 	if state.channelSession(ch.ID, ch.Topics[0].ID, mac.ID, "") != sess {
 		tst.Fatal("a rule edit must not replace the member's session")
 	}
-	_ = key
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if server.policySets.Load() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Policy persistence goes through the daemon RPC; the daemon pushes the new
+	// rules to live sessions itself, so the app must not send agent.setPolicies.
+	if h.count(protocol.MethodChannelsPolicyAdd) != 1 {
+		tst.Fatalf("expected one policy.add RPC, saw=%+v", h.callCounts())
 	}
-	if server.policySets.Load() == 0 {
-		tst.Fatal("the live session was never told the new rules")
+	fresh, err := h.store.GetChannel(ch.ID)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	if len(fresh.Policies) != 1 || fresh.Policies[0].Deny != policy.CapInstall || fresh.Policies[0].Why != "本机保持干净" {
+		tst.Fatalf("rule not persisted through daemon: %+v", fresh.Policies)
 	}
 }
 
@@ -437,7 +357,7 @@ func TestEvidenceGetsReadingWidthNotABubble(tst *testing.T) {
 	raw, _ := json.Marshal(acpservice.PolicyEvent{
 		ID: channels.SessionKey(ch.ID, top.ID, vm.ID), Rule: ch.Policies[0], Title: "go build",
 	})
-	state.applyAgentEvent(protocol.Event{Type: protocol.EventAgentPolicy, Payload: raw})
+	state.applyAgentEvent(protocol.Event{Type: protocol.EventChannelPolicy, Payload: raw})
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 	tt := ui.NewTester(state.View, 1400, 900)
@@ -450,18 +370,18 @@ func TestEvidenceGetsReadingWidthNotABubble(tst *testing.T) {
 // Once a topic passes, later turns must not keep rebuilding it.
 func TestSettledTopicStopsReVerifying(tst *testing.T) {
 	state, ch, _, mac := policyTestApp(tst, nil)
-	attachFakeDaemon(tst, state, &startServer{started: make(chan map[string]any, 1)})
+	h := daemonFor(tst, state)
 	top := ch.Topics[0]
 	top.VerifyCommand = "go test ./..."
 	top.VerifyWorkDir = mac.WorkDir
-	if _, err := state.channels.store.UpdateTopic(top); err != nil {
+	if _, err := h.store.UpdateTopic(top); err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := state.channels.store.SetTopicVerify(top.ID, channels.Verify{State: channels.VerifyPass}); err != nil {
+	if _, err := h.store.SetTopicVerify(top.ID, channels.Verify{State: channels.VerifyPass}); err != nil {
 		tst.Fatal(err)
 	}
 	state.maybeVerifyAfterTurn(ch.ID, top.ID, mac.ID)
-	got, _ := state.channels.store.GetTopic(top.ID)
+	got, _ := h.store.GetTopic(top.ID)
 	if got.Verify.State != channels.VerifyPass {
 		tst.Fatalf("a settled topic was re-checked: %+v", got.Verify)
 	}
@@ -469,12 +389,13 @@ func TestSettledTopicStopsReVerifying(tst *testing.T) {
 
 func TestChannelDraftTargetsMatchesRouteAndReadOnlyToggle(tst *testing.T) {
 	state, ch, vm, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, state)
 	ch.LeadMemberID = vm.ID
 	ch.Collaboration.RoutesCustomized = true
 	ch.Collaboration.Routes = []channels.TaskRoute{
 		{Key: string(channels.RoleBuild), Name: "编译验收", Keywords: []string{"打包"}, MemberID: mac.ID},
 	}
-	ch, err := state.channels.store.UpdateChannel(ch)
+	ch, err := h.store.UpdateChannel(ch)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -485,7 +406,7 @@ func TestChannelDraftTargetsMatchesRouteAndReadOnlyToggle(tst *testing.T) {
 	top := ch.Topics[0]
 	top.ExecMode = "read_only"
 	state.saveTopicQuickUpdate(top)
-	saved, err := state.channels.store.GetTopic(top.ID)
+	saved, err := h.store.GetTopic(top.ID)
 	if err != nil || saved.ExecMode != "read_only" {
 		tst.Fatalf("ExecMode did not persist: %+v %v", saved, err)
 	}

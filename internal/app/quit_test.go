@@ -10,8 +10,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/settings"
-	"github.com/codebay-labs/codebay-go/internal/tabs"
 )
 
 // quitDialogTest seeds the confirmation and returns it with the tester that
@@ -36,9 +36,9 @@ func TestQuitPersistsClosedTabs(t *testing.T) {
 	oldFile := agentTabsFile
 	agentTabsFile = func() string { return filepath.Join(dir, "agent-tabs.json") }
 	defer func() { agentTabsFile = oldFile }()
+	t.Setenv("CODEBAY_DATA_DIR", dir)
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.tabsStore = tabs.Open(filepath.Join(dir, "terminal-tabs.json"))
 	tab := state.runs.AdoptAgent("tab-9", project.ID, root, "openCode", "OpenCode", "")
 	tab.agentSession = "ses_quit_test"
 	state.persistTabsIfChanged() // the last tick while the tab was still open
@@ -50,8 +50,8 @@ func TestQuitPersistsClosedTabs(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &recs) != nil || len(recs) != 1 || !recs[0].Closed || recs[0].Resume != "ses_quit_test" {
 		t.Fatalf("agent-tabs.json after quit = %q, %v; want one closed tombstone", data, err)
 	}
-	if strips, err := state.tabsStore.Load(); err != nil || len(strips) != 0 {
-		t.Fatalf("terminal-tabs after quit = %v, %v; want empty", strips, err)
+	if strips := loadTestTabs(t); len(strips) != 0 {
+		t.Fatalf("terminal-tabs after quit = %v; want empty", strips)
 	}
 	// A later launch reads the tombstone and leaves the conversation closed.
 	next := dockTestApp(t, project, root)
@@ -314,10 +314,9 @@ func tr(zh, en string) string { return t(zh, en) }
 // settingsState is an App whose settings.json is a temp file.
 func settingsState(t *testing.T) (*App, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "settings.json")
+	settingsTestHome(t)
 	state := New()
-	state.settingsStore = settings.Open(path)
-	return state, path
+	return state, paths.SettingsFile()
 }
 
 // renderPanel saves one frame of a card so a person can look at it by eye.

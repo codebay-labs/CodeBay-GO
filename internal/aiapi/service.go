@@ -8,23 +8,37 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/codebay-labs/codebay-go/internal/ai"
+	"github.com/codebay-labs/codebay-go/internal/completion"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
-// Service answers ai.* methods.
+// Service answers ai.* methods. The API key, upstream HTTP calls and the
+// per-server FIM availability state all live here so every client platform
+// shares one implementation.
 type Service struct {
-	reader   *gitread.Reader
-	keyStore ai.KeyStore
-	client   *ai.Client
+	reader           *gitread.Reader
+	keyStore         ai.KeyStore
+	client           *ai.Client
+	completionClient *completion.Client
+	// fimMu guards fimUnavailable, which is keyed by the FIM endpoint URL so
+	// switching the server in settings never reuses a stale 404/405 verdict.
+	fimMu          sync.Mutex
+	fimUnavailable map[string]bool
 }
 
 // New returns a service. A missing git only disables commit messages; the
 // plugin author feature needs no repository.
 func New() *Service {
-	svc := &Service{keyStore: ai.NewKeyStore(), client: ai.NewClient()}
+	svc := &Service{
+		keyStore:         ai.NewKeyStore(),
+		client:           ai.NewClient(),
+		completionClient: completion.NewClient(),
+		fimUnavailable:   map[string]bool{},
+	}
 	if reader, err := gitread.New(); err == nil {
 		svc.reader = reader
 	}
@@ -36,6 +50,9 @@ func (s *Service) KeyStoreFor(store ai.KeyStore) { s.keyStore = store }
 
 // ClientFor binds a different client, for tests.
 func (s *Service) ClientFor(client *ai.Client) { s.client = client }
+
+// CompletionClientFor binds a different completion client, for tests.
+func (s *Service) CompletionClientFor(client *completion.Client) { s.completionClient = client }
 
 // completeParams is the request body of ai.complete.
 type completeParams struct {
@@ -219,6 +236,9 @@ func unquotePath(path string) string {
 // clientError maps the AI client's own classification onto the control plane's
 // fixed codes; a client switches on these, so a bare 500 would lose the reason.
 func clientError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return protocol.Errorf(protocol.CodeTimeout, "%v", err)
+	}
 	var aiErr *ai.Error
 	if !errors.As(err, &aiErr) {
 		return protocol.Errorf(protocol.CodeInternal, "%v", err)

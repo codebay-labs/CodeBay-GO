@@ -20,6 +20,11 @@ func TerminalTabsFile() string { return filepath.Join(DataDir(), "terminal-tabs.
 // files, the patch and the session tab each project was left on.
 func WorkspaceFile() string { return filepath.Join(DataDir(), "workspace-state.json") }
 
+// DiffNotesFile is the review notes the desktop app attaches to diff lines.
+// The legacy app wrote the same file in the same shape, so daemon and app share
+// one store without migration.
+func DiffNotesFile() string { return filepath.Join(DataDir(), "diff-notes.json") }
+
 // ChannelsDB stores project collaboration channels, member rosters, and group
 // message timelines.
 func ChannelsDB() string { return filepath.Join(DataDir(), "channels.sqlite") }
@@ -27,3 +32,8 @@ func ChannelsDB() string { return filepath.Join(DataDir(), "channels.sqlite") }
 // RPCIdempotencyDB stores the write-operation idempotency ledger used by the
 // daemon RPC middleware, so retries survive daemon restarts.
 func RPCIdempotencyDB() string { return filepath.Join(DataDir(), "rpc-idempotency.sqlite") }
+
+// RemoteCacheDB is the daemon-owned sqlite cache for remote and stale reads
+// such as quota snapshots. Clients and bridges read through daemon RPCs so one
+// store remains the single source of truth across processes.
+func RemoteCacheDB() string { return filepath.Join(DataDir(), "remote-cache.sqlite") }

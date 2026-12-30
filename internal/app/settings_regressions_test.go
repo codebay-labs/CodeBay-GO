@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/ai"
+	"github.com/codebay-labs/codebay-go/internal/paths"
 )
 
 func settingsPageTester(t *testing.T, page string, values map[string]any) (*App, *ui.Tester) {
@@ -59,7 +60,7 @@ func TestAISettingsKeyRowSwitchesAfterSaveAndRemove(t *testing.T) {
 	if !tt.HasText("sk-••••••••") || tt.HasText("保存") {
 		t.Fatalf("saved key row did not switch; texts=%v", tt.Texts())
 	}
-	if got := ai.NewKeyStore().Load(); got != "sk-test-value" {
+	if got := ai.KeyStoreIn(paths.DataDir()).Load(); got != "sk-test-value" {
 		t.Fatalf("stored key = %q", got)
 	}
 	if err := tt.Click("移除"); err != nil {
@@ -70,7 +71,7 @@ func TestAISettingsKeyRowSwitchesAfterSaveAndRemove(t *testing.T) {
 	if tt.HasText("sk-••••••••") {
 		t.Fatalf("removed key row still shows saved pill; texts=%v", tt.Texts())
 	}
-	if got := ai.NewKeyStore().Load(); got != "" {
+	if got := ai.KeyStoreIn(paths.DataDir()).Load(); got != "" {
 		t.Fatalf("key still stored after remove: %q", got)
 	}
 }

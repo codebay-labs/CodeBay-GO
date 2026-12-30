@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,10 +17,142 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/sidequery"
 )
 
+// stubSideDaemon answers channels.side.* RPCs in-process so side query tests
+// can assert the daemon contract (start/poll/cancel params) without a model or
+// a real channels daemon side engine. All other RPCs are forwarded to the
+// mounted channels test daemon.
+type stubSideDaemon struct {
+	mu       sync.Mutex
+	starts   []sidequery.Request
+	byID     map[string]sidequery.Request
+	polls    []string
+	cancels  []string
+	startErr error
+}
+
+func (s *stubSideDaemon) handle(method string, params json.RawMessage) (any, bool, error) {
+	switch method {
+	case protocol.MethodChannelsSideStart:
+		var r sidequery.Request
+		if err := json.Unmarshal(params, &r); err != nil {
+			return nil, true, err
+		}
+		s.mu.Lock()
+		s.starts = append(s.starts, r)
+		if s.byID == nil {
+			s.byID = map[string]sidequery.Request{}
+		}
+		s.byID[r.RequestID] = r
+		s.mu.Unlock()
+		if s.startErr != nil {
+			return nil, true, s.startErr
+		}
+		return map[string]any{}, true, nil
+	case protocol.MethodChannelsSidePoll:
+		var p struct {
+			RequestID string `json:"RequestID"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, true, err
+		}
+		s.mu.Lock()
+		s.polls = append(s.polls, p.RequestID)
+		r := s.byID[p.RequestID]
+		s.mu.Unlock()
+		queue := 2
+		res := sidequery.Result{
+			RequestID:  r.RequestID,
+			SampledAt:  time.Now(),
+			TopicState: "进行中",
+			Members: []sidequery.Progress{{
+				MemberID: r.MemberID,
+				Name:     "Mac",
+				State:    channels.MemberRunning,
+				Queue:    &queue,
+				Tools:    3,
+			}},
+		}
+		if r.Kind == "btw" {
+			res.Answer = "AI 解读：已完成核对"
+		}
+		return sidequery.JobStatus{Done: true, Result: res}, true, nil
+	case protocol.MethodChannelsSideCancel:
+		var p struct {
+			RequestID string `json:"RequestID"`
+		}
+		_ = json.Unmarshal(params, &p)
+		s.mu.Lock()
+		s.cancels = append(s.cancels, p.RequestID)
+		s.mu.Unlock()
+		return map[string]any{}, true, nil
+	}
+	return nil, false, nil
+}
+
+// attachSideStub swaps the app's control-plane client for a proxy that serves
+// channels.side.* from stub and forwards every other RPC to the in-process
+// channels daemon. (The harness registry already owns the side method names, so
+// overriding them through h.register would panic on duplicate registration.)
+func attachSideStub(t *testing.T, a *App, h *channelsTestDaemon, stub *stubSideDaemon) {
+	t.Helper()
+	client, server := net.Pipe()
+	a.agentRPC = newAgentClientForTest(ipc.NewClient(client))
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+	go func() {
+		defer server.Close()
+		for {
+			frame, err := ipc.ReadFrame(server)
+			if err != nil {
+				return
+			}
+			var head struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if json.Unmarshal(frame.Payload, &head) != nil {
+				return
+			}
+			var out []byte
+			if result, handled, err := stub.handle(head.Method, head.Params); handled {
+				out = protocol.EncodeResponse(head.ID, result, err)
+			} else {
+				ctx := protocol.WithCaller(context.Background(), &protocol.CallerContext{Kind: protocol.CallerLocalIPC})
+				out = h.reg.Handle(ctx, frame.Payload)
+			}
+			if ipc.WriteFrame(server, ipc.Frame{Type: ipc.TypeRPC, Payload: out}) != nil {
+				return
+			}
+		}
+	}()
+}
+
+func waitSideIdle(t *testing.T, a *App, d *channelSideDialog, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a.stateMu.Lock()
+		done := !d.busy
+		a.stateMu.Unlock()
+		if done {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
 func TestChannelSideQuerySidebarPreservesDraft(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	top := ch.Topics[0]
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
+	stub := &stubSideDaemon{}
+	attachSideStub(tst, a, h, stub)
+
 	a.dockCollapsed = true
 	a.channels.dock.memberID = mac.ID
 
@@ -52,6 +186,27 @@ func TestChannelSideQuerySidebarPreservesDraft(tst *testing.T) {
 	waitForCondition(tst, tt, func() bool {
 		return a.channels.sideDialog != nil && !a.channels.sideDialog.busy && strings.Contains(a.channels.sideDialog.result, "Mac")
 	}, "sidebar progress query result")
+
+	stub.mu.Lock()
+	if len(stub.starts) != 1 {
+		stub.mu.Unlock()
+		tst.Fatalf("side start calls = %d, want 1", len(stub.starts))
+	}
+	start := stub.starts[0]
+	if start.RequestID == "" || start.ChannelID != ch.ID || start.TopicID != top.ID || start.MemberID != mac.ID || start.Kind != "progress" {
+		stub.mu.Unlock()
+		tst.Fatalf("unexpected side start request: %+v", start)
+	}
+	if len(stub.polls) == 0 || stub.polls[0] != start.RequestID {
+		stub.mu.Unlock()
+		tst.Fatalf("side poll request ids = %v, want %q", stub.polls, start.RequestID)
+	}
+	stub.mu.Unlock()
+	waitForCondition(tst, tt, func() bool {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		return len(stub.cancels) == 1 && stub.cancels[0] == start.RequestID
+	}, "side cancel after progress query")
 
 	d := a.channels.sideDialog
 	d.question = "第二次提问"
@@ -87,123 +242,138 @@ func TestChannelSideQuerySidebarPreservesDraft(tst *testing.T) {
 	if *draft != "主任务草稿" || !a.hasChannelDraftMention(top.ID, mac.ID) {
 		tst.Fatalf("main draft changed: %s", *draft)
 	}
-	messages, _ := a.channels.store.ListTopicMessages(top.ID, 0)
+	messages, _ := h.store.ListTopicMessages(top.ID, 0)
 	if len(messages) != 0 {
 		tst.Fatalf("side query created messages: %+v", messages)
 	}
 }
 
-type legacySideDaemonServer struct {
-	snapshot channelRuntimeSnapshot
-}
-
-func (s *legacySideDaemonServer) Handle(_ string, f ipc.Frame) ([]ipc.Frame, error) {
-	switch f.Type {
-	case ipc.TypeHello:
-		body, _ := json.Marshal(map[string]any{"version": ipc.ProtocolVersion, "epoch": 1})
-		return []ipc.Frame{{Type: ipc.TypeWelcome, Payload: body}}, nil
-	case ipc.TypeRPC:
-		var req protocol.Request
-		if err := json.Unmarshal(f.Payload, &req); err != nil {
-			return nil, nil
-		}
-		switch req.Method {
-		case "events.subscribe":
-			return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, map[string]bool{"ok": true}, nil)}}, nil
-		case protocol.MethodChannelsSideStart:
-			return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil, protocol.Errorf(protocol.CodeMethodNotFound, "unknown method %q", req.Method))}}, nil
-		case protocol.MethodChannelsRuntimeSnapshot:
-			return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, s.snapshot, nil)}}, nil
-		default:
-			return []ipc.Frame{{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, map[string]any{}, nil)}}, nil
-		}
-	}
-	return nil, nil
-}
-
-func TestChannelSideQueryFallsBackOnLegacyDaemon(tst *testing.T) {
+func TestChannelSideQueryUnsupportedDaemon(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	top := ch.Topics[0]
-	a.selectTopic(ch.ID, top.ID)
-
-	srv := &legacySideDaemonServer{
-		snapshot: channelRuntimeSnapshot{
-			RunningCount: 1,
-			Topics: map[string]channelTopicRuntimeSnapshot{
-				top.ID: {
-					Members: map[string]channels.MemberRuntime{
-						mac.ID: {
-							State:      channels.MemberRunning,
-							StartedAt:  time.Now().Add(-12 * time.Second),
-							Queued:     2,
-							ToolCount:  3,
-							ActiveTool: "read",
-						},
-					},
-				},
-			},
-		},
+	stub := &stubSideDaemon{
+		startErr: protocol.Errorf(protocol.CodeMethodNotFound, "unknown method %q", protocol.MethodChannelsSideStart),
 	}
-	client, server := net.Pipe()
-	defer client.Close()
-	go func() {
-		defer server.Close()
-		for {
-			frame, err := ipc.ReadFrame(server)
-			if err != nil {
-				return
-			}
-			replies, err := srv.Handle("", frame)
-			if err != nil {
-				return
-			}
-			for _, reply := range replies {
-				if ipc.WriteFrame(server, reply) != nil {
-					return
-				}
-			}
-		}
-	}()
-	a.agentRPC = newAgentClientForTest(ipc.NewClient(client))
-	a.channels.daemonBacked = true
-	a.channels.daemonSideQuery = true
+	attachSideStub(tst, a, h, stub)
 
 	d := a.openChannelSideQuery(ch.ID, top.ID, mac.ID, "")
 	if d == nil {
 		tst.Fatal("failed to open side query")
 	}
 	a.runChannelSideQuery(d, sidequery.Request{Kind: "progress"})
+	waitSideIdle(tst, a, d, "unsupported daemon side query")
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		a.stateMu.Lock()
-		done := !d.busy
-		a.stateMu.Unlock()
-		if done {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	if d.busy {
-		tst.Fatal("side query stayed busy")
+	result := d.result
+	daemonSide := a.channels.daemonSideQuery
+	a.stateMu.Unlock()
+	if !strings.Contains(result, "旁路查询不可用") && !strings.Contains(strings.ToLower(result), "unavailable") {
+		tst.Fatalf("expected unavailable error, got: %s", result)
 	}
-	if strings.Contains(d.result, "旁路查询不可用") || strings.Contains(d.result, "unavailable") {
-		tst.Fatalf("expected fallback result, got unavailable error: %s", d.result)
+	if daemonSide {
+		tst.Fatal("daemonSideQuery should be marked false after method_not_found")
 	}
-	if !strings.Contains(d.result, "Mac") || !strings.Contains(d.result, "排队 2 条") || !strings.Contains(d.result, "工具 3 次") {
-		tst.Fatalf("fallback result missing live daemon snapshot fields: %s", d.result)
+	stub.mu.Lock()
+	starts, polls, cancels := len(stub.starts), len(stub.polls), len(stub.cancels)
+	stub.mu.Unlock()
+	if starts != 1 || polls != 0 || cancels != 0 {
+		tst.Fatalf("unsupported start should not poll or cancel: starts=%d polls=%d cancels=%d", starts, polls, cancels)
 	}
-	if a.channels.daemonSideQuery {
-		tst.Fatal("daemonSideQuery should be marked false after method_not_found fallback")
+}
+
+func TestChannelSideQueryUnsupportedFlagSkipsStart(tst *testing.T) {
+	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	top := ch.Topics[0]
+	stub := &stubSideDaemon{}
+	attachSideStub(tst, a, h, stub)
+
+	// probeDaemonChannels derives daemonSideQuery from the daemon's method list;
+	// a daemon without channels.side.* leaves this false.
+	a.channels.daemonSideQuery = false
+	d := a.openChannelSideQuery(ch.ID, top.ID, mac.ID, "")
+	if d == nil {
+		tst.Fatal("failed to open side query")
+	}
+	a.runChannelSideQuery(d, sidequery.Request{Kind: "progress"})
+	waitSideIdle(tst, a, d, "flagged-unsupported side query")
+
+	a.stateMu.Lock()
+	result := d.result
+	a.stateMu.Unlock()
+	if !strings.Contains(result, "旁路查询不可用") && !strings.Contains(strings.ToLower(result), "unavailable") {
+		tst.Fatalf("expected unavailable error, got: %s", result)
+	}
+	stub.mu.Lock()
+	starts := len(stub.starts)
+	stub.mu.Unlock()
+	if starts != 0 {
+		tst.Fatalf("daemon without side support must not receive side.start, got %d calls", starts)
+	}
+}
+
+func TestChannelSideQueryOfflineDaemon(tst *testing.T) {
+	a, ch, _, mac := policyTestApp(tst, nil)
+	top := ch.Topics[0]
+	a.agentRPC = nil
+
+	d := a.openChannelSideQuery(ch.ID, top.ID, mac.ID, "")
+	if d == nil {
+		tst.Fatal("failed to open side query")
+	}
+	a.runChannelSideQuery(d, sidequery.Request{Kind: "progress"})
+	waitSideIdle(tst, a, d, "offline daemon side query")
+
+	a.stateMu.Lock()
+	result := d.result
+	a.stateMu.Unlock()
+	if !strings.Contains(result, "后台服务未连接") && !strings.Contains(strings.ToLower(result), "daemon disconnected") {
+		tst.Fatalf("expected disconnected error, got: %s", result)
+	}
+}
+
+// TestChannelSideQueryUnavailableWithStaleClient proves a stale daemon client
+// handle cannot be used once the daemon link is marked offline: the query fails
+// closed before any channels.side.* RPC is attempted.
+func TestChannelSideQueryUnavailableWithStaleClient(tst *testing.T) {
+	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	top := ch.Topics[0]
+	stub := &stubSideDaemon{}
+	attachSideStub(tst, a, h, stub)
+	a.daemonUnavailable = true
+
+	d := a.openChannelSideQuery(ch.ID, top.ID, mac.ID, "")
+	if d == nil {
+		tst.Fatal("failed to open side query")
+	}
+	// Pass the member explicitly so the offline check runs before any member
+	// lookup RPC could be attempted.
+	a.runChannelSideQuery(d, sidequery.Request{Kind: "progress", MemberID: mac.ID})
+	waitSideIdle(tst, a, d, "offline stale-client side query")
+
+	a.stateMu.Lock()
+	result := d.result
+	a.stateMu.Unlock()
+	if !strings.Contains(result, "后台服务未连接") && !strings.Contains(strings.ToLower(result), "daemon disconnected") {
+		tst.Fatalf("expected disconnected error, got: %s", result)
+	}
+	stub.mu.Lock()
+	starts, polls, cancels := len(stub.starts), len(stub.polls), len(stub.cancels)
+	stub.mu.Unlock()
+	if starts != 0 || polls != 0 || cancels != 0 {
+		tst.Fatalf("offline stale client issued side RPCs: starts=%d polls=%d cancels=%d", starts, polls, cancels)
 	}
 }
 
 func TestChannelSideQueryAISummaryAction(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	top := ch.Topics[0]
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
+	stub := &stubSideDaemon{}
+	attachSideStub(tst, a, h, stub)
 
 	tt := ui.NewTester(bindTestView(a, func() { a.channelsDock() }), 360, 900)
 	tt.Frame()
@@ -221,7 +391,13 @@ func TestChannelSideQueryAISummaryAction(tst *testing.T) {
 	if a.channels.sideDialog.last.Kind != "btw" {
 		tst.Fatalf("expected btw request, got %+v", a.channels.sideDialog.last)
 	}
-	msgs, _ := a.channels.store.ListTopicMessages(top.ID, 0)
+	stub.mu.Lock()
+	if len(stub.starts) != 1 || stub.starts[0].Kind != "btw" || stub.starts[0].Question == "" || stub.starts[0].MemberID != mac.ID {
+		stub.mu.Unlock()
+		tst.Fatalf("unexpected AI summary start request: %+v", stub.starts)
+	}
+	stub.mu.Unlock()
+	msgs, _ := h.store.ListTopicMessages(top.ID, 0)
 	if len(msgs) != 0 {
 		tst.Fatalf("AI summary created topic messages: %+v", msgs)
 	}

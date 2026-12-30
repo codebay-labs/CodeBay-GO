@@ -11,14 +11,14 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestMemberOptionsColdStart(tst *testing.T) {
 	a, _, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	server := &startServer{started: make(chan map[string]any, 1), closed: make(chan string, 1)}
-	attachFakeDaemon(tst, a, server)
+	h.attachAgentStub(tst, server)
 	a.openEditMemberModal(mac)
 	st := a.channels
 	st.memModalAgentsHost = "local"
@@ -69,7 +69,7 @@ func TestMemberOptionsColdStart(tst *testing.T) {
 	click("跟随默认设置")
 	click("计划模式")
 	click("保存更新")
-	saved, err := st.store.GetMember(mac.ID)
+	saved, err := h.store.GetMember(mac.ID)
 	if err != nil || saved.Model != "demo" || saved.ThoughtLevel != "high" || saved.PermissionMode != "plan" {
 		tst.Fatalf("member options not saved: %+v %v", saved, err)
 	}
@@ -82,8 +82,7 @@ func TestMemberOptionsColdStart(tst *testing.T) {
 
 func TestMemberSaveUpdatesEveryLiveTopic(tst *testing.T) {
 	a, ch, vm, mac := policyTestApp(tst, nil)
-	server := &startServer{memberUpdates: make(chan protocol.Request, 16)}
-	attachFakeDaemon(tst, a, server)
+	h := daemonFor(tst, a)
 	st := a.channels
 	for _, topic := range []string{ch.Topics[0].ID, "second"} {
 		s := a.channelSession(ch.ID, topic, mac.ID, "")
@@ -101,45 +100,26 @@ func TestMemberSaveUpdatesEveryLiveTopic(tst *testing.T) {
 	st.memModalMode = "plan"
 	st.memModalModel = "model-a"
 	st.memModalThought = "high"
-	if !a.commitMemberModal() {
+	var committed bool
+	withAppState(a, func() { committed = a.commitMemberModal() })
+	h.settle()
+	if !committed {
 		tst.Fatal(st.memModalErr)
 	}
-	seen := map[string]map[string]string{}
-	order := map[string][]string{}
-	for range 8 {
-		select {
-		case r := <-server.memberUpdates:
-			var p struct {
-				ID      string
-				Config  string `json:"config_id"`
-				Value   string
-				Enabled bool
-			}
-			if err := json.Unmarshal(r.Params, &p); err != nil {
-				tst.Fatal(err)
-			}
-			if seen[p.ID] == nil {
-				seen[p.ID] = map[string]string{}
-			}
-			if r.Method == protocol.MethodAgentAutoApprove && p.Enabled {
-				seen[p.ID]["auto"] = "enabled"
-			} else {
-				seen[p.ID][p.Config] = p.Value
-				order[p.ID] = append(order[p.ID], p.Config)
-			}
-		case <-time.After(2 * time.Second):
-			tst.Fatalf("missing live updates: %v", seen)
-		}
+	saved, err := h.store.GetMember(mac.ID)
+	if err != nil {
+		tst.Fatal(err)
 	}
-	for _, topic := range []string{ch.Topics[0].ID, "second"} {
-		key := channels.SessionKey(ch.ID, topic, mac.ID)
-		got := seen[key]
-		if got["auto"] != "enabled" || got["mode"] != "plan" || got["provider-model"] != "model-a" || got["thought_level"] != "high" {
-			tst.Fatalf("wrong updates: %v", seen)
-		}
-		if len(order[key]) < 2 || order[key][0] != "provider-model" || order[key][1] != "thought_level" {
-			tst.Fatalf("expected model before thought_level: %v", order[key])
-		}
+	if !saved.AutoApprove || saved.PermissionMode != "plan" || saved.Model != "model-a" || saved.ThoughtLevel != "high" {
+		tst.Fatalf("member settings not persisted through daemon: %+v", saved)
+	}
+	if got := h.count(protocol.MethodChannelsMemberUpdate); got != 1 {
+		tst.Fatalf("member update RPC count = %d, want 1", got)
+	}
+	// Live-session setting pushes are owned by the daemon driver; the app must
+	// not send duplicate config RPCs alongside the member update RPC.
+	if got := h.count(protocol.MethodAgentSetConfig) + h.count(protocol.MethodAgentAutoApprove); got != 0 {
+		tst.Fatalf("app pushed member settings directly (%d RPCs)", got)
 	}
 	st.activeTopicID = "new-topic"
 	if cat := a.memberCatalog(st, st.memberEndpoint()); len(cat.models) != 1 || len(cat.thoughts) != 1 || len(cat.modes) != 2 || cat.current != "" || cat.pending != "" {
@@ -153,12 +133,9 @@ func TestMemberSaveUpdatesEveryLiveTopic(tst *testing.T) {
 
 func TestMemberOptionsCachedByHostAndAgent(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
-	cache, err := remotecache.Open(filepath.Join(tst.TempDir(), "remote-cache.sqlite"))
-	if err != nil {
-		tst.Fatal(err)
-	}
-	defer cache.Close()
-	a.remoteCache = cache
+	h := daemonFor(tst, a)
+	isolateDaemonData(tst)
+	wireTestRPC(tst, a)
 
 	// Store an entry older than the 15-minute cover TTL for local + mac.AgentKind.
 	oldAt := time.Now().Add(-48 * time.Hour).Unix()
@@ -186,7 +163,7 @@ func TestMemberOptionsCachedByHostAndAgent(tst *testing.T) {
 
 	// A different member in a different WorkDir on the same host + agent must hit the local cache.
 	otherDir := filepath.Join(tst.TempDir(), "another-repo")
-	m2, err := a.channels.store.AddMember(channels.Member{
+	m2, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "dev2", DisplayName: "Dev2",
 		AgentKind: mac.AgentKind, WorkDir: otherDir, Enabled: true,
 	})
@@ -242,12 +219,9 @@ func TestMemberOptionsCachedByHostAndAgent(tst *testing.T) {
 
 func TestMemberOptionsRefreshPreservesScroll(tst *testing.T) {
 	a, _, _, mac := policyTestApp(tst, nil)
-	cache, err := remotecache.Open(filepath.Join(tst.TempDir(), "scroll-cache.sqlite"))
-	if err != nil {
-		tst.Fatal(err)
-	}
-	defer cache.Close()
-	a.remoteCache = cache
+	h := daemonFor(tst, a)
+	isolateDaemonData(tst)
+	wireTestRPC(tst, a)
 	a.saveMemberOptionsCache("", mac.AgentKind, agentCatalog{
 		At: time.Now().Unix(),
 		Config: []acp.ConfigOption{
@@ -256,7 +230,7 @@ func TestMemberOptionsRefreshPreservesScroll(tst *testing.T) {
 		Modes: []acp.ModeOption{{ID: "ask", Name: "Ask"}},
 	})
 	server := &startServer{started: make(chan map[string]any, 1), closed: make(chan string, 1)}
-	attachFakeDaemon(tst, a, server)
+	h.attachAgentStub(tst, server)
 	a.openEditMemberModal(mac)
 	st := a.channels
 	st.memModalAgentsHost = "local"

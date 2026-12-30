@@ -18,28 +18,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
-func testerTextField(tt *ui.Tester, placeholder string) (ui.AccessInfo, bool) {
-	for _, info := range tt.AccessAll() {
-		if info.Role == ui.RoleTextField && info.Placeholder == placeholder {
-			return info, true
-		}
-	}
-	return ui.AccessInfo{}, false
-}
-
-func clickTesterTextField(t *testing.T, tt *ui.Tester, placeholder string) {
-	t.Helper()
-	info, ok := testerTextField(tt, placeholder)
-	if !ok {
-		t.Fatalf("text field %q missing; texts = %v", placeholder, tt.Texts())
-	}
-	tt.ClickAt(ui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2})
-	tt.Frame()
-	if active, _ := tt.TextInputActive(); !active {
-		t.Fatalf("text field %q did not take focus", placeholder)
-	}
-}
-
 func TestSharedPanelAppearance(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		a := &App{palette: PaletteFor("", dark)}
@@ -139,14 +117,6 @@ func TestQuitDialogReopensInMainView(t *testing.T) {
 		if a.quitAsking || a.quit.open || a.readyToQuit || tt.HasText(quitDialogTitle(n)) {
 			t.Fatal("cancel left a pending quit")
 		}
-	}
-}
-
-func assertDialogControlVisible(tst *testing.T, tt *ui.Tester, label string, w, h float32) {
-	tst.Helper()
-	r, ok := tt.Find(label)
-	if !ok || r.W <= 0 || r.H <= 0 || r.X < 0 || r.Y < 0 || r.X+r.W > w || r.Y+r.H > h {
-		tst.Errorf("%q outside %.0fx%.0f: %+v", label, w, h, r)
 	}
 }
 
@@ -483,14 +453,13 @@ func TestNoPrivateNamesInUIPlaceholders(t *testing.T) {
 
 func TestThreadComposerCmdEnterSends(t *testing.T) {
 	a, ch, _, _ := policyTestApp(t, nil)
+	h := daemonFor(t, a)
 	st := a.channels
-	drv := &stubChannelDriver{}
-	st.hub = channels.NewHub(st.store, drv, nil)
-	threadTop, err := st.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "线程回复", Kind: channels.TopicFeature})
+	threadTop, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "线程回复", Kind: channels.TopicFeature})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := st.store.GetChannel(ch.ID)
+	fresh, err := h.store.GetChannel(ch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +468,7 @@ func TestThreadComposerCmdEnterSends(t *testing.T) {
 		t.Fatalf("thread topic %s missing from channel", threadTop.ID)
 	}
 	latest := func() (channels.Channel, channels.Topic) {
-		c, err := st.store.GetChannel(ch.ID)
+		c, err := h.store.GetChannel(ch.ID)
 		if err != nil {
 			return fresh, curTopic
 		}
@@ -523,7 +492,7 @@ func TestThreadComposerCmdEnterSends(t *testing.T) {
 		if *draft != "" {
 			t.Fatalf("draft not cleared after %q: %q", want, *draft)
 		}
-		msgs, err := st.store.ListTopicMessages(threadTop.ID, 20)
+		msgs, err := h.store.ListTopicMessages(threadTop.ID, 20)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -634,7 +603,7 @@ func TestFeishuTopicModalStaysOpenOnRefresh(t *testing.T) {
 		Connection: "online",
 		Bindings:   map[string]feishuBinding{},
 	}, nil)
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay", Name: "研发"})
+	ch, err := daemonFor(t, a).store.CreateChannel(channels.Channel{ProjectKey: "CodeBay", Name: "研发"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,10 +629,11 @@ func TestFeishuTopicModalStaysOpenOnRefresh(t *testing.T) {
 	f.view.Bindings = map[string]feishuBinding{ch.ID: cur.Bindings[ch.ID]}
 	f.view.Channels = channelsWithLink(false)
 	f.loaded = true
-	a.selectTopic(ch.ID, top.ID)
-	a.openFeishuTopicModal(ch.ID, top.ID)
-
 	tt := ui.NewTester(bindTestView(a, func() { a.feishuTopicModal() }), 900, 720)
+	tt.Frame()
+	daemonFor(t, a).selectTopic(ch.ID, top.ID)
+	a.openFeishuTopicModal(ch.ID, top.ID)
+	tt.Frame()
 	waitForCondition(t, tt, func() bool {
 		return tt.HasText(tr("暂停同步", "Pause")) && !f.loading
 	}, "topic modal open")

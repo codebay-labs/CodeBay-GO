@@ -10,7 +10,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
 func TestEnsureContextEngineDefaultFailsClosedWhenSettingsUnloaded(t *testing.T) {
@@ -21,7 +20,7 @@ func TestEnsureContextEngineDefaultFailsClosedWhenSettingsUnloaded(t *testing.T)
 	}
 	a.setBiliHostStatus("", bilicontext.Status{Ready: true})
 	a.channelSetMemberBillionContext(ch.ID, mac, true)
-	saved, err := a.channels.store.GetMember(mac.ID)
+	saved, err := daemonFor(t, a).store.GetMember(mac.ID)
 	if err != nil || saved.BillionContext {
 		t.Fatalf("member must stay without long context after settings failure: %+v err=%v", saved, err)
 	}
@@ -56,8 +55,9 @@ func TestEnsureContextEngineDefaultFailsClosedWhenSettingsUnloaded(t *testing.T)
 
 func TestEnsureContextEngineDefaultWritesBuiltinAndPreservesExistingMembers(t *testing.T) {
 	a, _, _, _ := policyTestApp(t, nil)
+	t.Setenv("CODEBAY_DATA_DIR", t.TempDir())
 	a.settingsValues = map[string]any{}
-	a.settingsStore = settings.Open(filepath.Join(t.TempDir(), "settings.json"))
+	wireTestRPC(t, a)
 	if err := a.ensureContextEngineDefault(""); err != nil {
 		t.Fatal(err)
 	}
@@ -68,14 +68,14 @@ func TestEnsureContextEngineDefaultWritesBuiltinAndPreservesExistingMembers(t *t
 	// Once a legacy member is enabled on a host with no explicit setting, the
 	// default pass must keep the legacy engine instead of rewriting settings.
 	a2, ch2, _, _ := policyTestApp(t, nil)
-	if _, err := a2.channels.store.AddMember(channels.Member{
+	if _, err := daemonFor(t, a2).store.AddMember(channels.Member{
 		ChannelID: ch2.ID, Handle: "legacy", DisplayName: "Legacy", AgentKind: "claudeCode",
 		WorkDir: filepath.Join(t.TempDir(), "legacy"), Enabled: true, BillionContext: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	a2.settingsValues = map[string]any{}
-	a2.settingsStore = settings.Open(filepath.Join(t.TempDir(), "settings.json"))
+	wireTestRPC(t, a2)
 	if err := a2.ensureContextEngineDefault(""); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestEnsureContextEngineDefaultWritesBuiltinAndPreservesExistingMembers(t *t
 func TestEnsureContextEngineDefaultReportsLocalWriteFailure(t *testing.T) {
 	a, _, _, _ := policyTestApp(t, nil)
 	a.settingsValues = map[string]any{}
-	a.settingsStore = settings.Open(t.TempDir()) // directory path: writes fail
+	a.localRPCFn = func(context.Context, string, any, any) error { return errors.New("write failed") }
 	if err := a.ensureContextEngineDefault(""); err == nil {
 		t.Fatal("expected local settings write failure")
 	}
@@ -120,7 +120,7 @@ func TestEnsureContextEngineDefaultUsesRemoteExecutorSettings(t *testing.T) {
 		t.Fatalf("expected remote write failure, got %v", err)
 	}
 	a.channelSetMemberBillionContext(vm.ChannelID, vm, true)
-	saved, err := a.channels.store.GetMember(vm.ID)
+	saved, err := daemonFor(t, a).store.GetMember(vm.ID)
 	if err != nil || saved.BillionContext {
 		t.Fatalf("remote member must not enable after write failure: %+v err=%v", saved, err)
 	}

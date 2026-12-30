@@ -11,8 +11,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/projects"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
 // TestProjectSettingsCommit proves the one settings dialog round-trips: it
@@ -23,15 +21,12 @@ func TestProjectSettingsCommit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEBAY_DATA_DIR", dir)
 	a := &App{
-		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
-		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
 		started:       true,
 		activeProject: "p2", // not the edited project: no rescan or ssh here
 	}
+	wireTestRPC(t, a)
 	p := projects.Project{ID: "p1", Name: "srv", Path: "/home/u/old", Remote: "oldhost"}
-	if err := a.projectsStore.Add(p); err != nil {
-		t.Fatal(err)
-	}
+	addTestProject(t, p)
 	a.projectList = []projects.Project{p}
 	a.beginProjectSettings(p)
 	st := a.uiSt()
@@ -77,15 +72,13 @@ func TestProjectSettingsDialogRenders(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &App{
-		projectList:   []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/proj", Remote: "host", Shared: true, LocalMirror: mirrorDir}},
-		sessions:      map[string][]agentsession.AgentSession{},
-		expanded:      map[string]bool{},
-		loading:       map[string]bool{},
-		panels:        map[string]*panelData{},
-		appearance:    "system",
-		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
-		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
-		started:       true,
+		projectList: []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/proj", Remote: "host", Shared: true, LocalMirror: mirrorDir}},
+		sessions:    map[string][]agentsession.AgentSession{},
+		expanded:    map[string]bool{},
+		loading:     map[string]bool{},
+		panels:      map[string]*panelData{},
+		appearance:  "system",
+		started:     true,
 	}
 	a.runs = NewSessions(a.post, a.terminalOptions)
 	a.palette = PaletteFor(a.appearance, false)
@@ -185,18 +178,15 @@ func TestProjectNamesAndLocationsStayUnique(t *testing.T) {
 	t.Setenv("CODEBAY_DATA_DIR", dir)
 	settingsTestHome(t)
 	a := &App{
-		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
-		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
 		started:       true,
 		activeProject: "p3",
 	}
+	wireTestRPC(t, a)
 	p1 := projects.Project{ID: "p2", Name: "api", Path: "/home/u/api", Remote: "host"}
 	p2 := projects.Project{ID: "p3", Name: "api-2", Path: "/home/u/other", Remote: "host"}
 	p3 := projects.Project{ID: "p4", Name: "web", Path: "/home/u/web", Remote: "other"}
 	for _, p := range []projects.Project{p1, p2, p3} {
-		if err := a.projectsStore.Add(p); err != nil {
-			t.Fatal(err)
-		}
+		addTestProject(t, p)
 	}
 	a.projectList = []projects.Project{p1, p2, p3}
 
@@ -232,20 +222,8 @@ func TestProjectNamesAndLocationsStayUnique(t *testing.T) {
 func TestProjectSettingsPathChangeResetsSessionsAndCaches(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEBAY_DATA_DIR", dir)
-	cache, err := remotecache.Open(filepath.Join(dir, "remote-cache.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cache.Close() })
-	cache.Put("sessions", "p1", `[{"id":"old-sess"}]`)
-	cache.Put("panels", "p1", `{"root":"/home/u/old"}`)
-	cache.Put("file", "p1:README.md", "old readme")
-	cache.Put("sessions", "p10", `[{"id":"other-project"}]`)
 
 	a := &App{
-		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
-		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
-		remoteCache:   cache,
 		sessions: map[string][]agentsession.AgentSession{
 			"p1": {{ID: "old-sess", ProjectID: "p1", Title: "old"}},
 		},
@@ -255,10 +233,13 @@ func TestProjectSettingsPathChangeResetsSessionsAndCaches(t *testing.T) {
 		started:       true,
 		activeProject: "p2", // keep ssh/mount out of this unit test
 	}
+	daemon := wireTestRPC(t, a)
+	daemon.cachePut("sessions", "p1", `[{"id":"old-sess"}]`)
+	daemon.cachePut("panels", "p1", `{"root":"/home/u/old"}`)
+	daemon.cachePut("file", "p1:README.md", "old readme")
+	daemon.cachePut("sessions", "p10", `[{"id":"other-project"}]`)
 	p := projects.Project{ID: "p1", Name: "srv", Path: "/home/u/old", Remote: "host.invalid"}
-	if err := a.projectsStore.Add(p); err != nil {
-		t.Fatal(err)
-	}
+	addTestProject(t, p)
 	a.projectList = []projects.Project{p}
 
 	a.beginProjectSettings(p)
@@ -284,17 +265,17 @@ func TestProjectSettingsPathChangeResetsSessionsAndCaches(t *testing.T) {
 	if a.coverStartKey != "" {
 		t.Fatalf("coverStartKey = %q, want cleared", a.coverStartKey)
 	}
-	if _, ok := cache.Get("sessions", "p1"); ok {
+	if _, ok := daemon.cacheGet("sessions", "p1"); ok {
 		t.Fatal("remoteCache sessions for p1 not cleared")
 	}
-	if _, ok := cache.Get("panels", "p1"); ok {
+	if _, ok := daemon.cacheGet("panels", "p1"); ok {
 		t.Fatal("remoteCache panels for p1 not cleared")
 	}
-	if _, ok := cache.Get("file", "p1:README.md"); ok {
+	if _, ok := daemon.cacheGet("file", "p1:README.md"); ok {
 		t.Fatal("remoteCache file for p1 not cleared")
 	}
 	// Exact-key Delete must not clobber another project with a shared prefix.
-	if _, ok := cache.Get("sessions", "p10"); !ok {
+	if _, ok := daemon.cacheGet("sessions", "p10"); !ok {
 		t.Fatal("remoteCache sessions for unrelated project p10 was clobbered")
 	}
 }
@@ -303,16 +284,13 @@ func TestLocalProjectSettingsSavesGitRepos(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEBAY_DATA_DIR", dir)
 	a := &App{
-		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
-		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
 		started:       true,
 		activeProject: "other",
 		panels:        map[string]*panelData{"loc": {loaded: true}},
 	}
+	wireTestRPC(t, a)
 	p := projects.Project{ID: "loc", Name: "ws", Path: dir}
-	if err := a.projectsStore.Add(p); err != nil {
-		t.Fatal(err)
-	}
+	addTestProject(t, p)
 	a.projectList = []projects.Project{p}
 
 	a.beginProjectSettings(p)
@@ -333,15 +311,13 @@ func TestProjectSettingsHostInputKeepsFocusWhileTyping(tst *testing.T) {
 	dir := tst.TempDir()
 	tst.Setenv("CODEBAY_DATA_DIR", dir)
 	a := &App{
-		projectList:   []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/proj", Remote: "host"}},
-		sessions:      map[string][]agentsession.AgentSession{},
-		expanded:      map[string]bool{},
-		loading:       map[string]bool{},
-		panels:        map[string]*panelData{},
-		appearance:    "system",
-		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
-		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
-		started:       true,
+		projectList: []projects.Project{{ID: "p1", Name: "srv", Path: "/home/u/proj", Remote: "host"}},
+		sessions:    map[string][]agentsession.AgentSession{},
+		expanded:    map[string]bool{},
+		loading:     map[string]bool{},
+		panels:      map[string]*panelData{},
+		appearance:  "system",
+		started:     true,
 	}
 	a.runs = NewSessions(a.post, a.terminalOptions)
 	a.palette = PaletteFor(a.appearance, false)
@@ -374,8 +350,7 @@ func TestMachineSidebarSearchKeepsFocusWhileTyping(tst *testing.T) {
 			{ID: "p1", Name: "local", Path: dir},
 			{ID: "p2", Name: "remote", Path: "/home/u/app", Remote: "vm121"},
 		},
-		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
-		palette:       Light(),
+		palette: Light(),
 	}
 	tt := ui.NewTester(a.machineSidebar, 280, 640)
 	tt.Frame()

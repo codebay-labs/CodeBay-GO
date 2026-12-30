@@ -37,7 +37,6 @@ func TestTrayFlyoutSnapshotSortingAndTitle(tst *testing.T) {
 				},
 			},
 		},
-		daemonBacked: true,
 		daemonRuntime: channelRuntimeSnapshot{
 			Topics: map[string]channelTopicRuntimeSnapshot{
 				"top-running": {

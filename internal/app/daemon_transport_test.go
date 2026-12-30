@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
-	"github.com/codebay-labs/codebay-go/internal/tabs"
 )
 
 // fakeDaemonDialer answers each dial with a fresh client over a net.Pipe whose
@@ -195,23 +193,18 @@ func TestRestoreAttachesLiveSession(t *testing.T) {
 	}
 
 	project := projects.Project{ID: "11111111-1111-1111-1111-111111111111", Name: "demo", Path: "/tmp/demo"}
-	store := tabs.Open(filepath.Join(t.TempDir(), "terminal-tabs.json"))
-	if err := store.Replace("/tmp/demo", []tabs.Tab{{
-		ID: "tab-1", ProjectID: project.ID, WorkspacePath: "/tmp/demo", Order: 0,
-		DaemonSessionID: &daemonID,
-	}}); err != nil {
-		t.Fatalf("save tabs: %v", err)
-	}
-
 	state := &App{
-		palette:        Light(),
-		projectList:    []projects.Project{project},
-		sessions:       map[string][]agentsession.AgentSession{},
-		expanded:       map[string]bool{},
-		loading:        map[string]bool{},
-		panels:         map[string]*panelData{},
-		railShown:      map[string]int{},
-		tabsStore:      store,
+		palette:     Light(),
+		projectList: []projects.Project{project},
+		sessions:    map[string][]agentsession.AgentSession{},
+		expanded:    map[string]bool{},
+		loading:     map[string]bool{},
+		panels:      map[string]*panelData{},
+		railShown:   map[string]int{},
+		tabsStrips: map[string][]terminalTab{"/tmp/demo": {{
+			ID: "tab-1", ProjectID: project.ID, WorkspacePath: "/tmp/demo", Order: 0,
+			DaemonSessionID: &daemonID,
+		}}},
 		settingsValues: map[string]any{},
 	}
 	state.runs = NewSessions(state.post, state.terminalOptions)
@@ -220,6 +213,10 @@ func TestRestoreAttachesLiveSession(t *testing.T) {
 	state.restoreTabs()
 	defer state.runs.CloseAll()
 
+	deadline := time.Now().Add(15 * time.Second)
+	for len(state.runs.List()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
 	restored := state.runs.List()
 	if len(restored) != 1 {
 		t.Fatalf("restored tabs = %d, want the saved one", len(restored))

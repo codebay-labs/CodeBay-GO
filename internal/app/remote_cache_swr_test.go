@@ -10,16 +10,10 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/gitlog"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
 )
 
 func TestRemotePanelsDirAndFilesCacheRoundTrip(tst *testing.T) {
-	cachePath := filepath.Join(tst.TempDir(), "remote-cache.sqlite")
-	store, err := remotecache.Open(cachePath)
-	if err != nil {
-		tst.Fatal(err)
-	}
-	tst.Cleanup(func() { _ = store.Close() })
+	daemon := isolateDaemonData(tst)
 
 	proj := projects.Project{ID: "rem-p1", Name: "CC远程", Path: "/home/dev/ws", Remote: "devbox"}
 	rootEntries := []files.Entry{
@@ -37,19 +31,19 @@ func TestRemotePanelsDirAndFilesCacheRoundTrip(tst *testing.T) {
 		RootEntries:  rootEntries,
 		RepoBranches: map[string]string{filepath.Clean(proj.Path + "/docs"): "feature/doc"},
 	})
-	store.Put("panels", proj.ID, string(panelRaw))
+	daemon.cachePut("panels", proj.ID, string(panelRaw))
 	subRaw, _ := json.Marshal(subEntries)
-	store.Put("dir", proj.ID+":docs", string(subRaw))
+	daemon.cachePut("dir", proj.ID+":docs", string(subRaw))
 	fullRaw, _ := json.Marshal(fullList)
-	store.Put("files_list", proj.ID, string(fullRaw))
+	daemon.cachePut("files_list", proj.ID, string(fullRaw))
 
-	// Fresh App instance simulates restarting the app with warm remoteCache.
+	// Fresh App instance simulates restarting the app with a warm daemon cache.
 	a := &App{
 		palette:     Light(),
-		remoteCache: store,
 		openDirs:    map[string]bool{"docs": true},
 		projectList: []projects.Project{proj},
 	}
+	wireTestRPC(tst, a)
 	a.ensurePanels(proj)
 	data := a.panelsFor(proj.ID)
 	if !data.loaded || !data.cached {
@@ -65,9 +59,9 @@ func TestRemotePanelsDirAndFilesCacheRoundTrip(tst *testing.T) {
 		tst.Fatalf("expected cached full file list immediately, got %+v", data.files)
 	}
 
-	// Expanding an unhydrated directory reads from dir cache synchronously.
+	// Expanding an unhydrated directory reads from the daemon dir cache.
 	sub2Raw, _ := json.Marshal([]files.Entry{{Name: "main.go", Dir: false}})
-	store.Put("dir", proj.ID+":cmd", string(sub2Raw))
+	daemon.cachePut("dir", proj.ID+":cmd", string(sub2Raw))
 	a.ensureLazyDir(proj, data, "cmd")
 	if len(data.lazy["cmd"]) != 1 || data.lazy["cmd"][0].Name != "main.go" {
 		tst.Fatalf("expected ensureLazyDir to hydrate cmd from cache, got %+v", data.lazy["cmd"])
@@ -77,12 +71,7 @@ func TestRemotePanelsDirAndFilesCacheRoundTrip(tst *testing.T) {
 }
 
 func TestRemoteWorkbenchReposAndLogCacheRoundTrip(tst *testing.T) {
-	cachePath := filepath.Join(tst.TempDir(), "remote-cache.sqlite")
-	store, err := remotecache.Open(cachePath)
-	if err != nil {
-		tst.Fatal(err)
-	}
-	tst.Cleanup(func() { _ = store.Close() })
+	daemon := isolateDaemonData(tst)
 
 	p1 := projects.Project{ID: "rem-1", Name: "sdk-common", Path: "/srv/ws/sdk-common", Remote: "devbox"}
 	p2 := projects.Project{ID: "rem-2", Name: "sdk-dy", Path: "/srv/ws/sdk-dy", Remote: "devbox"}
@@ -96,9 +85,13 @@ func TestRemoteWorkbenchReposAndLogCacheRoundTrip(tst *testing.T) {
 		behind: 5, loaded: true,
 	}
 
-	a1 := &App{palette: Light(), remoteCache: store}
+	a1 := &App{palette: Light()}
+	wireTestRPC(tst, a1)
 	reposKey := wbReposCacheKey(wbScopeWorkspace, []projects.Project{p1, p2})
 	a1.wbSaveCachedRepos(reposKey, []*wbRepo{r1, r2})
+	if _, ok := daemon.cacheGet(wbReposCacheTable, reposKey); !ok {
+		tst.Fatal("expected wb_repos written through daemon cache.put")
+	}
 
 	logKey := wbLogCacheKey(wbScopeWorkspace, "", []*wbRepo{r1, r2})
 	now := time.Now().Truncate(time.Second)
@@ -114,8 +107,9 @@ func TestRemoteWorkbenchReposAndLogCacheRoundTrip(tst *testing.T) {
 	}
 	a1.wbSaveCachedLog(logKey, srcLog)
 
-	// Fresh App instance simulates restart.
-	a2 := &App{palette: Light(), remoteCache: store}
+	// Fresh App instance simulates restart with a cold in-memory mirror.
+	a2 := &App{palette: Light()}
+	wireTestRPC(tst, a2)
 	restoredRepos, ok := a2.wbLoadCachedRepos(reposKey)
 	if !ok || len(restoredRepos) != 2 {
 		tst.Fatalf("expected 2 restored repos, ok=%v len=%d", ok, len(restoredRepos))

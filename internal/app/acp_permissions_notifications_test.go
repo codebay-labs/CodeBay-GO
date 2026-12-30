@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -21,12 +19,7 @@ import (
 // permissions saves per (remote, agentKind) and pre-selects on the next cover.
 func TestPermissionPreferencePersistsAcrossCovers(t *testing.T) {
 	a := New()
-	cache, err := remotecache.Open(filepath.Join(t.TempDir(), "cache.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cache.Close()
-	a.remoteCache = cache
+	wireTestRPC(t, a)
 
 	cover1 := a.runs.OpenAgent("p1", "/tmp/work", "claudeCode", "Claude Code", "New")
 	cover1.cover = true
@@ -247,6 +240,9 @@ func TestApprovalSnackbarAndJumpFromCodeMode(t *testing.T) {
 // appear as a snackbar and allow/reject directly without navigating to the topic.
 func TestChannelApprovalSnackbarDirectApprove(t *testing.T) {
 	a := New()
+	// Approval commands now require a live daemon link; attach a stub client so
+	// the direct approve action can reach the RPC boundary.
+	a.agentRPC = fakeControlAgent(t)
 	a.palette = Light()
 	a.activeMode = workspace.Code
 	ch := channels.Channel{

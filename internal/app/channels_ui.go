@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 	"slices"
@@ -29,6 +28,20 @@ import (
 func channelPopoverWidth(limit float32) func() float32 {
 	size := ui.Current().Size()
 	return func() float32 { return min(limit, max(240, size.Get().Width-24)) }
+}
+
+// SendUserReply posts a user message through the daemon. It is idempotent per
+// call so retries never duplicate channel messages.
+func (g *channelGateway) SendUserReply(channelID, topicID, text string, members []string, images []acp.Image, immediate bool, replyTo int64) error {
+	return g.rpcIdem(protocol.MethodChannelsSend, map[string]any{
+		"channel_id": channelID,
+		"topic_id":   topicID,
+		"text":       text,
+		"members":    members,
+		"images":     images,
+		"immediate":  immediate,
+		"reply_to":   replyTo,
+	}, nil)
 }
 
 func topicKindMeta(kind channels.TopicKind, p Palette) (label string, tint style.Color) {
@@ -1684,7 +1697,7 @@ func (a *App) channelKnowledgeButton(msg channels.Message) {
 		return
 	}
 	a.channelFooterIconButton("sparkles", t("保存到群聊知识库", "Save to group knowledge"), t("保存这条消息，供群内其他话题复用", "Save this message for reuse across group topics"), func() {
-		if _, err := a.channels.store.SaveMessageToKnowledge(msg.ChannelID, msg.TopicID, msg.ID); err != nil {
+		if _, err := a.channelGW().SaveMessageToKnowledge(msg.ChannelID, msg.TopicID, msg.ID); err != nil {
 			a.err = err.Error()
 			return
 		}
@@ -1713,13 +1726,7 @@ func (a *App) channelMessageFooterActions(ch channels.Channel, msg channels.Mess
 				}
 				add(func() {
 					a.channelFooterIconButton("refresh", label, t("用原始文本和图片重新发送", "Resend with the original text and images"), func() {
-						var err error
-						if a.channels.daemonBacked && a.agentRPC != nil {
-							err = a.agentRPC.callRPC(protocol.MethodChannelsResend, map[string]any{"channel_id": msg.ChannelID, "topic_id": msg.TopicID, "message_id": msg.ID}, nil)
-						} else {
-							err = a.channels.hub.ResendMessage(context.Background(), msg.ChannelID, msg.TopicID, msg.ID)
-						}
-						if err != nil {
+						if err := a.channelGW().ResendMessage(msg.ChannelID, msg.TopicID, msg.ID); err != nil {
 							a.err = err.Error()
 							return
 						}
@@ -3523,11 +3530,9 @@ func (a *App) channelDeliverablesStrip(ch channels.Channel, top channels.Topic, 
 	st := a.channels
 	p := a.palette
 	byMsg := map[int64]channels.Artifact{}
-	if len(files) > 0 && st.store != nil {
-		if arts, err := st.store.Artifacts(top.ID, false); err == nil {
-			for _, art := range arts {
-				byMsg[art.Message] = art
-			}
+	if len(files) > 0 {
+		for _, art := range a.channelGW().RenderArtifacts(top.ID) {
+			byMsg[art.Message] = art
 		}
 	}
 	a.highlightChannelElWithSlots(ui.Row().Style(style.Width(style.Fill), style.Padding(8, 12, 9, 14), style.Gap(6), style.Wrap(true), style.Align(style.Center)), hlSlots, 50).Children(func() {
@@ -3660,12 +3665,8 @@ func (a *App) channelFoldedFilesPopover(anchor ui.Element, top channels.Topic, m
 	st := a.channels
 	p := a.palette
 	byMsg := map[int64]channels.Artifact{}
-	if st.store != nil {
-		if arts, err := st.store.Artifacts(top.ID, false); err == nil {
-			for _, art := range arts {
-				byMsg[art.Message] = art
-			}
-		}
+	for _, art := range a.channelGW().RenderArtifacts(top.ID) {
+		byMsg[art.Message] = art
 	}
 	open := ui.NewSignal(true)
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
@@ -4552,7 +4553,7 @@ func (a *App) channelDraftTargets(ch channels.Channel, text string, explicit []s
 
 func (a *App) channelComposerQueueTray(ch channels.Channel, top channels.Topic) {
 	st := a.channels
-	if st == nil || st.hub == nil {
+	if st == nil {
 		return
 	}
 	type queueEntry struct {
@@ -4625,13 +4626,13 @@ func (a *App) sendChannelDraft(channelID, topicID string) {
 
 func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool) {
 	st := a.channels
-	if st == nil || st.hub == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
 	ptr := st.draftPtr(topicID)
 	text := strings.TrimSpace(*ptr)
 	imgs := st.draftImages[topicID]
-	ch, err := st.store.GetChannel(channelID)
+	ch, err := a.channelGW().GetChannel(channelID)
 	if err != nil {
 		a.err = err.Error()
 		return
@@ -4682,12 +4683,12 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 	actualTopicID := topicID
 	if isDraftTopicID(topicID) {
 		title, kind := channels.InferTopicMeta(text, ch.Members)
-		created, err := st.store.CreateTopic(channels.Topic{
+		created, err := a.channelGW().CreateTopic(channels.Topic{
 			ChannelID: channelID,
 			Title:     title,
 			Kind:      kind,
 			Status:    channels.TopicOpen,
-		})
+		}, true)
 		if err != nil {
 			a.err = err.Error()
 			return
@@ -4699,37 +4700,20 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 			st.activeTopicByChannel = map[string]string{}
 		}
 		st.activeTopicByChannel[channelID] = created.ID
-		// Ask the first responding ACP member (@Mac / @Dev) to refine the topic
-		// title and category inline via [[topic:kind|title]].
-		st.hub.MarkTopicAutoTitle(created.ID, title)
 	} else if top, ok := ch.TopicByID(topicID); ok && top.Title == "默认对话" && len(st.messages[topicID]) == 0 {
 		// Also auto-name and classify an untouched default topic on its first message.
 		title, kind := channels.InferTopicMeta(text, ch.Members)
 		top.Title = title
 		top.Kind = kind
-		if _, err := st.store.UpdateTopic(top); err == nil {
-			st.hub.MarkTopicAutoTitle(top.ID, title)
+		if _, err := a.channelGW().UpdateTopic(top, true); err != nil {
+			a.err = err.Error()
+			return
 		}
 	}
 
-	if st.daemonBacked && a.agentRPC != nil {
-		if err := a.agentRPC.callRPC(protocol.MethodChannelsSend, map[string]any{
-			"channel_id": channelID,
-			"topic_id":   actualTopicID,
-			"text":       text,
-			"members":    explicit,
-			"images":     images,
-			"immediate":  immediate,
-			"reply_to":   st.quotes[topicID].id,
-		}, nil); err != nil {
-			a.err = err.Error()
-			return
-		}
-	} else {
-		if _, err := st.hub.SendUserReply(context.Background(), channelID, actualTopicID, text, explicit, images, immediate, st.quotes[topicID].id); err != nil {
-			a.err = err.Error()
-			return
-		}
+	if err := a.channelGW().SendUserReply(channelID, actualTopicID, text, explicit, images, immediate, st.quotes[topicID].id); err != nil {
+		a.err = err.Error()
+		return
 	}
 	*ptr = ""
 	st.draftMentions[topicID] = nil
@@ -4756,10 +4740,10 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 }
 
 func (a *App) saveChannelQuickUpdate(ch channels.Channel) {
-	if a.channels == nil || a.channels.store == nil {
+	if !a.channelStoreReady() {
 		return
 	}
-	if _, err := a.channels.store.UpdateChannel(ch); err != nil {
+	if _, err := a.channelGW().UpdateChannel(ch); err != nil {
 		a.err = err.Error()
 		return
 	}
@@ -4767,10 +4751,10 @@ func (a *App) saveChannelQuickUpdate(ch channels.Channel) {
 }
 
 func (a *App) saveTopicQuickUpdate(top channels.Topic) {
-	if a.channels == nil || a.channels.store == nil {
+	if !a.channelStoreReady() {
 		return
 	}
-	if _, err := a.channels.store.UpdateTopic(top); err != nil {
+	if _, err := a.channelGW().UpdateTopic(top, false); err != nil {
 		a.err = err.Error()
 		return
 	}
@@ -4844,23 +4828,15 @@ func memberStateBadge(state channels.MemberState, p Palette) (string, style.Colo
 }
 
 func (a *App) deleteChannelMember(channelID, memberID string) {
-	if a.channels == nil || a.channels.store == nil {
+	st := a.channels
+	if !a.channelStoreReady() || st == nil {
 		return
 	}
-	if a.channels.daemonBacked {
-		if !a.deleteViaChannelDaemon(protocol.MethodChannelsMemberDelete, map[string]string{"channel_id": channelID, "member_id": memberID}) {
-			return
-		}
-	} else {
-		if a.channels.hub != nil {
-			a.channels.hub.NotifyMemberEndpointChanged(channelID, memberID)
-		}
-		if _, err := a.channels.store.DeleteMember(memberID); err != nil {
-			a.err = err.Error()
-			return
-		}
+	if _, err := a.channelGW().DeleteMember(channelID, memberID); err != nil {
+		a.err = err.Error()
+		return
 	}
-	a.refreshChannelsCache(channelID, a.channels.activeTopicID)
+	a.refreshChannelsCache(channelID, st.activeTopicID)
 }
 
 var _ = time.Now

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -38,12 +39,47 @@ var archGuardBannedImports = map[string]string{
 	"internal/relay":         "relay transport belongs to the daemon",
 	"internal/remotessh":     "remote SSH transport belongs to the daemon",
 	"internal/contextengine": "context engine belongs to the daemon",
+	"internal/settings":      "settings storage must stay behind the daemon RPC boundary",
+	"internal/tabs":          "terminal tab storage must stay behind the daemon RPC boundary",
+	"internal/indexdb":       "session index storage must stay behind the daemon RPC boundary",
+	"internal/agentsapi":     "agent session scanning belongs to the daemon",
+	"internal/remotecache":   "remote cache storage is owned by the daemon and exposed through cache.* RPCs",
+	"internal/aiapi":         "AI key storage and upstream model calls belong to the daemon",
+}
+
+// archGuardBannedStoreCalls lists package-level constructors that open a data
+// store inside the desktop process. Type-only imports (projects.Project,
+// workspace.State) stay legal until the remaining UI code migrates, but the
+// desktop must always reach durable state through daemon RPCs.
+var archGuardBannedStoreCalls = map[string][]string{
+	"internal/projects":   {"Open"},
+	"internal/workspace":  {"Open"},
+	"internal/settings":   {"Open"},
+	"internal/tabs":       {"Open"},
+	"internal/indexdb":    {"Open"},
+	"internal/agentsapi":  {"New"},
+	"internal/quota":      {"NewService", "NewStore", "StoreIn"},
+	"internal/ai":         {"NewKeyStore", "KeyStoreIn", "NewClient"},
+	"internal/completion": {"NewClient"},
+	"internal/channels":   {"Open", "NewHub"},
+	"internal/sidequery":  {"New", "NewWithSettings"},
+}
+
+// archGuardBannedLiterals are durable-storage table names or file names that
+// must never be read or written directly by the desktop process; quota state
+// is owned by the daemon and exposed through quota.* RPCs.
+var archGuardBannedLiterals = map[string]string{
+	"quota_snap_v4":       "quota snapshots must be cached by the daemon, not the desktop",
+	"remote-cache.sqlite": "the daemon owns the remote cache database",
+	"ai-key":              "the AI API key file is owned by the daemon and exposed through ai.key.* RPCs",
+	"channels.sqlite":     "the channels database is owned by the daemon and exposed through channels.* RPCs",
 }
 
 // archGuardAllowedImports may be imported by internal/app for the long term.
 // They are protocol definitions, thin clients, shared UI helpers or small
 // standalone utilities that do not own daemon-side state.
 var archGuardAllowedImports = map[string]bool{
+	"internal/agentopts":   true,
 	"internal/attention":   true,
 	"internal/channelmcp":  true,
 	"internal/client":      true,
@@ -62,13 +98,11 @@ var archGuardAllowedImports = map[string]bool{
 var archGuardLegacyImportCaps = map[string]int{
 	"internal/acp":          17,
 	"internal/acpservice":   16,
-	"internal/agentsapi":    1,
 	"internal/agentsession": 13,
-	"internal/ai":           4,
-	"internal/aiapi":        1,
+	"internal/ai":           3,
 	"internal/bilicontext":  5,
 	"internal/cbvfsserver":  1,
-	"internal/channels":     30,
+	"internal/channels":     31,
 	"internal/chatbridge":   1,
 	"internal/completion":   4,
 	"internal/files":        11,
@@ -76,25 +110,21 @@ var archGuardLegacyImportCaps = map[string]int{
 	"internal/gitgraph":     3,
 	"internal/gitlog":       8,
 	"internal/gitread":      19,
-	"internal/gitwrite":     12,
+	"internal/gitwrite":     11,
 	"internal/gitx":         1,
-	"internal/indexdb":      1,
-	"internal/launch":       23,
+	"internal/launch":       22,
 	"internal/lsp":          11,
 	"internal/policy":       3,
-	"internal/projects":     32,
+	"internal/projects":     31,
 	"internal/proxyconfig":  4,
 	"internal/quota":        2,
-	"internal/remotecache":  1,
 	"internal/sessionlock":  1,
-	"internal/settings":     1,
 	"internal/skillsapi":    3,
-	"internal/tabs":         1,
 	"internal/workspace":    22,
 }
 
 const (
-	archGuardMaxOsCalls      = 115
+	archGuardMaxOsCalls      = 111
 	archGuardMaxExecCommands = 20
 )
 
@@ -153,12 +183,13 @@ func TestArchGuard(t *testing.T) {
 	importLines := map[string][]token.Position{}
 	osCalls := 0
 	execCalls := 0
-	var osSites, execSites []archGuardCallSite
+	var osSites, execSites, storeSites, literalSites []archGuardCallSite
 
 	for _, file := range files {
 		fileName := filepath.Base(fset.Position(file.Pos()).Filename)
 		osName := ""
 		execName := ""
+		storeAliases := map[string]string{} // local identifier -> normalized package
 		for _, imp := range file.Imports {
 			raw := strings.Trim(imp.Path.Value, `"`)
 			normalized := archGuardImportPath(raw)
@@ -167,6 +198,15 @@ func TestArchGuard(t *testing.T) {
 			alias := ""
 			if imp.Name != nil {
 				alias = imp.Name.Name
+			}
+			if _, ok := archGuardBannedStoreCalls[normalized]; ok {
+				local := alias
+				if local == "" {
+					local = normalized[strings.LastIndex(normalized, "/")+1:]
+				}
+				if local != "_" && local != "." {
+					storeAliases[local] = normalized
+				}
 			}
 			switch raw {
 			case "os":
@@ -206,6 +246,33 @@ func TestArchGuard(t *testing.T) {
 				execCalls++
 				execSites = append(execSites, archGuardCallSite{pos: pos, what: execName + "." + sel.Sel.Name})
 			}
+			if pkg, ok := storeAliases[ident.Name]; ok {
+				for _, fn := range archGuardBannedStoreCalls[pkg] {
+					if sel.Sel.Name == fn {
+						storeSites = append(storeSites, archGuardCallSite{pos: pos, what: ident.Name + "." + sel.Sel.Name})
+					}
+				}
+			}
+			return true
+		})
+
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			value, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			for needle, why := range archGuardBannedLiterals {
+				if strings.Contains(value, needle) {
+					literalSites = append(literalSites, archGuardCallSite{
+						pos:  fset.Position(lit.Pos()),
+						what: strconv.Quote(needle) + " (" + why + ")",
+					})
+				}
+			}
 			return true
 		})
 	}
@@ -215,6 +282,8 @@ func TestArchGuard(t *testing.T) {
 	}
 	sort.Slice(osSites, func(i, j int) bool { return osSites[i].pos.String() < osSites[j].pos.String() })
 	sort.Slice(execSites, func(i, j int) bool { return execSites[i].pos.String() < execSites[j].pos.String() })
+	sort.Slice(storeSites, func(i, j int) bool { return storeSites[i].pos.String() < storeSites[j].pos.String() })
+	sort.Slice(literalSites, func(i, j int) bool { return literalSites[i].pos.String() < literalSites[j].pos.String() })
 
 	internalPackages := 0
 	for pkg := range imports {
@@ -274,7 +343,19 @@ func TestArchGuard(t *testing.T) {
 		}
 	}
 
-	// 3. Direct os.* and os/exec command ratchets.
+	// 3. Direct store constructors are permanently banned in the desktop.
+	if len(storeSites) > 0 {
+		t.Errorf("internal/app opens data stores directly; route durable state through daemon RPCs. Call sites:\n%s",
+			formatArchGuardSites(storeSites))
+	}
+
+	// 4. Durable storage identifiers must not be hardcoded in the desktop.
+	if len(literalSites) > 0 {
+		t.Errorf("internal/app references daemon-owned storage identifiers directly. Call sites:\n%s",
+			formatArchGuardSites(literalSites))
+	}
+
+	// 5. Direct os.* and os/exec command ratchets.
 	if osCalls > archGuardMaxOsCalls {
 		t.Errorf("internal/app direct os.* calls = %d, cap is %d; route filesystem work through the daemon or internal/client. Call sites:\n%s",
 			osCalls, archGuardMaxOsCalls, formatArchGuardSites(osSites))
@@ -300,4 +381,92 @@ func formatArchGuardSites(sites []archGuardCallSite) string {
 		lines = append(lines, site.pos.String()+" "+site.what)
 	}
 	return "  " + strings.Join(lines, "\n  ")
+}
+
+// TestArchGuardChannelStoreIsolation enforces the P1-6 boundary: the desktop
+// owns no local channel store or hub and no dual-track flag. Every channel read
+// and write goes through the daemon RPC gateway. This is an AST check over
+// non-test files so it does not depend on build tags or on tests running.
+func TestArchGuardChannelStoreIsolation(t *testing.T) {
+	dir := archGuardSourceDir(t, ".")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read app dir: %v", err)
+	}
+	var storeSites, hubSites, dualTrackSites []archGuardCallSite
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		channelsAliases := map[string]bool{}
+		sideQueryAliases := map[string]bool{}
+		for _, imp := range file.Imports {
+			normalized := archGuardImportPath(strings.Trim(imp.Path.Value, `"`))
+			alias := normalized[strings.LastIndex(normalized, "/")+1:]
+			if imp.Name != nil {
+				alias = imp.Name.Name
+			}
+			switch normalized {
+			case "internal/channels":
+				channelsAliases[alias] = true
+			case "internal/sidequery":
+				sideQueryAliases[alias] = true
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.Ident:
+				switch node.Name {
+				case "daemonBacked", "appChannelDriver", "initChannelsAt", "LocalStore", "isDaemon":
+					dualTrackSites = append(dualTrackSites, archGuardCallSite{
+						pos:  fset.Position(node.Pos()),
+						what: node.Name + " is a removed local channel dual-track symbol; use the daemon RPC gateway",
+					})
+				}
+			case *ast.SelectorExpr:
+				if node.Sel == nil {
+					return true
+				}
+				if node.Sel.Name == "store" || node.Sel.Name == "hub" {
+					storeSites = append(storeSites, archGuardCallSite{
+						pos:  fset.Position(node.Pos()),
+						what: "local channels store/hub access; route it through the daemon RPC gateway",
+					})
+				}
+				if id, ok := node.X.(*ast.Ident); ok {
+					if channelsAliases[id.Name] && (node.Sel.Name == "Store" || node.Sel.Name == "Hub" || node.Sel.Name == "Open" || node.Sel.Name == "NewHub") {
+						hubSites = append(hubSites, archGuardCallSite{
+							pos:  fset.Position(node.Pos()),
+							what: "channels." + node.Sel.Name + " belongs to the daemon; the desktop must not embed a local store or hub",
+						})
+					}
+					if sideQueryAliases[id.Name] && (node.Sel.Name == "New" || node.Sel.Name == "NewWithSettings" || node.Sel.Name == "Engine") {
+						hubSites = append(hubSites, archGuardCallSite{
+							pos:  fset.Position(node.Pos()),
+							what: "sidequery." + node.Sel.Name + " belongs to the daemon; call channels.side.* RPCs",
+						})
+					}
+				}
+			}
+			return true
+		})
+	}
+	if len(storeSites) > 0 {
+		t.Errorf("desktop code touches a local channels store/hub; route it through the daemon RPC gateway:\n%s",
+			formatArchGuardSites(storeSites))
+	}
+	if len(hubSites) > 0 {
+		t.Errorf("desktop embeds daemon-owned channel store/hub/sidequery types:\n%s",
+			formatArchGuardSites(hubSites))
+	}
+	if len(dualTrackSites) > 0 {
+		t.Errorf("desktop still references removed local channel dual-track symbols:\n%s",
+			formatArchGuardSites(dualTrackSites))
+	}
 }

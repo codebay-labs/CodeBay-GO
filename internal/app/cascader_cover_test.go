@@ -12,23 +12,17 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
 )
 
 func TestCatalogCoverAllowsPickingModelAndThought(t *testing.T) {
 	state := homeTestApp(t)
-	store, err := remotecache.Open(filepath.Join(t.TempDir(), "catalog.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	state.remoteCache = store
+	wireTestRPC(t, state)
 	state.settingsValues = map[string]any{"agents": []any{
 		"deepSeek", map[string]any{"kind": "deepSeek", "isEnabled": true, "acpMode": true},
 	}}
 	state.toggleAgent("deepSeek")
 
-	state.saveCatalog(&Tab{remote: "", AgentKind: "deepSeek", WorkspacePath: "/Users/wu/Harbor"}, acpservice.MetaEvent{
+	state.saveCatalog(&Tab{remote: "", AgentKind: "deepSeek", WorkspacePath: state.projectList[0].Path}, acpservice.MetaEvent{
 		Config: []acp.ConfigOption{
 			{
 				ID:           "model",
@@ -51,7 +45,7 @@ func TestCatalogCoverAllowsPickingModelAndThought(t *testing.T) {
 		},
 	})
 
-	dir, err := os.MkdirTemp("/tmp", "codebay-catstart-")
+	dir, err := os.MkdirTemp("", "codebay-catstart-")
 	if err != nil {
 		t.Fatal(err)
 	}

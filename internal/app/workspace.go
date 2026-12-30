@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -348,34 +350,30 @@ func (a *App) restoreReaders(id string) {
 // saveWorkspaces writes the whole set: identifiers only, so the next launch
 // reopens files by path and never from a serialised buffer.
 func (a *App) saveWorkspaces() {
-	if a.wsStore == nil || a.workspaces == nil {
+	if a.workspaces == nil {
 		return
 	}
 	// The headless harness and the tests have no window: they write nothing.
 	if a.win == nil {
 		return
 	}
-	if err := a.wsStore.Save(a.workspaces); err != nil {
+	if !a.daemonAvailable() {
+		a.err = t("保存工作区失败：", "Could not save the workspace: ") + errLocalDaemonUnavailable.Error()
+		return
+	}
+	if err := a.daemonCallNow(protocol.MethodWorkspaceSave, map[string]any{"workspace": a.workspaces}, nil); err != nil {
 		a.err = t("保存工作区失败：", "Could not save the workspace: ") + err.Error()
 	}
 }
 
-// restoreStartupWorkspace loads the saved workspaces and applies the active
-// project's one, once the window exists.
+// restoreStartupWorkspace applies the active project's saved layout, once the
+// window exists. The layout itself was loaded from the daemon by reload.
 func (a *App) restoreStartupWorkspace() {
-	if a.win == nil || a.wsStore == nil {
-		return
-	}
-	states, err := a.wsStore.Load()
-	if err != nil {
-		a.err = t("读取工作区失败：", "Could not read the workspace: ") + err.Error()
+	if a.win == nil {
 		return
 	}
 	if a.workspaces == nil {
 		a.workspaces = map[string]workspace.State{}
-	}
-	for id, state := range states {
-		a.workspaces[id] = state
 	}
 	// Always enter the home view. Keep saved files lazy and avoid starting
 	// Git or a remote editor merely because it was open at quit.
@@ -882,6 +880,10 @@ type paneResizeOvershootKey struct{}
 // parent chain of workspaceMain, so collapsing or expanding never remounts
 // message lists, markdown caches, scroll offsets, or input focus.
 func (a *App) workspaceBody() {
+	if a.daemonUnavailable || a.daemonStarting {
+		a.daemonUnavailableView()
+		return
+	}
 	if a.mode() != workspace.Projects && a.mode() != workspace.Channels {
 		if project, ok := a.project(a.activeProject); ok && project.Remote != "" && a.remoteBackendFor(project.Remote) == nil {
 			a.kickRemoteConnect(project.Remote)
@@ -1184,4 +1186,32 @@ func paneDrag(el, focus ui.Element, width *float32, reset, sign float32, clamp f
 		}
 	})
 	return held
+}
+
+type localWorkspaceResult struct {
+	Workspace workspace.States `json:"workspace"`
+}
+
+// fetchWorkspaceStates reads the per-project workspace layout.
+func (a *App) fetchWorkspaceStates(ctx context.Context) (workspace.States, error) {
+	var out localWorkspaceResult
+	if err := a.daemonCall(ctx, protocol.MethodWorkspaceGet, map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	if out.Workspace == nil {
+		out.Workspace = workspace.States{}
+	}
+	return out.Workspace, nil
+}
+
+// refreshWorkspaceFromDaemon updates the saved layout after workspace.changed.
+func (a *App) refreshWorkspaceFromDaemon() error {
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	defer cancel()
+	states, err := a.fetchWorkspaceStates(ctx)
+	if err != nil {
+		return err
+	}
+	a.workspaces = states
+	return nil
 }

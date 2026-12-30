@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 func (a *App) beginRename(project projects.Project) {
@@ -25,8 +27,8 @@ func (a *App) beginRename(project projects.Project) {
 	st.renameDraft = project.Name
 }
 
-// commitRename writes the edited name back; the store is the only writer of
-// projects.json, so the list is read again after it.
+// commitRename writes the edited name back through the daemon; the list is
+// read again after it.
 func (a *App) commitRename() {
 	st := a.uiSt()
 	id, name := st.renameID, strings.TrimSpace(st.renameDraft)
@@ -35,7 +37,7 @@ func (a *App) commitRename() {
 		return
 	}
 	a.post(func() {
-		if err := a.projectsStore.Rename(id, name); err != nil {
+		if err := a.daemonCallNow(protocol.MethodProjectsRename, map[string]any{"id": id, "name": name}, nil); err != nil {
 			a.err = err.Error()
 			return
 		}
@@ -448,7 +450,7 @@ func (a *App) commitRemoteProject() bool {
 		GitRepos:    gitread.ParseCustomRepos(st.setGitRepos),
 		CreatedAt:   time.Now().UTC(),
 	}
-	if err := a.projectsStore.Add(project); err != nil {
+	if err := a.addProjectRPC(project); err != nil {
 		a.err = err.Error()
 		return false
 	}
@@ -543,19 +545,19 @@ func (a *App) commitProjectSettings() bool {
 			pathChanged := filepath.Clean(p.Path) != filepath.Clean(path)
 			gitReposChanged := !slices.Equal(p.GitRepos, gitRepos)
 			if name != p.Name {
-				if err := a.projectsStore.Rename(id, name); err != nil {
+				if err := a.daemonCallNow(protocol.MethodProjectsRename, map[string]any{"id": id, "name": name}, nil); err != nil {
 					a.err = err.Error()
 					return
 				}
 			}
 			if pathChanged {
-				if err := a.projectsStore.Relocate(id, path); err != nil {
+				if err := a.daemonCallNow(protocol.MethodProjectsRelocate, map[string]any{"id": id, "path": path}, nil); err != nil {
 					a.err = err.Error()
 					return
 				}
 			}
 			if gitReposChanged {
-				if err := a.projectsStore.SetGitRepos(id, gitRepos); err != nil {
+				if err := a.daemonCallNow(protocol.MethodProjectsSetGitRepos, map[string]any{"id": id, "git_repos": gitRepos}, nil); err != nil {
 					a.err = err.Error()
 					return
 				}
@@ -608,7 +610,7 @@ func (a *App) commitProjectSettings() bool {
 		shareChanged := p.Shared != shared || p.LocalMirror != mirror
 		gitReposChanged := !slices.Equal(p.GitRepos, gitRepos)
 		if name != p.Name {
-			if err := a.projectsStore.Rename(id, name); err != nil {
+			if err := a.daemonCallNow(protocol.MethodProjectsRename, map[string]any{"id": id, "name": name}, nil); err != nil {
 				a.err = err.Error()
 				return
 			}
@@ -655,25 +657,25 @@ func (a *App) commitProjectSettings() bool {
 			if !sharedHost {
 				a.closeRemote(p.Remote)
 			}
-			if err := a.projectsStore.SetRemote(id, host); err != nil {
+			if err := a.daemonCallNow(protocol.MethodProjectsSetRemote, map[string]any{"id": id, "remote": host}, nil); err != nil {
 				a.err = err.Error()
 				return
 			}
 		}
 		if pathChanged {
-			if err := a.projectsStore.Relocate(id, path); err != nil {
+			if err := a.daemonCallNow(protocol.MethodProjectsRelocate, map[string]any{"id": id, "path": path}, nil); err != nil {
 				a.err = err.Error()
 				return
 			}
 		}
 		if shareChanged {
-			if err := a.projectsStore.SetSharing(id, shared, mirror); err != nil {
+			if err := a.daemonCallNow(protocol.MethodProjectsSetSharing, map[string]any{"id": id, "shared": shared, "mirror": mirror}, nil); err != nil {
 				a.err = err.Error()
 				return
 			}
 		}
 		if gitReposChanged {
-			if err := a.projectsStore.SetGitRepos(id, gitRepos); err != nil {
+			if err := a.daemonCallNow(protocol.MethodProjectsSetGitRepos, map[string]any{"id": id, "git_repos": gitRepos}, nil); err != nil {
 				a.err = err.Error()
 				return
 			}
@@ -734,16 +736,9 @@ func (a *App) removeProject(id string) {
 				a.closeTab(tab.ID)
 			}
 		}
-		if err := a.projectsStore.Remove(id); err != nil {
+		if err := a.daemonCallNow(protocol.MethodProjectsRemove, map[string]any{"id": id}, nil); err != nil {
 			a.err = err.Error()
 			return
-		}
-		if a.index != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if err := a.index.DeleteProject(ctx, id); err != nil {
-				a.err = err.Error()
-			}
 		}
 		delete(a.expanded, id)
 		delete(a.sessions, id)
@@ -815,12 +810,29 @@ func (a *App) addProjectPath(path string) {
 		Path:      path,
 		CreatedAt: time.Now().UTC(),
 	}
-	if err := a.projectsStore.Add(project); err != nil {
+	if err := a.addProjectRPC(project); err != nil {
 		a.err = err.Error()
 		return
 	}
 	a.reload()
 	a.focusProjectLine(project.ID)
+}
+
+// addProjectRPC creates a project through the daemon.
+func (a *App) addProjectRPC(project projects.Project) error {
+	params := map[string]any{
+		"id":        project.ID,
+		"name":      project.Name,
+		"path":      project.Path,
+		"remote":    project.Remote,
+		"shared":    project.Shared,
+		"mirror":    project.LocalMirror,
+		"git_repos": project.GitRepos,
+	}
+	if project.GroupPath != nil {
+		params["group_path"] = *project.GroupPath
+	}
+	return a.daemonCallNow(protocol.MethodProjectsAdd, params, nil)
 }
 
 // focusProjectLine selects a project and opens it, loading its sessions the
@@ -840,4 +852,40 @@ func newProjectID() string {
 	b[8] = b[8]&0x3f | 0x80
 	return strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x",
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]))
+}
+
+type localProjectsResult struct {
+	Projects []projects.Project `json:"projects"`
+}
+
+// fetchProjects reads the project list from the daemon.
+func (a *App) fetchProjects(ctx context.Context) ([]projects.Project, error) {
+	var out localProjectsResult
+	if err := a.daemonCall(ctx, protocol.MethodProjectsList, map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return out.Projects, nil
+}
+
+// refreshProjectsFromDaemon replaces the project list and its derived caches.
+func (a *App) refreshProjectsFromDaemon() error {
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	defer cancel()
+	list, err := a.fetchProjects(ctx)
+	if err != nil {
+		return err
+	}
+	a.applyProjectsList(list)
+	return nil
+}
+
+func (a *App) applyProjectsList(list []projects.Project) {
+	sort.SliceStable(list, func(i, j int) bool {
+		return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+	})
+	a.projectList = list
+	a.remoteRoots.rebuild(list)
+	if a.quota != nil {
+		a.refreshQuotaCaches()
+	}
 }

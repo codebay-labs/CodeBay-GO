@@ -10,12 +10,14 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
+	"github.com/codebay-labs/codebay-go/internal/diffnotes"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 	"github.com/codebay-labs/codebay-go/internal/tabs"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 func newMetaTestHandler(t *testing.T) *handler {
@@ -37,11 +39,19 @@ func newMetaTestHandler(t *testing.T) *handler {
 		index,
 		projects.Open(filepath.Join(dir, "projects.json")),
 		tabs.Open(filepath.Join(dir, "terminal-tabs.json")),
+		workspace.Open(filepath.Join(dir, "workspace-state.json")),
+		diffnotes.Open(filepath.Join(dir, "diff-notes.json")),
 		settings.Open(filepath.Join(dir, "settings.json")),
 	)
 	t.Cleanup(func() {
 		if h.idem != nil {
 			_ = h.idem.Close()
+		}
+		if h.quota != nil {
+			_ = h.quota.Close()
+		}
+		if h.remoteCache != nil {
+			_ = h.remoteCache.Close()
 		}
 	})
 	return h
@@ -70,8 +80,18 @@ func TestNewHandlerFailsClosedWithoutIdempotencyLedger(t *testing.T) {
 		index,
 		projects.Open(filepath.Join(dir, "projects.json")),
 		tabs.Open(filepath.Join(dir, "terminal-tabs.json")),
+		workspace.Open(filepath.Join(dir, "workspace-state.json")),
+		diffnotes.Open(filepath.Join(dir, "diff-notes.json")),
 		settings.Open(filepath.Join(dir, "settings.json")),
 	)
+	t.Cleanup(func() {
+		if h.quota != nil {
+			_ = h.quota.Close()
+		}
+		if h.remoteCache != nil {
+			_ = h.remoteCache.Close()
+		}
+	})
 	if h.idem != nil {
 		t.Fatal("idempotency store must stay nil when open fails")
 	}
@@ -140,12 +160,37 @@ func TestHighRiskMethodMetadata(t *testing.T) {
 		protocol.MethodProjectsRelocate,
 		protocol.MethodProjectsTouch,
 		protocol.MethodProjectsSetGroup,
+		protocol.MethodProjectsSetRemote,
+		protocol.MethodProjectsSetSharing,
+		protocol.MethodProjectsSetGitRepos,
 		protocol.MethodTabsSave,
-		"tabs.reorder",
+		protocol.MethodTabsReorder,
 		protocol.MethodTabsRemoveWorkspace,
+		protocol.MethodWorkspaceGet,
+		protocol.MethodWorkspaceSave,
+		protocol.MethodDiffnotesList,
+		protocol.MethodDiffnotesAdd,
+		protocol.MethodDiffnotesDelete,
+		protocol.MethodDiffnotesClear,
 		protocol.MethodChannelsPolicyAdd,
 		protocol.MethodChannelsPolicyUpdate,
 		protocol.MethodChannelsPolicyRemove,
+		protocol.MethodChannelsKnownSessions,
+		protocol.MethodChannelsTopicMemberState,
+		protocol.MethodChannelsTopicSetVerify,
+		protocol.MethodChannelsTopicPostSystemNote,
+		protocol.MethodAgentCatalogSave,
+		// Transitional Phase-2 desktop-only cache RPCs never leave local IPC.
+		protocol.MethodCacheGet,
+		protocol.MethodCachePut,
+		protocol.MethodCacheDelete,
+		protocol.MethodCacheDeletePrefix,
+		// AI capability entry points stay on the local IPC plane.
+		protocol.MethodAIComplete,
+		protocol.MethodAIKeyStatus,
+		protocol.MethodAIKeySet,
+		protocol.MethodAICompletion,
+		protocol.MethodAIInlineEdit,
 	}
 	for _, method := range localOnly {
 		meta, ok := h.rpc.MethodMeta(method)
@@ -155,6 +200,11 @@ func TestHighRiskMethodMetadata(t *testing.T) {
 		if !meta.LocalOnly || meta.Public || len(meta.RequiredScopes) != 0 {
 			t.Fatalf("method %q metadata = %+v, want LocalOnly with no scopes", method, meta)
 		}
+	}
+	// A paired device must be rejected for every AI method with local_only.
+	for _, method := range aiMethodNames() {
+		res := callTestRPC(t, h, pairedRPCContext("dev-ai", 1, protocol.DefaultMobileScopes()...), method, map[string]any{})
+		wantProtocolError(t, res, protocol.CodeLocalOnly)
 	}
 
 	// These limits remain paired-device reachable with runtime:control.
@@ -174,11 +224,17 @@ func TestHighRiskMethodMetadata(t *testing.T) {
 		protocol.MethodAgentPendingPerm,
 		protocol.MethodAgentStderr,
 		protocol.MethodAgentTurnDiff,
+		protocol.MethodAgentCatalogGet,
 	} {
 		meta, ok := h.rpc.MethodMeta(method)
 		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeRuntimeRead}) {
 			t.Fatalf("method %q metadata = %+v, want scoped runtime:read", method, meta)
 		}
+	}
+	optionsMeta, ok := h.rpc.MethodMeta(protocol.MethodAgentOptions)
+	if !ok || optionsMeta.Public || optionsMeta.LocalOnly ||
+		!reflect.DeepEqual(optionsMeta.RequiredScopes, []string{protocol.ScopeWorkspaceRead, protocol.ScopeRuntimeRead}) {
+		t.Fatalf("agent.options metadata = %+v, want scoped workspace:read AND runtime:read", optionsMeta)
 	}
 
 	for _, method := range []string{"session.poll", "session.threshold"} {
@@ -205,6 +261,48 @@ func TestHighRiskMethodMetadata(t *testing.T) {
 		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeRuntimeControl}) {
 			t.Fatalf("method %q metadata = %+v, want scoped runtime:control", method, meta)
 		}
+	}
+	for _, method := range []string{
+		protocol.MethodChannelsSetAvatar,
+		protocol.MethodChannelsSetPinned,
+		protocol.MethodChannelsKnowledgeSaveMessage,
+	} {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeRuntimeControl}) {
+			t.Fatalf("method %q metadata = %+v, want scoped runtime:control", method, meta)
+		}
+	}
+	for _, method := range []string{
+		protocol.MethodChannelsChannelPreviews,
+		protocol.MethodChannelsTopicGet,
+		protocol.MethodChannelsTopicState,
+		protocol.MethodChannelsThreadSummaries,
+		protocol.MethodChannelsMessagesGet,
+		protocol.MethodChannelsMessagesSearchIDs,
+		protocol.MethodChannelsEditPreview,
+		protocol.MethodChannelsKnowledgeSavedIDs,
+	} {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeChatRead}) {
+			t.Fatalf("method %q metadata = %+v, want scoped chat:read", method, meta)
+		}
+	}
+	for _, method := range []string{
+		protocol.MethodChannelsTopicDefault,
+		protocol.MethodChannelsThreadOpen,
+	} {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeChatSend}) {
+			t.Fatalf("method %q metadata = %+v, want scoped chat:send", method, meta)
+		}
+	}
+	memberGetMeta, ok := h.rpc.MethodMeta(protocol.MethodChannelsMemberGet)
+	if !ok || memberGetMeta.LocalOnly || memberGetMeta.Public || !reflect.DeepEqual(memberGetMeta.RequiredScopes, []string{protocol.ScopeMembersRead}) {
+		t.Fatalf("channels.member.get metadata = %+v, want scoped members:read", memberGetMeta)
+	}
+	profilesGetMeta, ok := h.rpc.MethodMeta(protocol.MethodChannelsProfilesGet)
+	if !ok || profilesGetMeta.LocalOnly || profilesGetMeta.Public || !reflect.DeepEqual(profilesGetMeta.RequiredScopes, []string{protocol.ScopeProfilesRead}) {
+		t.Fatalf("channels.profiles.get metadata = %+v, want scoped profiles:read", profilesGetMeta)
 	}
 }
 

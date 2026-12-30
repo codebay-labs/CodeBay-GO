@@ -73,13 +73,9 @@ func TestApplyUpdateProxyFollowsNetworkProxy(t *testing.T) {
 	}
 
 	// Direct update source under the system proxy still uses mygo's default.
-	doc, err := state.settingsStore.Patch(map[string]any{
+	state.settingsValues = mustPatchTestSettings(t, state, map[string]any{
 		"updates": map[string]any{"source": updateproxy.SourceDirect},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.settingsValues = doc.Values
 	state.applyUpdateProxy()
 	if len(applied) != 2 || applied[1] != nil {
 		t.Fatalf("system proxy direct source = %v, want nil client", applied)
@@ -87,13 +83,9 @@ func TestApplyUpdateProxyFollowsNetworkProxy(t *testing.T) {
 
 	// Switching the global proxy to direct installs a direct updater client,
 	// and the shared transport used by AI/quota follows the same choice.
-	doc, err = state.settingsStore.Patch(map[string]any{
+	state.settingsValues = mustPatchTestSettings(t, state, map[string]any{
 		"proxy": map[string]any{"mode": proxyconfig.ModeDirect},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.settingsValues = doc.Values
 	state.applyUpdateProxy()
 	if len(applied) != 3 || applied[2] == nil {
 		t.Fatalf("direct network proxy did not install updater client: %v", applied)
@@ -107,13 +99,9 @@ func TestApplyUpdateProxyFollowsNetworkProxy(t *testing.T) {
 	}
 
 	// A custom URL routes remote requests through it.
-	doc, err = state.settingsStore.Patch(map[string]any{
+	state.settingsValues = mustPatchTestSettings(t, state, map[string]any{
 		"proxy": map[string]any{"mode": proxyconfig.ModeCustom, "url": "http://127.0.0.1:7890"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.settingsValues = doc.Values
 	state.applyUpdateProxy()
 	if len(applied) != 4 || applied[3] == nil {
 		t.Fatalf("custom network proxy installed %d clients, want 4", len(applied))

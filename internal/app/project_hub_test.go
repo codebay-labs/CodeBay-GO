@@ -12,7 +12,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/projects"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -91,8 +90,9 @@ func TestProjectHubMachines(tst *testing.T) {
 }
 
 func TestProjectHubSavedHost(tst *testing.T) {
-	store := settings.Open(filepath.Join(tst.TempDir(), "settings.json"))
-	a := &App{settingsStore: store}
+	settingsTestHome(tst)
+	a := &App{}
+	wireTestRPC(tst, a)
 	if got := a.machines(); len(got) != 1 || got[0].host != "" {
 		tst.Fatal("missing local machine")
 	}
@@ -107,11 +107,7 @@ func TestProjectHubSavedHost(tst *testing.T) {
 			tst.Fatal(err)
 		}
 	}
-	doc, err := store.Load()
-	if err != nil {
-		tst.Fatal(err)
-	}
-	b := &App{settingsValues: doc.Values}
+	b := &App{settingsValues: loadTestSettings(tst)}
 	if groups := b.machines(); len(groups) != 2 || groups[1].host != host || len(groups[1].items) != 0 {
 		tst.Fatalf("missing or duplicated empty host: %v", groups)
 	}
@@ -172,18 +168,16 @@ func TestProjectHubRecentSessions(tst *testing.T) {
 }
 
 func TestProjectHubEditAndDisableMachine(tst *testing.T) {
+	settingsTestHome(tst)
 	root, pr := dockTestRepo(tst)
 	a := dockTestApp(tst, pr, root)
-	store := settings.Open(filepath.Join(tst.TempDir(), "settings.json"))
-	a.settingsStore = store
-	doc, err := store.Load()
-	if err != nil {
-		tst.Fatal(err)
-	}
-	a.settingsValues = doc.Values
-	a.projectList = append(a.projectList, projects.Project{
+	a.settingsValues = loadTestSettings(tst)
+	remoteProject := projects.Project{
 		ID: "rem-1", Name: "Remote App", Remote: "cem", Path: "/srv/app",
-	})
+	}
+	addTestProject(tst, remoteProject)
+	a.projectList = append(a.projectList, remoteProject)
+	wireTestRPC(tst, a)
 	if err := a.addMachine("cem"); err != nil {
 		tst.Fatal(err)
 	}

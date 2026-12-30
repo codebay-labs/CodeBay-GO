@@ -33,6 +33,8 @@ type fakeDaemon struct {
 	// deferExit holds the scripted exit until the client has driven the session;
 	// the flow test wants it immediately, the transport test writes afterwards.
 	deferExit bool
+	// listAgent overrides the agent reported by LIST ("claude" by default).
+	listAgent string
 }
 
 func newFakeDaemon(conn net.Conn) *fakeDaemon {
@@ -80,8 +82,12 @@ func (d *fakeDaemon) run(t *testing.T) {
 			d.send(ipc.Frame{Type: ipc.TypeWelcome,
 				Payload: fakeJSON(t, map[string]any{"version": ipc.ProtocolVersion, "epoch": 7})})
 		case ipc.TypeList:
+			agent := d.listAgent
+			if agent == "" {
+				agent = "claude"
+			}
 			d.send(ipc.Frame{Type: ipc.TypeList, Payload: fakeJSON(t, []map[string]any{{
-				"id": "sess-1", "title": "demo", "agent": "claude",
+				"id": "sess-1", "title": "demo", "agent": agent,
 				"cwd": "/tmp/work", "activity": "working",
 				"needs_attention": false, "running_seconds": 42,
 			}})})

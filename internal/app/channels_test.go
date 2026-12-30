@@ -19,25 +19,9 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
-
-type stubChannelDriver struct {
-	turns    []channels.TurnRequest
-	canceled []string
-}
-
-func (d *stubChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest) error {
-	d.turns = append(d.turns, req)
-	return nil
-}
-
-func (d *stubChannelDriver) CancelMember(channelID, topicID, memberID string) {
-	d.canceled = append(d.canceled, channels.SessionKey(channelID, topicID, memberID))
-}
-func (d *stubChannelDriver) CloseMember(string, string, string) {}
 
 // TestChannelsModeRenderAndIsolation verifies the 4th Activity Rail mode
 // renders its project -> channel -> topic hierarchy, isolates ACP sessions per
@@ -45,15 +29,10 @@ func (d *stubChannelDriver) CloseMember(string, string, string) {}
 func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
+	drv := h.driver
 
-	drv := &stubChannelDriver{}
-	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
-
-	ch, err := state.channels.store.CreateChannel(channels.Channel{
+	ch, err := h.store.CreateChannel(channels.Channel{
 		ProjectKey:  project.Name,
 		Name:        "跨端联调群",
 		Description: "远端写代码 + 本地编译验证",
@@ -62,7 +41,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	featTopic, err := state.channels.store.CreateTopic(channels.Topic{
+	featTopic, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: ch.ID,
 		Title:     "新增报表导出",
 		Kind:      channels.TopicFeature,
@@ -70,7 +49,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bugTopic, err := state.channels.store.CreateTopic(channels.Topic{
+	bugTopic, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: ch.ID,
 		Title:     "修复登录超时",
 		Kind:      channels.TopicBug,
@@ -79,13 +58,13 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	remoteM, err := state.channels.store.AddMember(channels.Member{
+	remoteM, err := h.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "远端Claude",
 		DisplayName: "Dev",
 		AgentKind:   "claudeCode",
 		Remote:      "vm121",
-		WorkDir:     "/home/wu/project-a",
+		WorkDir:     "/work/project-a",
 		Role:        "核心代码开发",
 		Persona:     "改完请 @本机验证",
 		Skills:      []string{"Go", "重构"},
@@ -94,7 +73,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	localM, err := state.channels.store.AddMember(channels.Member{
+	localM, err := h.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "本机验证",
 		DisplayName: "Mac",
@@ -110,60 +89,60 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	}
 	ch.LeadMemberID = remoteM.ID
 	ch.Collaboration.EnableLegacyMentionRelay = true
-	if _, err := state.channels.store.UpdateChannel(ch); err != nil {
+	if _, err := h.store.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
-	state.selectTopic(ch.ID, featTopic.ID)
+	h.selectTopic(ch.ID, featTopic.ID)
 
 	// Send a user message in featTopic -> routed to lead remoteM.
-	if _, err := state.channels.hub.SendUserMessage(context.Background(), ch.ID, featTopic.ID, "请实现导出功能并本地编译验证"); err != nil {
+	if _, err := h.hub.SendUserMessage(context.Background(), ch.ID, featTopic.ID, "请实现导出功能并本地编译验证"); err != nil {
 		t.Fatal(err)
 	}
-	if len(drv.turns) != 1 || drv.turns[0].Member.ID != remoteM.ID || drv.turns[0].Topic.ID != featTopic.ID {
-		t.Fatalf("expected 1 turn for remoteM in featTopic, got %+v", drv.turns)
+	h.settle()
+	if turns := drv.Turns(); len(turns) != 1 || turns[0].Member.ID != remoteM.ID || turns[0].Topic.ID != featTopic.ID {
+		t.Fatalf("expected 1 turn for remoteM in featTopic, got %+v", turns)
 	}
 
 	// Simulate the real acpservice startup sequence:
 	// StatusStarting -> initial StatusReady (post-handshake, BEFORE prompt runs!)
 	// -> EntryUser -> StatusRunning -> tool + streaming agent -> final StatusReady.
 	sessKey := channels.SessionKey(ch.ID, featTopic.ID, remoteM.ID)
-	emit := func(typ string, payload any) {
-		raw, _ := json.Marshal(payload)
-		state.applyAgentEvent(protocol.Event{Type: typ, Payload: raw})
-	}
+	attempt := drv.Turns()[0].Attempt
+	emit := func(typ string, payload any) { h.emit(typ, payload) }
 	emit(protocol.EventAgentStatus, acpservice.StatusEvent{
-		ID: sessKey, Status: acpservice.StatusStarting,
+		ID: sessKey, ChannelAttempt: attempt, Status: acpservice.StatusStarting,
 	})
 	emit(protocol.EventAgentStatus, acpservice.StatusEvent{
-		ID: sessKey, Status: acpservice.StatusReady, SessionID: "remote-acp-sess-1",
+		ID: sessKey, ChannelAttempt: attempt, Status: acpservice.StatusReady, SessionID: "remote-acp-sess-1",
 	})
-	if rt := state.channels.hub.MemberStatus(ch.ID, featTopic.ID, remoteM.ID); rt.State != channels.MemberRunning {
+	if rt := h.hub.MemberStatus(ch.ID, featTopic.ID, remoteM.ID); rt.State != channels.MemberRunning {
 		t.Fatalf("initial StatusReady prematurely ended turn: state = %v", rt.State)
 	}
 	emit(protocol.EventAgentEntry, acpservice.EntryEvent{
-		ID: sessKey, Index: 0, Entry: acp.Entry{Kind: acp.EntryUser, Text: drv.turns[0].Prompt},
+		ID: sessKey, ChannelAttempt: attempt, Index: 0, Entry: acp.Entry{Kind: acp.EntryUser, Text: drv.Turns()[0].Prompt},
 	})
 	emit(protocol.EventAgentStatus, acpservice.StatusEvent{
-		ID: sessKey, Status: acpservice.StatusRunning,
+		ID: sessKey, ChannelAttempt: attempt, Status: acpservice.StatusRunning,
 	})
 	emit(protocol.EventAgentEntry, acpservice.EntryEvent{
-		ID: sessKey, Index: 1, Entry: acp.Entry{
+		ID: sessKey, ChannelAttempt: attempt, Index: 1, Entry: acp.Entry{
 			Kind: acp.EntryTool,
 			Tool: &acp.Tool{ID: "t1", Title: "Edit file", Status: "completed", Command: "internal/channels/hub.go"},
 		},
 	})
 	emit(protocol.EventAgentEntry, acpservice.EntryEvent{
-		ID: sessKey, Index: 2, Entry: acp.Entry{Kind: acp.EntryAgent, Text: "代码已修改完成，"},
+		ID: sessKey, ChannelAttempt: attempt, Index: 2, Entry: acp.Entry{Kind: acp.EntryAgent, Text: "代码已修改完成，"},
 	})
 	emit(protocol.EventAgentAppend, acpservice.AppendEvent{
-		ID: sessKey, Index: 2, Text: "请 @Mac 跑一下 make test。",
+		ID: sessKey, ChannelAttempt: attempt, Index: 2, Text: "请 @Mac 跑一下 make test。",
 	})
 	emit(protocol.EventAgentStatus, acpservice.StatusEvent{
-		ID: sessKey, Status: acpservice.StatusReady, SessionID: "remote-acp-sess-1",
+		ID: sessKey, ChannelAttempt: attempt, Status: acpservice.StatusReady, SessionID: "remote-acp-sess-1",
 	})
 
 	// Verify the final persisted message captured the full streamed text in featTopic (and NOT bugTopic).
-	msgs, err := state.channels.store.ListTopicMessages(featTopic.ID, 20)
+	h.settle()
+	msgs, err := h.store.ListTopicMessages(featTopic.ID, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +155,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	if !strings.Contains(foundReply, "代码已修改完成") || !strings.Contains(foundReply, "@Mac") {
 		t.Fatalf("remoteM reply text missing or truncated: %q", foundReply)
 	}
-	if bugMsgs, _ := state.channels.store.ListTopicMessages(bugTopic.ID, 20); len(bugMsgs) != 0 {
+	if bugMsgs, _ := h.store.ListTopicMessages(bugTopic.ID, 20); len(bugMsgs) != 0 {
 		t.Fatalf("featTopic messages leaked into bugTopic: %+v", bugMsgs)
 	}
 
@@ -185,21 +164,23 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 		t.Fatalf("channel session %q leaked into ordinary Agent tabs", sessKey)
 	}
 	// Remote finishing with @Mac must automatically trigger localM in featTopic.
-	if len(drv.turns) != 2 || drv.turns[1].Member.ID != localM.ID || drv.turns[1].Topic.ID != featTopic.ID {
-		t.Fatalf("expected auto-relay to localM in featTopic, turns = %+v", drv.turns)
+	turns := drv.Turns()
+	if len(turns) != 2 || turns[1].Member.ID != localM.ID || turns[1].Topic.ID != featTopic.ID {
+		t.Fatalf("expected auto-relay to localM in featTopic, turns = %+v", turns)
 	}
 	// Per-topic SessionID must be persisted for (featTopic, remoteM) and empty for (bugTopic, remoteM).
-	if sid, _, err := state.channels.store.GetTopicMemberState(featTopic.ID, remoteM.ID); err != nil || sid != "remote-acp-sess-1" {
+	if sid, _, err := h.store.GetTopicMemberState(featTopic.ID, remoteM.ID); err != nil || sid != "remote-acp-sess-1" {
 		t.Fatalf("featTopic SessionID = %q (err=%v), want remote-acp-sess-1", sid, err)
 	}
-	if sid, _, _ := state.channels.store.GetTopicMemberState(bugTopic.ID, remoteM.ID); sid != "" {
+	if sid, _, _ := h.store.GetTopicMemberState(bugTopic.ID, remoteM.ID); sid != "" {
 		t.Fatalf("bugTopic SessionID should be isolated/empty, got %q", sid)
 	}
 
 	// Simulate EventAgentMeta advertising live permission modes for localM.
 	localKey := channels.SessionKey(ch.ID, featTopic.ID, localM.ID)
+	localAttempt := turns[1].Attempt
 	emit(protocol.EventAgentMeta, acpservice.MetaEvent{
-		ID: localKey,
+		ID: localKey, ChannelAttempt: localAttempt,
 		Modes: []acp.ModeOption{
 			{ID: "default", Name: "默认"},
 			{ID: "acceptEdits", Name: "自动改代码"},
@@ -212,9 +193,10 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 
 	// Simulate localM requesting 2 queued permission approvals in featTopic.
 	emit(protocol.EventAgentRequest, acpservice.RequestEvent{
-		ID:        localKey,
-		RequestID: 42,
-		Pending:   2,
+		ID:             localKey,
+		ChannelAttempt: localAttempt,
+		RequestID:      42,
+		Pending:        2,
 		Request: acp.PermissionRequest{
 			ToolCall: acp.ToolCall{Title: "Run command", RawInput: json.RawMessage(`{"command":"make test"}`)},
 			Options: []acp.PermissionOption{
@@ -237,7 +219,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 
 	// The roster shows the endpoint and engine, leaving paths and roles for details.
 	if !tt.HasText("群聊成员") || !tt.HasText("vm121 · Claude Code") || !tt.HasText("Dev") || !tt.HasText("Mac") ||
-		tt.HasText("/home/wu/project-a") || tt.HasText("职责：核心代码开发") {
+		tt.HasText("/work/project-a") || tt.HasText("职责：核心代码开发") {
 		t.Fatalf("roster should show compact member rows; texts = %v", tt.Texts())
 	}
 	if err := tt.Click("查看成员 Dev"); err != nil {
@@ -255,7 +237,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 		t.Fatalf("edit action should open remote member dialog, open=%v id=%q", state.channels.memModalOpen, state.channels.memModalEditID)
 	}
 	devTexts := strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"编辑成员", "@Dev", "/home/wu/project-a", "vm121"} {
+	for _, want := range []string{"编辑成员", "@Dev", "/work/project-a", "vm121"} {
 		if !strings.Contains(devTexts, want) {
 			t.Fatalf("remote member dialog missing %q; texts = %v", want, tt.Texts())
 		}
@@ -336,7 +318,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 
 	// Verify live AutoApprove toggle persists to store.
 	state.channelSetMemberAutoApprove(ch.ID, localM, true)
-	if refreshed, err := state.channels.store.GetMember(localM.ID); err != nil || !refreshed.AutoApprove {
+	if refreshed, err := h.store.GetMember(localM.ID); err != nil || !refreshed.AutoApprove {
 		t.Fatalf("expected AutoApprove=true persisted, got %+v (err=%v)", refreshed, err)
 	}
 }
@@ -347,10 +329,9 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 func TestChannelsMentionMenuKeyboard(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{
+	ch, err := h.store.CreateChannel(channels.Channel{
 		ProjectKey: project.Name,
 		Name:       "键盘测试群",
 	})
@@ -358,18 +339,18 @@ func TestChannelsMentionMenuKeyboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	topic := ch.Topics[0]
-	if _, err := state.channels.store.AddMember(channels.Member{
+	if _, err := h.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "remote-dev",
 		DisplayName: "Dev",
 		AgentKind:   "claudeCode",
 		Remote:      "vm121",
-		WorkDir:     "/home/wu/app",
+		WorkDir:     "/work/app",
 		Enabled:     true,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	m2, err := state.channels.store.AddMember(channels.Member{
+	m2, err := h.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "local-mac",
 		DisplayName: "Mac",
@@ -380,7 +361,7 @@ func TestChannelsMentionMenuKeyboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.selectTopic(ch.ID, topic.ID)
+	h.selectTopic(ch.ID, topic.ID)
 	state.switchMode(workspace.Channels)
 	state.channels.refocus = true
 
@@ -472,10 +453,9 @@ func TestChannelsMentionMenuKeyboard(t *testing.T) {
 func TestChannelsComposerKeepsFocusAcrossNotifyChannelsUI(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{
+	ch, err := h.store.CreateChannel(channels.Channel{
 		ProjectKey: project.Name,
 		Name:       "焦点稳定性测试群",
 	})
@@ -483,7 +463,7 @@ func TestChannelsComposerKeepsFocusAcrossNotifyChannelsUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	topic := ch.Topics[0]
-	if _, err := state.channels.store.AddMember(channels.Member{
+	if _, err := h.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "local-mac",
 		DisplayName: "Mac",
@@ -493,7 +473,7 @@ func TestChannelsComposerKeepsFocusAcrossNotifyChannelsUI(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	state.selectTopic(ch.ID, topic.ID)
+	h.selectTopic(ch.ID, topic.ID)
 	state.switchMode(workspace.Channels)
 	state.channels.refocus = true
 
@@ -518,22 +498,17 @@ func TestChannelsComposerKeepsFocusAcrossNotifyChannelsUI(t *testing.T) {
 func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
+	drv := h.driver
 
-	drv := &stubChannelDriver{}
-	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
-
-	ch, err := state.channels.store.CreateChannel(channels.Channel{
+	ch, err := h.store.CreateChannel(channels.Channel{
 		ProjectKey: project.Name,
 		Name:       "客伴开发",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	macM, err := state.channels.store.AddMember(channels.Member{
+	macM, err := h.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "local-mac",
 		DisplayName: "Mac",
@@ -546,6 +521,12 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A Tester gives the app a UI model context, so broadcasts and background
+	// refresh callbacks queue onto the UI loop instead of running concurrently
+	// with the direct calls below.
+	tt := ui.NewTester(state.View, 1400, 900)
+	tt.Frame()
+
 	// 1. Click '+' -> enters draft mode without modal or creating an empty DB topic.
 	state.startNewTopicDraft(ch.ID)
 	if state.channels.topicModalOpen {
@@ -555,7 +536,7 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 	if !ok || !isDraftTopicID(curTop.ID) {
 		t.Fatalf("expected draft topic active, got ok=%v top=%+v", ok, curTop)
 	}
-	if topicsBefore, _ := state.channels.store.ListTopics(ch.ID); len(topicsBefore) != 1 {
+	if topicsBefore, _ := h.store.ListTopics(ch.ID); len(topicsBefore) != 1 {
 		t.Fatalf("draft mode must not create DB topic early, got %d", len(topicsBefore))
 	}
 
@@ -563,38 +544,41 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 	state.addChannelDraftMention(curTop.ID, macM.ID)
 	*state.channels.draftPtr(curTop.ID) += "帮我排查一下测试库订单为什么超时"
 	state.sendChannelDraft(ch.ID, curTop.ID)
+	h.settle()
+	tt.Frame()
 
-	if len(drv.turns) != 1 {
-		t.Fatalf("expected 1 turn dispatched to Mac, got %d", len(drv.turns))
+	if len(drv.Turns()) != 1 {
+		t.Fatalf("expected 1 turn dispatched to Mac, got %d", len(drv.Turns()))
 	}
-	createdTopicID := drv.turns[0].Topic.ID
+	firstTurn := drv.Turns()[0]
+	createdTopicID := firstTurn.Topic.ID
 	if isDraftTopicID(createdTopicID) || createdTopicID == ch.Topics[0].ID {
 		t.Fatalf("expected newly created real topic ID, got %q", createdTopicID)
 	}
-	if !strings.Contains(drv.turns[0].Prompt, "[[topic:") {
-		t.Fatalf("first turn prompt missing [[topic:...]] instruction: %s", drv.turns[0].Prompt)
+	if !strings.Contains(firstTurn.Prompt, "[[topic:") {
+		t.Fatalf("first turn prompt missing [[topic:...]] instruction: %s", firstTurn.Prompt)
 	}
 
 	// 3. @Mac responds with a leading [[topic:bug|修复测试库订单接口超时]] tag.
 	sessKey := channels.SessionKey(ch.ID, createdTopicID, macM.ID)
-	emit := func(typ string, payload any) {
-		raw, _ := json.Marshal(payload)
-		state.applyAgentEvent(protocol.Event{Type: typ, Payload: raw})
-	}
+	attempt := firstTurn.Attempt
+	emit := func(typ string, payload any) { h.emit(typ, payload) }
 	emit(protocol.EventAgentEntry, acpservice.EntryEvent{
-		ID: sessKey, Index: 0, Entry: acp.Entry{Kind: acp.EntryUser, Text: drv.turns[0].Prompt},
+		ID: sessKey, ChannelAttempt: attempt, Index: 0, Entry: acp.Entry{Kind: acp.EntryUser, Text: firstTurn.Prompt},
 	})
-	emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: sessKey, Status: acpservice.StatusRunning})
+	emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: sessKey, ChannelAttempt: attempt, Status: acpservice.StatusRunning})
 	emit(protocol.EventAgentEntry, acpservice.EntryEvent{
-		ID: sessKey, Index: 1, Entry: acp.Entry{
+		ID: sessKey, ChannelAttempt: attempt, Index: 1, Entry: acp.Entry{
 			Kind: acp.EntryAgent,
 			Text: "[[topic:bug|修复测试库订单接口超时]]\n我查了一下测试库日志，发现是连接池满导致的超时。",
 		},
 	})
-	emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: sessKey, Status: acpservice.StatusReady})
+	emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: sessKey, ChannelAttempt: attempt, Status: acpservice.StatusReady})
+	h.settle()
+	tt.Frame()
 
 	// Topic title and kind must be auto-updated by @Mac's reply!
-	refined, err := state.channels.store.GetTopic(createdTopicID)
+	refined, err := h.store.GetTopic(createdTopicID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +586,7 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 		t.Fatalf("refined topic = (%q, %q), want (修复测试库订单接口超时, bug)", refined.Title, refined.Kind)
 	}
 	// Stored reply message must hide the [[topic:...]] tag cleanly.
-	msgs, _ := state.channels.store.ListTopicMessages(createdTopicID, 20)
+	msgs, _ := h.store.ListTopicMessages(createdTopicID, 20)
 	var replyText string
 	for _, m := range msgs {
 		if m.SenderID == macM.ID {
@@ -618,17 +602,16 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{
+	ch, err := h.store.CreateChannel(channels.Channel{
 		ProjectKey: project.Name,
 		Name:       "头像测试群",
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	alpha, err := state.channels.store.AddMember(channels.Member{
+	alpha, err := h.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "alpha",
 		DisplayName: "Alpha",
@@ -640,7 +623,7 @@ func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := state.channels.store.AddMember(channels.Member{
+	if _, err := h.store.AddMember(channels.Member{
 		ChannelID:   ch.ID,
 		Handle:      "beta",
 		DisplayName: "Beta",
@@ -651,7 +634,7 @@ func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	h.selectTopic(ch.ID, ch.Topics[0].ID)
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 
@@ -729,19 +712,16 @@ func TestChannelMemberDockOpensProfileDialog(tst *testing.T) {
 // command palette recents/search, or persisted Agent tab restoration.
 func TestChannelSessionsExcludedFromAgentViews(t *testing.T) {
 	root, project := dockTestRepo(t)
-	dbPath := filepath.Join(t.TempDir(), "channels.sqlite")
+	state := dockTestApp(t, project, root)
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
 
-	// Seed a persisted channel session ID in channels.db before app startup so
-	// we also verify exclusion works before the user ever opens Channels mode.
-	seedStore, err := channels.Open(dbPath)
+	// Seed a persisted channel session ID in the daemon store so we also verify
+	// exclusion works before the user ever opens Channels mode.
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := seedStore.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "dev"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mem, err := seedStore.AddMember(channels.Member{
+	mem, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID,
 		Handle:    "mac",
 		AgentKind: "claudeCode",
@@ -751,14 +731,9 @@ func TestChannelSessionsExcludedFromAgentViews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := seedStore.UpdateTopicMemberSession(ch.Topics[0].ID, mem.ID, "chan-persisted-id"); err != nil {
+	if err := h.store.UpdateTopicMemberSession(ch.Topics[0].ID, mem.ID, "chan-persisted-id"); err != nil {
 		t.Fatal(err)
 	}
-	_ = seedStore.Close()
-
-	state := dockTestApp(t, project, root)
-	state.initChannelsAt(dbPath)
-	t.Cleanup(func() { state.closeChannels() })
 
 	now := time.Now()
 	liveChanSess := agentsession.AgentSession{
@@ -797,15 +772,14 @@ func TestChannelSessionsExcludedFromAgentViews(t *testing.T) {
 		normalSess,
 	}
 
-	// Simulate live channel ACP status reporting the provider session ID.
-	payload, _ := json.Marshal(acpservice.StatusEvent{
+	// Simulate live channel ACP status reporting the provider session ID
+	// through the daemon, then load the session IDs known to the daemon.
+	h.emit(protocol.EventAgentStatus, acpservice.StatusEvent{
 		ID:        channels.SessionKey(ch.ID, ch.Topics[0].ID, mem.ID),
 		Status:    acpservice.StatusRunning,
 		SessionID: liveChanSess.ID,
 	})
-	if !state.applyChannelAgentEvent(protocol.Event{Type: protocol.EventAgentStatus, Payload: payload}) {
-		t.Fatal("applyChannelAgentEvent did not handle channel status event")
-	}
+	h.refreshChannelsCache("", "")
 
 	// 1. sessionsOf (used by Agent rail & Home recents) keeps only the standalone session.
 	got := state.sessionsOf(project.ID)
@@ -885,36 +859,31 @@ func TestChannelSessionsExcludedFromAgentViews(t *testing.T) {
 func TestMemberPicksItsOwnModel(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	cache, err := remotecache.Open(filepath.Join(tst.TempDir(), "cache.sqlite"))
-	if err != nil {
-		tst.Fatal(err)
-	}
-	defer cache.Close()
-	state.remoteCache = cache
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	isolateDaemonData(tst)
+	wireTestRPC(tst, state)
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "联调群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "联调群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	m, err := state.channels.store.AddMember(channels.Member{
+	m, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
 		AgentKind: "deepSeek", WorkDir: root, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	h.selectTopic(ch.ID, ch.Topics[0].ID)
 
 	// The models this agent advertised for this host and directory.
-	const picked = `"[\"xiaoduo\",\"qwen4-max\"]"`
+	const picked = `"[\"acme\",\"qwen4-max\"]"`
 	state.saveCatalog(&Tab{AgentKind: "deepSeek", WorkspacePath: root}, acpservice.MetaEvent{
 		Config: []acp.ConfigOption{{
-			ID: "model", Category: "model", CurrentValue: `"[\"magpie\",\"xiaoduo/qwen4-max\"]"`,
+			ID: "model", Category: "model", CurrentValue: `"[\"magpie\",\"acme/qwen4-max\"]"`,
 			Options: []acp.ConfigValue{
-				{Value: `"[\"magpie\",\"xiaoduo/qwen4-max\"]"`, Name: "Magpie 路由", Group: "magpie", GroupName: "Magpie"},
-				{Value: picked, Name: "qwen4-max", Group: "xiaoduo", GroupName: "晓多"},
+				{Value: `"[\"magpie\",\"acme/qwen4-max\"]"`, Name: "Magpie 路由", Group: "magpie", GroupName: "Magpie"},
+				{Value: picked, Name: "qwen4-max", Group: "acme", GroupName: "Acme"},
 			},
 		}},
 	})
@@ -926,7 +895,7 @@ func TestMemberPicksItsOwnModel(tst *testing.T) {
 	if err := tt.Click(fallback); err != nil {
 		tst.Fatalf("model picker missing: %v; texts = %v", err, tt.Texts())
 	}
-	if err := tt.Click("晓多"); err != nil {
+	if err := tt.Click("Acme"); err != nil {
 		tst.Fatalf("member model group missing: %v", err)
 	}
 	tt.Frame()
@@ -940,7 +909,7 @@ func TestMemberPicksItsOwnModel(tst *testing.T) {
 	if !state.commitMemberModal() {
 		tst.Fatalf("commit refused: %s", state.channels.memModalErr)
 	}
-	fresh, err := state.channels.store.GetMember(m.ID)
+	fresh, err := h.store.GetMember(m.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -953,21 +922,20 @@ func TestMemberPicksItsOwnModel(tst *testing.T) {
 func TestMemberModalWideLayout(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "宽屏群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "宽屏群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	m, err := state.channels.store.AddMember(channels.Member{
+	m, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
 		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	h.selectTopic(ch.ID, ch.Topics[0].ID)
 
 	state.openEditMemberModal(m)
 	tt := ui.NewTester(state.channelsModals, 1400, 860)
@@ -1097,27 +1065,22 @@ func TestMemberAgentSelectionFollowsEnvironment(t *testing.T) {
 func TestRemoteMemberAntigravityFollowsInstallDetection(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	cache, err := remotecache.Open(filepath.Join(tst.TempDir(), "cache.sqlite"))
-	if err != nil {
-		tst.Fatal(err)
-	}
-	tst.Cleanup(func() { cache.Close() })
-	state.remoteCache = cache
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	isolateDaemonData(tst)
+	wireTestRPC(tst, state)
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "远端群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "远端群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	m, err := state.channels.store.AddMember(channels.Member{
+	m, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "far", DisplayName: "Far",
 		AgentKind: string(launch.Antigravity), Remote: "vm121", WorkDir: "/tmp/far", Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	h.selectTopic(ch.ID, ch.Topics[0].ID)
 	state.cacheRemoteMemberAgents("ssh:vm121", map[string]string{
 		string(launch.Antigravity): "/opt/agy",
 		string(launch.OpenCode):    "/usr/bin/opencode",
@@ -1180,19 +1143,18 @@ func TestRemoteMemberAntigravityMissingFallsBack(tst *testing.T) {
 func TestMemberSkillDirectPicker(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 	tst.Cleanup(func() {
-		state.closeChannels()
 		if state.channels != nil {
 			state.resetMemberSkillDiscovery(state.channels)
 		}
 	})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "技能群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "技能群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	h.selectTopic(ch.ID, ch.Topics[0].ID)
 	state.openAddMemberModal(ch.ID)
 	st := state.channels
 	st.memModalSkills = "develop, design"
@@ -1260,12 +1222,8 @@ func TestMemberSkillDirectPicker(tst *testing.T) {
 }
 
 func TestRemoteMemberAgentsShowCachedListWhileRefreshing(t *testing.T) {
-	cache, err := remotecache.Open(filepath.Join(t.TempDir(), "remote-cache.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cache.Close()
-	a := &App{remoteCache: cache}
+	a := &App{}
+	wireTestRPC(t, a)
 	st := &channelsState{memModalOpen: true, memModalRemote: "vm121"}
 	a.channels = st
 	a.cacheRemoteMemberAgents("ssh:vm121", map[string]string{
@@ -1288,24 +1246,23 @@ func TestRemoteMemberAgentsShowCachedListWhileRefreshing(t *testing.T) {
 func TestMemberReuseAndCrossChannelCopy(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 	tst.Cleanup(func() {
 		if state.channels != nil {
 			state.resetMemberAgentDiscovery(state.channels)
 			state.resetMemberSkillDiscovery(state.channels)
 		}
-		state.closeChannels()
 	})
 
-	srcCh, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "文档频道"})
+	srcCh, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "文档频道"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dstCh, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "研发频道"})
+	dstCh, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "研发频道"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	src, err := state.channels.store.AddMember(channels.Member{
+	src, err := h.store.AddMember(channels.Member{
 		ChannelID:   srcCh.ID,
 		Handle:      "docs",
 		DisplayName: "文档编写",
@@ -1323,7 +1280,7 @@ func TestMemberReuseAndCrossChannelCopy(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.refreshChannelsCache(dstCh.ID, dstCh.Topics[0].ID)
+	h.refreshChannelsCache(dstCh.ID, dstCh.Topics[0].ID)
 	state.openAddMemberModal(dstCh.ID)
 	st := state.channels
 	state.applyMemberReuseToModal(st, src, srcCh.Name)
@@ -1367,10 +1324,10 @@ func TestMemberReuseAndCrossChannelCopy(tst *testing.T) {
 	if second.Handle == "" || second.Handle == clone.Handle || second.Handle == src.Handle || second.ID == clone.ID || second.ProfileID != "" {
 		tst.Fatalf("second copy = %+v", second)
 	}
-	if srcChAfter, err := state.channels.store.GetChannel(srcCh.ID); err != nil || len(srcChAfter.Members) != 1 {
+	if srcChAfter, err := h.store.GetChannel(srcCh.ID); err != nil || len(srcChAfter.Members) != 1 {
 		tst.Fatalf("source channel changed: members=%d err=%v", len(srcChAfter.Members), err)
 	}
-	if dstAfter, err := state.channels.store.GetChannel(dstCh.ID); err != nil || len(dstAfter.Members) != 2 {
+	if dstAfter, err := h.store.GetChannel(dstCh.ID); err != nil || len(dstAfter.Members) != 2 {
 		tst.Fatalf("target channel members=%d err=%v, want 2", len(dstAfter.Members), err)
 	}
 }
@@ -1381,19 +1338,18 @@ func TestMemberReuseAndCrossChannelCopy(tst *testing.T) {
 func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "长话题群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "长话题群"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "滚动位置", Kind: channels.TopicFeature})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "滚动位置", Kind: channels.TopicFeature})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 24; i++ {
-		_, err := state.channels.store.AppendMessage(channels.Message{
+		_, err := h.store.AppendMessage(channels.Message{
 			ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 			Text:   strings.Repeat("这一行把话题撑高，用来验证滚动位置。\n", 4),
 			Status: channels.MessageDone, CreatedAt: time.Now(),
@@ -1402,7 +1358,7 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
@@ -1427,10 +1383,10 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 		t.Fatalf("returning to Channels left the chat at visible=[%d..%d] atEnd=%v, want tail (23)", first, last, list.AtEnd())
 	}
 	// A mounted timeline must receive new messages without switching modes again.
-	if _, err := state.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: "刚刚新增的消息", Status: channels.MessageDone, CreatedAt: time.Now()}); err != nil {
+	if _, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: "刚刚新增的消息", Status: channels.MessageDone, CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	state.refreshChannelsCache(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 	if _, last := list.Visible(); last != 24 || !list.AtEnd() || !tt.HasText("刚刚新增的消息") {
@@ -1445,18 +1401,17 @@ func TestChannelChatReturnsToItsNewestMessage(t *testing.T) {
 func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "客伴开发"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "客伴开发"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	other, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排查订单超时", Kind: channels.TopicBug})
+	other, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排查订单超时", Kind: channels.TopicBug})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	h.selectTopic(ch.ID, ch.Topics[0].ID)
 
 	state.openAddMemberModal(ch.ID)
 	mt := ui.NewTester(state.channelsModals, 620, 940)
@@ -1483,7 +1438,7 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 		tst.Fatalf("member not saved: %s", state.channels.memModalErr)
 	}
 	state.channels.memModalOpen = false
-	saved, err := state.channels.store.GetChannel(ch.ID)
+	saved, err := h.store.GetChannel(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -1500,13 +1455,13 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 		tst.Fatal("a saved custom trade is not offered to the next member")
 	}
 
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: ch.Topics[0].ID, SenderType: channels.SenderUser,
 		Text: "主群消息", Status: channels.MessageDone, CreatedAt: time.Now(),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	state.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	h.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
 
 	state.switchMode(workspace.Channels)
 	tt := ui.NewTester(state.View, 1400, 860)
@@ -1539,7 +1494,7 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	// harness holds the state lock the hub's refresh posts back to.
 	state.channels.confirmDeleteTopicID = ""
 	state.deleteTopic(other.ID)
-	if _, err := state.channels.store.GetTopic(other.ID); err == nil {
+	if _, err := h.store.GetTopic(other.ID); err == nil {
 		tst.Fatal("the topic the row menu deleted is still stored")
 	}
 
@@ -1557,7 +1512,7 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 	}
 	state.channels.confirmDeleteTopicID = ""
 	state.deleteTopic(last)
-	if _, err := state.channels.store.GetTopic(last); err == nil {
+	if _, err := h.store.GetTopic(last); err == nil {
 		tst.Fatal("the channel's last topic was not deleted")
 	}
 	if _, _, ok := state.activeTopic(); !ok {
@@ -1570,21 +1525,20 @@ func TestCustomTradeTopicRecencyAndDelete(tst *testing.T) {
 func TestToolbarLeadSwitcher(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "联调群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "联调群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	m, err := state.channels.store.AddMember(channels.Member{
+	m, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
 		AgentKind: "deepSeek", WorkDir: root, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, ch.Topics[0].ID)
+	h.selectTopic(ch.ID, ch.Topics[0].ID)
 	state.switchMode(workspace.Channels)
 
 	tt := ui.NewTester(state.View, 1400, 860)
@@ -1595,7 +1549,7 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 	if err := tt.Click("@Mac"); err != nil {
 		tst.Fatalf("cannot pick the lead: %v", err)
 	}
-	saved, err := state.channels.store.GetChannel(ch.ID)
+	saved, err := h.store.GetChannel(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -1610,7 +1564,7 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 	if err := tt.Click(t("无（仅 @ 触发）", "None (@ only)")); err != nil {
 		tst.Fatalf("cannot clear the lead: %v", err)
 	}
-	saved, err = state.channels.store.GetChannel(ch.ID)
+	saved, err = h.store.GetChannel(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -1625,25 +1579,24 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 func TestChannelUserBubbleWrapsLongUnbrokenText(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "长链接群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "长链接群"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "链接溢出", Kind: channels.TopicBug})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "链接溢出", Kind: channels.TopicBug})
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := "https://example.com/assistant/customer-groups/buyers?_start_time=1794672000&consult_end_time=1797263999&sub_nick_list=sundayinsumme5%3Adengrui&deal_status=0&page_num=1&page_size=20 看看日志到底是哪儿有问题"
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 		Text: text, Status: channels.MessageDone, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
@@ -1672,29 +1625,25 @@ func TestChannelUserBubbleWrapsLongUnbrokenText(t *testing.T) {
 func TestChannelStopMemberButton(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
-
-	drv := &stubChannelDriver{}
-	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "单停群"})
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
+	drv := h.driver
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "单停群"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev-lead", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
+	m, err := h.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev-lead", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "单停", Kind: channels.TopicFeature})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "单停", Kind: channels.TopicFeature})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "跑起来", []string{m.ID}, nil); err != nil {
+	if _, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "跑起来", []string{m.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	state.selectTopic(ch.ID, top.ID)
+	h.settle()
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
@@ -1703,26 +1652,21 @@ func TestChannelStopMemberButton(t *testing.T) {
 	if err := tt.Click("停止 开发主力"); err != nil {
 		t.Fatalf("stop button not clickable: %v", err)
 	}
-	tt.Frame()
 	key := channels.SessionKey(ch.ID, top.ID, m.ID)
-	if len(drv.canceled) != 1 || drv.canceled[0] != key {
-		t.Fatalf("canceled = %v, want [%s]", drv.canceled, key)
+	waitForCondition(t, tt, func() bool { return len(drv.Canceled()) == 1 }, "member cancel")
+	if got := drv.Canceled(); len(got) != 1 || got[0] != key {
+		t.Fatalf("canceled = %v, want [%s]", got, key)
 	}
-	if state.channels.hub.IsTopicPaused(top.ID) {
+	if h.hub.IsTopicPaused(top.ID) {
 		t.Fatal("stopping one member must not pause the topic")
 	}
-	if !tt.HasText("已中断") {
-		t.Fatalf("cancelled card should read 已中断; texts = %v", tt.Texts())
-	}
-	if !tt.HasText("重新发送") {
-		t.Fatalf("cancelled card should offer 重新发送; texts = %v", tt.Texts())
-	}
+	waitForCondition(t, tt, func() bool { return tt.HasText("已中断") && tt.HasText("重新发送") }, "cancelled card")
 	if err := tt.Click("重新发送"); err != nil {
 		t.Fatalf("resend button not clickable: %v", err)
 	}
-	tt.Frame()
-	if len(drv.turns) != 2 || drv.turns[1].Member.ID != m.ID || !strings.Contains(drv.turns[1].Prompt, "跑起来") {
-		t.Fatalf("resend turns = %+v, want second turn for %s with original prompt", drv.turns, m.ID)
+	waitForCondition(t, tt, func() bool { return len(drv.Turns()) == 2 }, "resend turn")
+	if turns := drv.Turns(); turns[1].Member.ID != m.ID || !strings.Contains(turns[1].Prompt, "跑起来") {
+		t.Fatalf("resend turns = %+v, want second turn for %s with original prompt", turns, m.ID)
 	}
 }
 
@@ -1732,29 +1676,25 @@ func TestChannelStopMemberButton(t *testing.T) {
 func TestChannelErrorCardResendAndDelete(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
-
-	drv := &stubChannelDriver{}
-	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "错误重发群"})
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
+	drv := h.driver
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "错误重发群"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev-lead", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
+	m, err := h.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev-lead", DisplayName: "开发主力", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "错误重发", Kind: channels.TopicFeature})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "错误重发", Kind: channels.TopicFeature})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "跑起来", []string{m.ID}, nil); err != nil {
+	if _, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "跑起来", []string{m.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	msgs, err := state.channels.store.ListTopicMessages(top.ID, 10)
+	h.settle()
+	msgs, err := h.store.ListTopicMessages(top.ID, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1768,8 +1708,9 @@ func TestChannelErrorCardResendAndDelete(t *testing.T) {
 		t.Fatalf("member placeholder missing: %+v", msgs)
 	}
 	errText := "连接远端主机 vm121 失败：等待输入 SSH 密码"
-	state.channels.hub.OnTurnError(ch.ID, top.ID, m.ID, errText)
-	state.selectTopic(ch.ID, top.ID)
+	h.hub.OnTurnError(ch.ID, top.ID, m.ID, errText)
+	h.settle()
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 	tt := ui.NewTester(state.View, 1400, 860)
 	tt.Frame()
@@ -1781,52 +1722,46 @@ func TestChannelErrorCardResendAndDelete(t *testing.T) {
 	if err := tt.Click("重新发送"); err != nil {
 		t.Fatalf("resend button not clickable: %v", err)
 	}
-	tt.Frame()
-	if len(drv.turns) != 2 || drv.turns[1].Member.ID != m.ID || !strings.Contains(drv.turns[1].Prompt, "跑起来") {
-		t.Fatalf("resend turns = %+v, want second turn for %s with original prompt", drv.turns, m.ID)
+	waitForCondition(t, tt, func() bool { return len(drv.Turns()) == 2 }, "resend turn")
+	turns := drv.Turns()
+	if turns[1].Member.ID != m.ID || !strings.Contains(turns[1].Prompt, "跑起来") {
+		t.Fatalf("resend turns = %+v, want second turn for %s with original prompt", turns, m.ID)
 	}
-	if drv.turns[1].MessageID != msgID {
-		t.Fatalf("resend message ID = %d, want reused %d", drv.turns[1].MessageID, msgID)
+	if turns[1].MessageID != msgID {
+		t.Fatalf("resend message ID = %d, want reused %d", turns[1].MessageID, msgID)
 	}
-	msgs, err = state.channels.store.ListTopicMessages(top.ID, 10)
+	msgs, err = h.store.ListTopicMessages(top.ID, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(msgs) != 2 {
 		t.Fatalf("resend added a card: messages = %d, want 2", len(msgs))
 	}
-	if tt.HasText("重新发送") {
-		t.Fatalf("streaming card should hide resend; texts = %v", tt.Texts())
-	}
+	waitForCondition(t, tt, func() bool { return !tt.HasText("重新发送") }, "streaming card hides resend")
 
-	state.channels.hub.OnTurnError(ch.ID, top.ID, m.ID, acpservice.ChannelIdleError)
-	tt.Frame()
-	if !tt.HasText("模型响应超时，连续 5 分钟没有新输出或工具进展，本轮已停止。") {
-		t.Fatalf("timeout not shown: %v", tt.Texts())
-	}
+	h.hub.OnTurnError(ch.ID, top.ID, m.ID, acpservice.ChannelIdleError)
+	h.settle()
+	waitForCondition(t, tt, func() bool {
+		return tt.HasText("模型响应超时，连续 5 分钟没有新输出或工具进展，本轮已停止。")
+	}, "timeout shown")
 	if err := tt.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if len(drv.turns) != 3 || drv.turns[2].MessageID != msgID || drv.turns[2].Attempt == drv.turns[1].Attempt || tt.HasText("重试") {
-		t.Fatalf("retry did not start a fresh attempt: %+v", drv.turns)
+	waitForCondition(t, tt, func() bool { return len(drv.Turns()) == 3 && !tt.HasText("重试") }, "retry turn")
+	turns = drv.Turns()
+	if turns[2].MessageID != msgID || turns[2].Attempt == turns[1].Attempt {
+		t.Fatalf("retry did not start a fresh attempt: %+v", turns)
 	}
-	state.channels.hub.OnTurnError(ch.ID, top.ID, m.ID, errText)
-	tt.Frame()
+	h.hub.OnTurnError(ch.ID, top.ID, m.ID, errText)
+	h.settle()
+	waitForCondition(t, tt, func() bool { return tt.HasText("删除") }, "delete button")
 	if err := tt.Click("删除"); err != nil {
 		t.Fatalf("delete button not clickable: %v", err)
 	}
-	tt.Frame()
-	msgs, err = state.channels.store.ListTopicMessages(top.ID, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(msgs) != 1 || msgs[0].SenderType != channels.SenderUser {
-		t.Fatalf("messages after delete = %+v, want only user message", msgs)
-	}
-	if tt.HasText(errText) {
-		t.Fatalf("deleted error card still rendered; texts = %v", tt.Texts())
-	}
+	waitForCondition(t, tt, func() bool {
+		msgs, err := h.store.ListTopicMessages(top.ID, 10)
+		return err == nil && len(msgs) == 1 && msgs[0].SenderType == channels.SenderUser && !tt.HasText(errText)
+	}, "error card deleted")
 }
 
 // TestChannelCompactPresentation pins the readability pass: [[topic:...]]
@@ -1836,44 +1771,43 @@ func TestChannelErrorCardResendAndDelete(t *testing.T) {
 func TestChannelCompactPresentation(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
-	state.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(t, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "客伴开发"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "客伴开发"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	lead, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
+	lead, err := h.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac", AgentKind: "claudeCode", WorkDir: root, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer, err := state.channels.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力", AgentKind: "codex", WorkDir: root, Enabled: true})
+	peer, err := h.store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力", AgentKind: "codex", WorkDir: root, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ch.LeadMemberID = lead.ID
-	if _, err := state.channels.store.UpdateChannel(ch); err != nil {
+	if _, err := h.store.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排查导购菜单隐藏", Kind: channels.TopicInvestigate})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排查导购菜单隐藏", Kind: channels.TopicInvestigate})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 		Text: "请排查 [[topic:investigate|客伴 1.0 淘宝导购菜单隐藏]]", Status: channels.MessageDone, CreatedAt: time.Now().Add(-time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	code := strings.Repeat("const item = 1\n", 14)
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: peer.ID,
 		Text:   "排查结论\n\n```ts title=front/qn-seller/src/layouts/XDLayout.tsx:88-100\n" + code + "```\n",
 		Status: channels.MessageDone, CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 	tt := ui.NewTester(state.View, 1400, 900)
@@ -1928,6 +1862,7 @@ func TestChannelCompactPresentation(t *testing.T) {
 
 func TestChannelDockControls(tst *testing.T) {
 	state, ch, vm, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, state)
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 	state.dockWidth = dockMinWidth
@@ -1953,7 +1888,7 @@ func TestChannelDockControls(tst *testing.T) {
 	}
 	click("话题分类")
 	choose("Bug")
-	topic, err := state.channels.store.GetTopic(ch.Topics[0].ID)
+	topic, err := h.store.GetTopic(ch.Topics[0].ID)
 	if err != nil || topic.Kind != channels.TopicBug {
 		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
 	}
@@ -1962,7 +1897,7 @@ func TestChannelDockControls(tst *testing.T) {
 		tst.Fatalf("channel settings modal did not open on tab 0")
 	}
 	click("增加一轮")
-	saved, err := state.channels.store.GetChannel(ch.ID)
+	saved, err := h.store.GetChannel(ch.ID)
 	if err != nil || saved.EffectiveMaxAutoHops() != 7 {
 		tst.Fatalf("relay settings not saved: %+v, %v", saved, err)
 	}
@@ -1971,21 +1906,21 @@ func TestChannelDockControls(tst *testing.T) {
 	tt.Frame()
 	click("切换主理人")
 	choose("@Mac")
-	saved, err = state.channels.store.GetChannel(ch.ID)
+	saved, err = h.store.GetChannel(ch.ID)
 	if err != nil || saved.EffectiveMaxAutoHops() != 6 || saved.LeadMemberID != mac.ID {
 		tst.Fatalf("lead settings not saved: %+v, %v", saved, err)
 	}
 	click("查看成员 开发主力")
 	click("设为主理")
-	saved, err = state.channels.store.GetChannel(ch.ID)
+	saved, err = h.store.GetChannel(ch.ID)
 	if err != nil || saved.EffectiveMaxAutoHops() != 6 || saved.LeadMemberID != vm.ID {
 		tst.Fatalf("profile lead not saved: %+v, %v", saved, err)
 	}
 	click("取消主理")
-	if _, err := state.channels.store.DeleteMember(vm.ID); err != nil {
+	if _, err := h.store.DeleteMember(vm.ID); err != nil {
 		tst.Fatal(err)
 	}
-	state.refreshChannelsCache(ch.ID, topic.ID)
+	h.refreshChannelsCache(ch.ID, topic.ID)
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("成员详情") || !tt.HasText("群聊成员") || !tt.HasText("群聊设置") {
@@ -2027,6 +1962,7 @@ func TestChannelDockControls(tst *testing.T) {
 
 func TestMemberEditorAgentAndWorkspace(tst *testing.T) {
 	state, ch, _, mac := policyTestApp(tst, nil)
+	h := daemonFor(tst, state)
 	other := state.projectList[0]
 	other.ID = "other"
 	other.Name = "第二工作区"
@@ -2061,12 +1997,12 @@ func TestMemberEditorAgentAndWorkspace(tst *testing.T) {
 	if st.memModalWorkDir != other.Path || st.memModalProjectPopover || st.memModalHandle != mac.Handle {
 		tst.Fatal("workspace selection did not update the draft correctly")
 	}
-	old, err := st.store.GetMember(mac.ID)
+	old, err := h.store.GetMember(mac.ID)
 	if err != nil || old.AgentKind != mac.AgentKind || old.WorkDir != mac.WorkDir {
 		tst.Fatalf("draft leaked before saving: %v, %v", old, err)
 	}
 	click(t("保存更新", "Save changes"))
-	saved, err := st.store.GetMember(mac.ID)
+	saved, err := h.store.GetMember(mac.ID)
 	if err != nil || st.memModalOpen || saved.AgentKind != string(launch.Codex) || saved.WorkDir != other.Path {
 		tst.Fatalf("member update failed: %v, %v", saved, err)
 	}
@@ -2166,26 +2102,21 @@ func TestChannelQuickMentionsFitNarrowComposer(tst *testing.T) {
 func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
+	drv := h.driver
 
-	drv := &stubChannelDriver{}
-	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
-
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "开关测试群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "开关测试群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	devA, err := state.channels.store.AddMember(channels.Member{
+	devA, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "dev-a", DisplayName: "开发A", Avatar: "portrait:7",
 		AgentKind: "claudeCode", WorkDir: root, RoleKind: channels.RoleDev, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	devB, err := state.channels.store.AddMember(channels.Member{
+	devB, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "dev-b", DisplayName: "开发B",
 		AgentKind: "claudeCode", WorkDir: root, RoleKind: channels.RoleDev, Enabled: true,
 	})
@@ -2193,15 +2124,16 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	ch.LeadMemberID = devA.ID
-	if _, err := state.channels.store.UpdateChannel(ch); err != nil {
+	if _, err := h.store.UpdateChannel(ch); err != nil {
 		tst.Fatal(err)
 	}
 	top := ch.Topics[0]
-	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "先跑一下", []string{devA.ID}, nil); err != nil {
+	if _, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "先跑一下", []string{devA.ID}, nil); err != nil {
 		tst.Fatal(err)
 	}
+	h.settle()
 	state.addChannelDraftMention(top.ID, devA.ID)
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 
@@ -2211,7 +2143,7 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 
 	// A second window changed the avatar after this roster was rendered.
 	devA.Avatar = "portrait:12"
-	if _, _, err := state.channels.store.UpdateMember(devA); err != nil {
+	if _, _, err := h.store.UpdateMember(devA); err != nil {
 		tst.Fatal(err)
 	}
 
@@ -2225,33 +2157,36 @@ func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 	if state.channels.dock.memberID != "" {
 		tst.Fatalf("clicking member toggle opened details for %q", state.channels.dock.memberID)
 	}
-	fresh, err := state.channels.store.GetMember(devA.ID)
+	waitForCondition(tst, tt, func() bool { return len(drv.Canceled()) == 1 }, "cancel active turn")
+	if got := drv.Canceled(); got[0] != channels.SessionKey(ch.ID, top.ID, devA.ID) {
+		tst.Fatalf("expected active turn for devA cancelled, got %v", got)
+	}
+	fresh, err := h.store.GetMember(devA.ID)
 	if err != nil || fresh.Enabled {
 		tst.Fatalf("devA.Enabled = %v (err=%v), want false", fresh.Enabled, err)
 	}
 	if fresh.Avatar != devA.Avatar {
 		tst.Fatalf("avatar on disable: %q", fresh.Avatar)
 	}
-	if len(drv.canceled) != 1 || drv.canceled[0] != channels.SessionKey(ch.ID, top.ID, devA.ID) {
-		tst.Fatalf("expected active turn for devA cancelled, got %v", drv.canceled)
-	}
 	if state.hasChannelDraftMention(top.ID, devA.ID) {
 		tst.Fatal("disabled devA remained in draftMentions")
 	}
-	if !tt.HasText(t("1 / 2 启用", "1 / 2 enabled")) || !tt.HasText(t("@开发A（已停用）", "@开发A (disabled)")) {
-		tst.Fatalf("expected 1/2 count and disabled lead indicator; texts = %v", tt.Texts())
-	}
-	if !tt.HasText("@开发B") {
-		tst.Fatalf("expected active devB still in quick mentions; texts = %v", tt.Texts())
-	}
+	waitForCondition(tst, tt, func() bool {
+		return tt.HasText(t("1 / 2 启用", "1 / 2 enabled")) &&
+			tt.HasText(t("@开发A（已停用）", "@开发A (disabled)")) &&
+			tt.HasText("@开发B")
+	}, "disabled member UI")
 	_ = devB
 
 	// Toggle devA back on.
 	if err := tt.Click(t("切换成员启用状态 ", "Toggle member ") + "开发A"); err != nil {
 		tst.Fatalf("member toggle switch not found on re-enable: %v", err)
 	}
-	tt.Frame()
-	fresh, err = state.channels.store.GetMember(devA.ID)
+	waitForCondition(tst, tt, func() bool {
+		f, err := h.store.GetMember(devA.ID)
+		return err == nil && f.Enabled
+	}, "member re-enabled")
+	fresh, err = h.store.GetMember(devA.ID)
 	if fresh.Avatar != devA.Avatar {
 		tst.Fatalf("avatar on enable: %q", fresh.Avatar)
 	}
@@ -2264,65 +2199,61 @@ func TestChannelSavePlainMessageToKnowledge(tst *testing.T) {
 	for _, sender := range []channels.SenderType{channels.SenderMember, channels.SenderUser, channels.SenderExternal} {
 		tst.Run(string(sender), func(tst *testing.T) {
 			a, ch, vm, _ := policyTestApp(tst, nil)
+			h := daemonFor(tst, a)
 			top := ch.Topics[0]
-			msg, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: sender, SenderID: vm.ID, SenderName: vm.Label(), Status: channels.MessageDone, Text: "接口采用幂等键"})
+			msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: sender, SenderID: vm.ID, SenderName: vm.Label(), Status: channels.MessageDone, Text: "接口采用幂等键"})
 			if err != nil {
 				tst.Fatal(err)
 			}
-			a.selectTopic(ch.ID, top.ID)
+			h.selectTopic(ch.ID, top.ID)
 			a.switchMode(workspace.Channels)
 			tt := ui.NewTester(a.View, 1400, 1000)
 			tt.Frame()
-			if items, err := a.channels.store.ListChannelKnowledge(ch.ID, true); err != nil || len(items) != 0 {
+			if items, err := h.store.ListChannelKnowledge(ch.ID, true); err != nil || len(items) != 0 {
 				tst.Fatal("automatic knowledge write", err)
 			}
 			if err := tt.Click(t("保存到群聊知识库", "Save to group knowledge")); err != nil {
 				tst.Fatal(err, tt.Texts())
 			}
-			tt.Frame()
-			items, err := a.channels.store.ListChannelKnowledge(ch.ID, true)
-			if err != nil || len(items) != 1 || items[0].SourceMsgID != msg.ID || items[0].Content != msg.Text {
-				tst.Fatal(items, err)
-			}
-			if _, ok := tt.Find(t("已保存到群聊知识库", "Saved to group knowledge")); !ok {
-				tst.Fatal("missing saved indicator", tt.Texts())
-			}
+			waitForCondition(tst, tt, func() bool {
+				items, err := h.store.ListChannelKnowledge(ch.ID, true)
+				_, saved := tt.Find(t("已保存到群聊知识库", "Saved to group knowledge"))
+				return err == nil && len(items) == 1 && items[0].SourceMsgID == msg.ID && items[0].Content == msg.Text && saved
+			}, "knowledge saved")
 		})
 	}
 }
 
 func TestChannelPartialFailureAndLateEvents(tst *testing.T) {
 	a, ch, _, m := policyTestApp(tst, nil)
-	d := &stubChannelDriver{}
-	h := channels.NewHub(a.channels.store, d, nil)
-	a.channels.hub = h
+	h := daemonFor(tst, a)
+	d := h.driver
 	top := ch.Topics[0]
 	ctx := context.Background()
-	if _, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "test", []string{m.ID}, nil); err != nil {
+	if _, err := h.hub.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "test", []string{m.ID}, nil); err != nil {
 		tst.Fatal(err)
 	}
-	req := d.turns[0]
+	h.settle()
+	req := d.Turns()[0]
 	emit := func(kind string, v any) {
-		raw, err := json.Marshal(v)
-		if err != nil || !a.applyChannelAgentEvent(protocol.Event{Type: kind, Payload: raw}) {
-			tst.Fatal(kind, err)
-		}
+		h.emit(kind, v)
 	}
 	emit(protocol.EventAgentEntry, acpservice.EntryEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Index: 0, Entry: acp.Entry{Kind: acp.EntryAgent, Text: "partial"}})
 	emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Status: acpservice.StatusReady, Error: "prompt failed"})
-	msgs, err := a.channels.store.ListTopicMessages(top.ID, 1)
+	msgs, err := h.store.ListTopicMessages(top.ID, 1)
 	if err != nil || len(msgs) != 1 || msgs[0].Status != channels.MessageError || msgs[0].Text != "partial" || msgs[0].Error != "prompt failed" {
 		tst.Fatal(msgs, err)
 	}
-	if err := h.ResendMessage(ctx, ch.ID, top.ID, req.MessageID); err != nil {
+	if err := h.hub.ResendMessage(ctx, ch.ID, top.ID, req.MessageID); err != nil {
 		tst.Fatal(err)
 	}
-	next := d.turns[1]
+	h.settle()
+	next := d.Turns()[1]
 	emit(protocol.EventAgentEntry, acpservice.EntryEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Index: 1, Entry: acp.Entry{Kind: acp.EntryAgent, Text: "stale"}})
 	emit(protocol.EventAgentStatus, acpservice.StatusEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Status: acpservice.StatusFailed, Error: "stale"})
 	emit(protocol.EventAgentExit, acpservice.ExitEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt, Code: 1})
-	msgs, err = a.channels.store.ListTopicMessages(top.ID, 1)
-	if err != nil || len(msgs) != 1 || msgs[0].Status != channels.MessageStreaming || msgs[0].Text != "" || !h.IsActiveAttempt(next.SessionKey, next.Attempt) {
+	msgs, err = h.store.ListTopicMessages(top.ID, 1)
+	if err != nil || len(msgs) != 1 || msgs[0].Status != channels.MessageStreaming || msgs[0].Text != "" || !h.hub.IsActiveAttempt(next.SessionKey, next.Attempt) {
 		tst.Fatal(msgs, err)
 	}
 }
@@ -2353,21 +2284,20 @@ func TestChannelPhase2FoldRepliesHeaderRefsAndJump(tst *testing.T) {
 	// "执行过程 1" popover opens, and clicking reply reference jumps & highlights.
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "第二阶段群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "第二阶段群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	mac, err := state.channels.store.AddMember(channels.Member{
+	mac, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
 		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	bug, err := state.channels.store.AddMember(channels.Member{
+	bug, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "bug", DisplayName: "BUG排查",
 		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
 	})
@@ -2375,14 +2305,14 @@ func TestChannelPhase2FoldRepliesHeaderRefsAndJump(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	top := ch.Topics[0]
-	uMsg, err := state.channels.store.AppendMessage(channels.Message{
+	uMsg, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser,
 		Text: "开始测试", Status: channels.MessageDone, CreatedAt: now.Add(-2 * time.Minute),
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	askMsg, err := state.channels.store.AppendMessage(channels.Message{
+	askMsg, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
 		Source: "channel_mcp", TriggerID: uMsg.ID, Hop: 1, Mentions: []string{bug.Handle},
 		Text: "@bug 请回应", Status: channels.MessageDone, CreatedAt: now.Add(-90 * time.Second),
@@ -2390,14 +2320,14 @@ func TestChannelPhase2FoldRepliesHeaderRefsAndJump(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: bug.ID, SenderName: "BUG排查",
 		Source: "channel_mcp", TriggerID: askMsg.ID, Hop: 2,
 		Text: "中间过程汇报：已收到请求", Status: channels.MessageDone, CreatedAt: now.Add(-85 * time.Second),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	replyMsg, err := state.channels.store.AppendMessage(channels.Message{
+	replyMsg, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: bug.ID, SenderName: "BUG排查",
 		TriggerID: askMsg.ID, Hop: 2,
 		Text: "最终回应：链路正常", Status: channels.MessageDone, CreatedAt: now.Add(-80 * time.Second),
@@ -2405,7 +2335,7 @@ func TestChannelPhase2FoldRepliesHeaderRefsAndJump(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 	// Inject duration metadata on cached message to verify header duration rendering.
 	for i := range state.channels.messages[top.ID] {
@@ -2467,44 +2397,41 @@ func TestChannelPhase2FoldRepliesHeaderRefsAndJump(tst *testing.T) {
 func TestChannelMemberStatusViewThreeLayers(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	drv := &stubChannelDriver{}
-	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
+	drv := h.driver
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "三层状态群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "三层状态群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	localM, err := state.channels.store.AddMember(channels.Member{
+	localM, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
 		AgentKind: "deepSeek", WorkDir: root, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	remoteM, err := state.channels.store.AddMember(channels.Member{
+	remoteM, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力",
-		AgentKind: "claudeCode", Remote: "vm121", WorkDir: "/home/wu/app", Enabled: true,
+		AgentKind: "claudeCode", Remote: "vm121", WorkDir: "/srv/app", Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
 	top := ch.Topics[0]
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 
 	// 1. Local member running with active tool & elapsed time.
-	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "请执行编译验证", []string{localM.ID}, nil); err != nil {
+	if _, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "请执行编译验证", []string{localM.ID}, nil); err != nil {
 		tst.Fatal(err)
 	}
-	req := drv.turns[0]
+	h.settle()
+	req := drv.Turns()[0]
 	emit := func(kind string, v any) {
-		raw, _ := json.Marshal(v)
-		state.applyChannelAgentEvent(protocol.Event{Type: kind, Payload: raw})
+		h.emit(kind, v)
 	}
+	emit(protocol.EventAgentMeta, acpservice.MetaEvent{ID: req.SessionKey, ChannelAttempt: req.Attempt})
 	emit(protocol.EventAgentStatus, acpservice.StatusEvent{
 		ID: req.SessionKey, ChannelAttempt: req.Attempt, Status: acpservice.StatusReady, SessionID: "sess-mac-12345678",
 	})
@@ -2515,7 +2442,8 @@ func TestChannelMemberStatusViewThreeLayers(tst *testing.T) {
 			Tool: &acp.Tool{ID: "t1", Title: "正在执行编译验证", Status: "running", Command: "go build ./..."},
 		},
 	})
-	rt := state.channels.hub.MemberStatus(ch.ID, top.ID, localM.ID)
+	h.settle()
+	rt := h.hub.MemberStatus(ch.ID, top.ID, localM.ID)
 	if rt.StartedAt.IsZero() {
 		tst.Fatal("expected MemberRuntime.StartedAt populated while running")
 	}
@@ -2535,7 +2463,7 @@ func TestChannelMemberStatusViewThreeLayers(tst *testing.T) {
 	emit(protocol.EventAgentStatus, acpservice.StatusEvent{
 		ID: req.SessionKey, ChannelAttempt: req.Attempt, Status: acpservice.StatusReady, SessionID: "sess-mac-12345678",
 	})
-	state.refreshChannelsCache(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 	nowAfter2m := time.Now().Add(2*time.Minute + 5*time.Second)
 	svIdle := state.channelMemberStatusView(ch, top, localM, nowAfter2m)
 	if svIdle.Task.Label != t("空闲", "Idle") || svIdle.PrimaryLabel != t("空闲", "Idle") {
@@ -2561,13 +2489,13 @@ func TestChannelMemberStatusViewThreeLayers(tst *testing.T) {
 	}
 
 	// 4. Interrupted task (MessageCancelled) reflects 中断 in Task layer.
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: localM.ID, SenderName: "Mac",
 		Status: channels.MessageCancelled, CreatedAt: time.Now().Add(-3 * time.Minute),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	state.refreshChannelsCache(ch.ID, top.ID)
+	h.refreshChannelsCache(ch.ID, top.ID)
 	svCancel := state.channelMemberStatusView(ch, top, localM, time.Now())
 	if svCancel.Task.Label != t("中断", "Interrupted") || svCancel.PrimaryLabel != t("已中断", "Interrupted") {
 		tst.Fatalf("cancelled status = task %q primary %q", svCancel.Task.Label, svCancel.PrimaryLabel)
@@ -2577,28 +2505,27 @@ func TestChannelMemberStatusViewThreeLayers(tst *testing.T) {
 func TestChannelDockMemberStatusRenderAndDetailCard(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "状态展示群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "状态展示群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	mac, err := state.channels.store.AddMember(channels.Member{
+	mac, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
 		AgentKind: "deepSeek", WorkDir: root, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := state.channels.store.AddMember(channels.Member{
+	if _, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "dev", DisplayName: "开发主力",
-		AgentKind: "claudeCode", Remote: "vm121", WorkDir: "/home/wu/app", Enabled: true,
+		AgentKind: "claudeCode", Remote: "vm121", WorkDir: "/srv/app", Enabled: true,
 	}); err != nil {
 		tst.Fatal(err)
 	}
 	top := ch.Topics[0]
-	if _, err := state.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: mac.ID, SenderName: "Mac",
 		Text: "编译已通过", Status: channels.MessageDone, CreatedAt: time.Now().Add(-2 * time.Minute),
 	}); err != nil {
@@ -2611,7 +2538,7 @@ func TestChannelDockMemberStatusRenderAndDetailCard(tst *testing.T) {
 	state.remoteStates["vm121"] = &remoteConnState{err: "SSH 认证失败"}
 	state.remotesMu.Unlock()
 
-	state.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	state.switchMode(workspace.Channels)
 	state.dockCollapsed = false
 

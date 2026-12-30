@@ -9,7 +9,6 @@ import (
 	"math"
 	"net"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -82,14 +81,10 @@ func idempotencyKeyFromContext(ctx context.Context) string {
 // IPCBackend talks to the desktop daemon either over its local unix socket or
 // through an in-process dispatch callback.
 type IPCBackend struct {
-	SelfAvatar      func() string
-	CachePath       string
-	Socket          string
-	Dispatch        RPCDoFunc
-	Timeout         time.Duration
-	quotaMu         *sync.Mutex
-	quotaLastManual map[string]time.Time
-	quotaNow        func() time.Time
+	SelfAvatar func() string
+	Socket     string
+	Dispatch   RPCDoFunc
+	Timeout    time.Duration
 }
 
 // NewIPCBackend builds a backend with a per-call deadline.
@@ -97,7 +92,7 @@ func NewIPCBackend(socket string, timeout time.Duration) *IPCBackend {
 	if timeout <= 0 {
 		timeout = DefaultUpstreamTimeout
 	}
-	return &IPCBackend{Socket: socket, Timeout: timeout, quotaMu: &sync.Mutex{}}
+	return &IPCBackend{Socket: socket, Timeout: timeout}
 }
 
 // NewInProcessBackend builds a backend that dispatches JSON-RPC directly into
@@ -106,7 +101,7 @@ func NewInProcessBackend(dispatch RPCDoFunc, timeout time.Duration) *IPCBackend 
 	if timeout <= 0 {
 		timeout = DefaultUpstreamTimeout
 	}
-	return &IPCBackend{Dispatch: dispatch, Timeout: timeout, quotaMu: &sync.Mutex{}}
+	return &IPCBackend{Dispatch: dispatch, Timeout: timeout}
 }
 
 type wireMember struct {

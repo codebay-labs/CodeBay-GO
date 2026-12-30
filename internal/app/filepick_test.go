@@ -1,7 +1,6 @@
 package app
 
 import (
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -42,14 +41,13 @@ func TestFilePickAddsRemoteAbsolutePaths(t *testing.T) {
 func TestFilePickDialogChecksAndConfirms(t *testing.T) {
 	project := projects.Project{ID: "p1", Name: "K", Path: "/srv/keban", Remote: "cc"}
 	state := &App{
-		palette:       Light(),
-		projectList:   []projects.Project{project},
-		sessions:      map[string][]agentsession.AgentSession{},
-		expanded:      map[string]bool{},
-		loading:       map[string]bool{},
-		panels:        map[string]*panelData{"p1": {files: []string{"a.go", "docs/b.go"}, loaded: true}},
-		appearance:    "system",
-		projectsStore: projects.Open(filepath.Join(t.TempDir(), "projects.json")),
+		palette:     Light(),
+		projectList: []projects.Project{project},
+		sessions:    map[string][]agentsession.AgentSession{},
+		expanded:    map[string]bool{},
+		loading:     map[string]bool{},
+		panels:      map[string]*panelData{"p1": {files: []string{"a.go", "docs/b.go"}, loaded: true}},
+		appearance:  "system",
 	}
 	state.runs = NewSessions(state.post, state.terminalOptions)
 	var got []string

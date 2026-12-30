@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +40,9 @@ type Options struct {
 	Broadcast  func(kind string, payload any)
 	Projects   *projects.Store
 	Files      *files.Service
+	// Driver overrides the Hub driver used for channel turns. Daemon wiring
+	// leaves it nil; tests use it to capture turns without launching agents.
+	Driver channels.Driver
 }
 
 // Service owns the daemon-side channels Store, Hub and RPC handlers.
@@ -83,7 +88,11 @@ func New(opts Options) (*Service, error) {
 		svc.files = files.New()
 	}
 	svc.driver = newDaemonDriver(svc)
-	svc.hub = channels.NewHub(store, svc.driver, nil)
+	hubDriver := channels.Driver(svc.driver)
+	if opts.Driver != nil {
+		hubDriver = opts.Driver
+	}
+	svc.hub = channels.NewHub(store, hubDriver, nil)
 	svc.hub.SetWorkspaceIsolator(svc.driver)
 	svc.hub.SetSnapshotter(svc.driver)
 	engine := sidequery.New(store, svc.hub, opts.Settings)
@@ -305,6 +314,27 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.RegisterWithMeta(protocol.MethodChannelsSnapshotList, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), s.snapshotList)
 	reg.RegisterWithMeta(protocol.MethodChannelsSnapshotDiff, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), s.snapshotDiff)
 	reg.RegisterWithMeta(protocol.MethodChannelsSnapshotRevert, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), s.snapshotRevert)
+	// Phase-1 control-plane RPCs: daemon-side implementations of channels
+	// operations the desktop previously executed against its local store.
+	reg.RegisterWithMeta(protocol.MethodChannelsChannelPreviews, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.channelPreviews)
+	reg.RegisterWithMeta(protocol.MethodChannelsSetAvatar, rpc.ScopedMeta(true, true, protocol.ScopeRuntimeControl), s.channelSetAvatar)
+	reg.RegisterWithMeta(protocol.MethodChannelsSetPinned, rpc.ScopedMeta(true, true, protocol.ScopeRuntimeControl), s.channelSetPinned)
+	reg.RegisterWithMeta(protocol.MethodChannelsKnownSessions, rpc.LocalOnlyMeta(false, true), s.knownSessions)
+	reg.RegisterWithMeta(protocol.MethodChannelsTopicDefault, rpc.ScopedMeta(true, true, protocol.ScopeChatSend), s.topicDefault)
+	reg.RegisterWithMeta(protocol.MethodChannelsTopicGet, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.topicGet)
+	reg.RegisterWithMeta(protocol.MethodChannelsTopicState, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.topicState)
+	reg.RegisterWithMeta(protocol.MethodChannelsTopicMemberState, rpc.LocalOnlyMeta(false, true), s.topicMemberState)
+	reg.RegisterWithMeta(protocol.MethodChannelsTopicSetVerify, rpc.LocalOnlyMeta(true, true), s.topicSetVerify)
+	reg.RegisterWithMeta(protocol.MethodChannelsTopicPostSystemNote, rpc.LocalOnlyMeta(true, false), s.topicPostSystemNote)
+	reg.RegisterWithMeta(protocol.MethodChannelsThreadSummaries, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.threadSummaries)
+	reg.RegisterWithMeta(protocol.MethodChannelsThreadOpen, rpc.ScopedMeta(true, true, protocol.ScopeChatSend), s.threadOpen)
+	reg.RegisterWithMeta(protocol.MethodChannelsMemberGet, rpc.ScopedMeta(false, true, protocol.ScopeMembersRead), s.memberGet)
+	reg.RegisterWithMeta(protocol.MethodChannelsProfilesGet, rpc.ScopedMeta(false, true, protocol.ScopeProfilesRead), s.profilesGet)
+	reg.RegisterWithMeta(protocol.MethodChannelsMessagesGet, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.messagesGet)
+	reg.RegisterWithMeta(protocol.MethodChannelsMessagesSearchIDs, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.messagesSearchIDs)
+	reg.RegisterWithMeta(protocol.MethodChannelsEditPreview, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.editPreview)
+	reg.RegisterWithMeta(protocol.MethodChannelsKnowledgeSaveMessage, rpc.ScopedMeta(true, true, protocol.ScopeRuntimeControl), s.knowledgeSaveMessage)
+	reg.RegisterWithMeta(protocol.MethodChannelsKnowledgeSavedIDs, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.knowledgeSavedIDs)
 }
 
 func decodeParams(raw json.RawMessage, dst any) error {
@@ -338,10 +368,13 @@ func (s *Service) list(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	list, err := s.store.ListChannels()
-	if err != nil || !p.Mobile {
+	if err != nil {
 		return list, err
 	}
-	return mobileChannels(list), nil
+	if p.Mobile {
+		return mobileChannels(list), nil
+	}
+	return channelsWithWireMeta(list), nil
 }
 
 func (s *Service) get(_ context.Context, raw json.RawMessage) (any, error) {
@@ -351,7 +384,11 @@ func (s *Service) get(_ context.Context, raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	return s.store.GetChannel(p.ID)
+	ch, err := s.store.GetChannel(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	return channelWithWireMeta(ch), nil
 }
 
 func (s *Service) create(_ context.Context, raw json.RawMessage) (any, error) {
@@ -363,7 +400,10 @@ func (s *Service) create(_ context.Context, raw json.RawMessage) (any, error) {
 	if err == nil {
 		s.emitMeta(out.ID, "")
 	}
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return channelWithWireMeta(out), nil
 }
 
 func (s *Service) update(_ context.Context, raw json.RawMessage) (any, error) {
@@ -375,7 +415,10 @@ func (s *Service) update(_ context.Context, raw json.RawMessage) (any, error) {
 	if err == nil {
 		s.emitMeta(out.ID, "")
 	}
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return channelWithWireMeta(out), nil
 }
 
 func (s *Service) delete(_ context.Context, raw json.RawMessage) (any, error) {
@@ -413,6 +456,34 @@ func memberWithAvatar(m channels.Member) memberRPCResponse {
 	return memberRPCResponse{Member: m, Avatar: m.Avatar}
 }
 
+// channelRPCResponse preserves Channel.KnowledgeCount and Member.Avatar on the
+// control-plane RPC wire while those fields stay json:"-" in internal/channels
+// so agent prompts and persisted payloads do not grow.
+type channelRPCResponse struct {
+	channels.Channel
+	KnowledgeCount int                 `json:"knowledge_count,omitempty"`
+	Members        []memberRPCResponse `json:"members,omitempty"`
+}
+
+func channelWithWireMeta(ch channels.Channel) channelRPCResponse {
+	out := channelRPCResponse{Channel: ch, KnowledgeCount: ch.KnowledgeCount}
+	if len(ch.Members) > 0 {
+		out.Members = make([]memberRPCResponse, 0, len(ch.Members))
+		for _, m := range ch.Members {
+			out.Members = append(out.Members, memberWithAvatar(m))
+		}
+	}
+	return out
+}
+
+func channelsWithWireMeta(list []channels.Channel) []channelRPCResponse {
+	out := make([]channelRPCResponse, 0, len(list))
+	for _, ch := range list {
+		out = append(out, channelWithWireMeta(ch))
+	}
+	return out
+}
+
 // Resolve the member or profile locally. Never accept arbitrary agent settings
 // from a phone client.
 func (s *Service) openDM(_ context.Context, raw json.RawMessage) (any, error) {
@@ -436,7 +507,7 @@ func (s *Service) openDM(_ context.Context, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		s.emitMeta(dm.ID, "")
-		return map[string]string{"id": dm.ID}, nil
+		return map[string]any{"id": dm.ID, "channel": channelWithWireMeta(dm)}, nil
 	}
 	ch, err := s.store.GetChannel(p.GroupID)
 	if err != nil {
@@ -451,28 +522,40 @@ func (s *Service) openDM(_ context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	s.emitMeta(dm.ID, "")
-	return map[string]string{"id": dm.ID}, nil
+	return map[string]any{"id": dm.ID, "channel": channelWithWireMeta(dm)}, nil
 }
 
 func (s *Service) topicCreate(_ context.Context, raw json.RawMessage) (any, error) {
-	var top channels.Topic
-	if err := decodeParams(raw, &top); err != nil {
+	var p struct {
+		channels.Topic
+		AutoTitle bool `json:"auto_title,omitempty"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	out, err := s.store.CreateTopic(top)
+	out, err := s.store.CreateTopic(p.Topic)
 	if err == nil {
+		if p.AutoTitle && s.hub != nil {
+			s.hub.MarkTopicAutoTitle(out.ID, out.Title)
+		}
 		s.emitMeta(out.ChannelID, out.ID)
 	}
 	return out, err
 }
 
 func (s *Service) topicUpdate(_ context.Context, raw json.RawMessage) (any, error) {
-	var top channels.Topic
-	if err := decodeParams(raw, &top); err != nil {
+	var p struct {
+		channels.Topic
+		AutoTitle bool `json:"auto_title,omitempty"`
+	}
+	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	out, err := s.store.UpdateTopic(top)
+	out, err := s.store.UpdateTopic(p.Topic)
 	if err == nil {
+		if p.AutoTitle && s.hub != nil {
+			s.hub.MarkTopicAutoTitle(out.ID, out.Title)
+		}
 		s.emitMeta(out.ChannelID, out.ID)
 	}
 	return out, err
@@ -658,6 +741,9 @@ func (s *Service) policyAdd(_ context.Context, raw json.RawMessage) (any, error)
 	}
 	out, err := s.store.AddPolicy(r)
 	if err == nil {
+		if ch, chErr := s.store.GetChannel(out.ChannelID); chErr == nil {
+			s.driver.PushChannelPolicies(ch)
+		}
 		s.emitMeta(out.ChannelID, "")
 	}
 	return out, err
@@ -670,6 +756,9 @@ func (s *Service) policyUpdate(_ context.Context, raw json.RawMessage) (any, err
 	}
 	out, err := s.store.UpdatePolicy(r)
 	if err == nil {
+		if ch, chErr := s.store.GetChannel(out.ChannelID); chErr == nil {
+			s.driver.PushChannelPolicies(ch)
+		}
 		s.emitMeta(out.ChannelID, "")
 	}
 	return out, err
@@ -685,6 +774,9 @@ func (s *Service) policyRemove(_ context.Context, raw json.RawMessage) (any, err
 	}
 	err := s.store.RemovePolicy(p.ChannelID, p.ID)
 	if err == nil {
+		if ch, chErr := s.store.GetChannel(p.ChannelID); chErr == nil {
+			s.driver.PushChannelPolicies(ch)
+		}
 		s.emitMeta(p.ChannelID, "")
 	}
 	return map[string]bool{"ok": err == nil}, err
@@ -736,7 +828,15 @@ func (s *Service) messagesPage(_ context.Context, raw json.RawMessage) (any, err
 	if p.Mobile {
 		return mobilePage(msgs, older)
 	}
-	return map[string]any{"messages": msgs, "older": older, "newer": newer}, nil
+	kept, trimmed := boundDesktopMessages(msgs, p.Forward, desktopPageBudget)
+	if trimmed {
+		if p.Forward {
+			newer = true
+		} else {
+			older = true
+		}
+	}
+	return map[string]any{"messages": kept, "older": older, "newer": newer}, nil
 }
 
 func (s *Service) messagesTools(_ context.Context, raw json.RawMessage) (any, error) {
@@ -987,14 +1087,54 @@ func (s *Service) artifacts(_ context.Context, raw json.RawMessage) (any, error)
 	return s.store.Artifacts(p.TopicID, p.Patches)
 }
 
-func (s *Service) publishFile(_ context.Context, raw json.RawMessage) (any, error) {
+// publishFile shares a local file into a topic. Small files may travel inline
+// through Data; desktop clients on the local IPC socket can instead hand over a
+// host Path so a 16 MiB attachment never has to be base64-encoded inside a
+// single RPC frame. Paired devices are never allowed to read host paths.
+func (s *Service) publishFile(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		TopicID string `json:"topic_id"`
 		Name    string `json:"name"`
 		Data    []byte `json:"data"`
+		Path    string `json:"path"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(p.Path) != "" {
+		caller, ok := protocol.CallerFromContext(ctx)
+		if !ok || caller == nil || caller.Kind != protocol.CallerLocalIPC {
+			return nil, protocol.Errorf(protocol.CodeLocalOnly, "publishing a host file by path is only available over the local IPC socket")
+		}
+		if p.Data != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "pass either data or path, not both")
+		}
+		info, err := os.Stat(p.Path)
+		if err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "cannot read the selected file: %v", err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "selected path is not a regular file")
+		}
+		if info.Size() > channelmcp.MaxFile {
+			return nil, protocol.Errorf(protocol.CodePayloadTooLarge, "file exceeds %d MiB", channelmcp.MaxFile>>20)
+		}
+		f, err := os.Open(p.Path)
+		if err != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "cannot read the selected file: %v", err)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, channelmcp.MaxFile+1))
+		_ = f.Close()
+		if readErr != nil {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "cannot read the selected file: %v", readErr)
+		}
+		if len(data) > channelmcp.MaxFile {
+			return nil, protocol.Errorf(protocol.CodePayloadTooLarge, "file exceeds %d MiB", channelmcp.MaxFile>>20)
+		}
+		p.Data = data
+		if strings.TrimSpace(p.Name) == "" {
+			p.Name = filepath.Base(p.Path)
+		}
 	}
 	err := s.hub.PublishFile(p.TopicID, p.Name, p.Data)
 	return map[string]bool{"ok": err == nil}, err

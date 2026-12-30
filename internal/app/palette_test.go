@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -14,9 +13,9 @@ import (
 )
 
 var (
-	harborProject = projects.Project{ID: "11111111-1111-1111-1111-111111111111", Name: "Harbor", Path: "/Users/wu/Harbor"}
-	notesProject  = projects.Project{ID: "22222222-2222-2222-2222-222222222222", Name: "notes", Path: "/Users/wu/notes"}
-	goneProject   = projects.Project{ID: "33333333-3333-3333-3333-333333333333", Name: "gone", Path: "/Users/wu/gone"}
+	harborProject = projects.Project{ID: "11111111-1111-1111-1111-111111111111", Name: "Harbor", Path: "/work/Harbor"}
+	notesProject  = projects.Project{ID: "22222222-2222-2222-2222-222222222222", Name: "notes", Path: "/work/notes"}
+	goneProject   = projects.Project{ID: "33333333-3333-3333-3333-333333333333", Name: "gone", Path: "/work/gone"}
 )
 
 // testSessions are what the index answered for a query: already matched by
@@ -204,8 +203,8 @@ func TestAssemblePaletteSessionDetail(t *testing.T) {
 // TestPaletteKeyboardAndProjectMenu walks the panel the way the user does:
 // cmd-k, the arrows, Enter, Escape, and a project row right-click menu.
 func TestPaletteKeyboardAndProjectMenu(t *testing.T) {
-	harbor := projects.Project{ID: "11111111-1111-1111-1111-111111111111", Name: "Harbor", Path: "/Users/wu/Harbor"}
-	notes := projects.Project{ID: "22222222-2222-2222-2222-222222222222", Name: "notes", Path: "/Users/wu/notes"}
+	harbor := projects.Project{ID: "11111111-1111-1111-1111-111111111111", Name: "Harbor", Path: "/work/Harbor"}
+	notes := projects.Project{ID: "22222222-2222-2222-2222-222222222222", Name: "notes", Path: "/work/notes"}
 	state := &App{
 		palette:       Light(),
 		projectList:   []projects.Project{harbor, notes},
@@ -216,7 +215,6 @@ func TestPaletteKeyboardAndProjectMenu(t *testing.T) {
 		panels:        map[string]*panelData{},
 		railWidth:     railWidth,
 		appearance:    "system",
-		projectsStore: projects.Open(filepath.Join(t.TempDir(), "projects.json")),
 	}
 	state.runs = NewSessions(state.post, state.terminalOptions)
 
@@ -307,18 +305,17 @@ func TestPaletteCategoryFilterAndTabSwitch(t *testing.T) {
 		}
 	}
 
-	harbor := projects.Project{ID: "11111111-1111-1111-1111-111111111111", Name: "Harbor", Path: "/Users/wu/Harbor"}
-	notes := projects.Project{ID: "22222222-2222-2222-2222-222222222222", Name: "notes", Path: "/Users/wu/notes"}
+	harbor := projects.Project{ID: "11111111-1111-1111-1111-111111111111", Name: "Harbor", Path: "/work/Harbor"}
+	notes := projects.Project{ID: "22222222-2222-2222-2222-222222222222", Name: "notes", Path: "/work/notes"}
 	state := &App{
-		palette:       Light(),
-		projectList:   []projects.Project{harbor, notes},
-		sessions:      map[string][]agentsession.AgentSession{},
-		expanded:      map[string]bool{},
-		loading:       map[string]bool{},
-		panels:        map[string]*panelData{},
-		railWidth:     railWidth,
-		appearance:    "system",
-		projectsStore: projects.Open(filepath.Join(t.TempDir(), "projects.json")),
+		palette:     Light(),
+		projectList: []projects.Project{harbor, notes},
+		sessions:    map[string][]agentsession.AgentSession{},
+		expanded:    map[string]bool{},
+		loading:     map[string]bool{},
+		panels:      map[string]*panelData{},
+		railWidth:   railWidth,
+		appearance:  "system",
 	}
 	state.runs = NewSessions(state.post, state.terminalOptions)
 

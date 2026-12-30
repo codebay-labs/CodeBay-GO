@@ -2,71 +2,86 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
-	"net"
-	"path/filepath"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
-type noopChannelDriver struct{}
-
-func (noopChannelDriver) SendTurn(context.Context, channels.TurnRequest) error { return nil }
-func (noopChannelDriver) CancelMember(string, string, string)                  {}
-func (noopChannelDriver) CloseMember(string, string, string)                   {}
-
-func TestChannelStreamPatchSkipsFullListReload(t *testing.T) {
-	a := &App{}
-	a.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(a.closeChannels)
-
-	// Replace the default daemon-backed driver so no background RPC failure races with streaming.
-	a.channels.hub = channels.NewHub(a.channels.store, noopChannelDriver{}, nil)
-	a.channels.hub.SetOnEvent(a.onChannelHubEvent)
-
-	ch, err := a.channels.store.CreateChannel(channels.Channel{
-		ProjectKey: "CodeBay-GO",
-		Name:       "stream-test",
-	})
+// setupStreamingChannelFixture creates an in-process daemon fixture with one
+// running member turn so stream updates and tool cards have a live target.
+// The tester is mounted before events start flowing so all background posts
+// queue on the UI loop instead of racing with the test goroutine.
+func setupStreamingChannelFixture(t *testing.T, name string) (*channelsTestDaemon, *ui.Tester, channels.Channel, channels.Member, string, int64) {
+	t.Helper()
+	h := newChannelsDaemon(t)
+	a := h.app
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: "demo-project", Name: name})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := a.channels.store.AddMember(channels.Member{
+	m, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", WorkDir: t.TempDir(), Enabled: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	topID := ch.Topics[0].ID
-	a.selectTopic(ch.ID, topID)
-
-	if _, err := a.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, topID, "hello", []string{m.ID}, nil); err != nil {
+	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 900, 640)
+	tt.Frame()
+	h.selectTopic(ch.ID, topID)
+	tt.Frame()
+	if _, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, topID, "start", []string{m.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
+	h.settle()
+	var msgID int64
+	waitForCondition(t, tt, func() bool {
+		for _, msg := range a.channels.messages[topID] {
+			if msg.SenderType == channels.SenderMember && msg.SenderID == m.ID {
+				msgID = msg.ID
+				return true
+			}
+		}
+		return false
+	}, "streaming member message")
+	if msgID == 0 {
+		t.Fatal("expected streaming member message")
+	}
+	return h, tt, ch, m, topID, msgID
+}
+
+func TestChannelStreamPatchSkipsFullListReload(t *testing.T) {
+	h, tt, ch, m, topID, _ := setupStreamingChannelFixture(t, "stream-test")
+	a := h.app
+
 	// Replace st.list sentinel name so we can verify stream deltas never reload st.list.
 	a.channels.list[0].Name = "sentinel-cached"
-	a.channels.hub.OnStreamText(ch.ID, topID, m.ID, "part-1 ", false)
-	a.channels.hub.OnStreamText(ch.ID, topID, m.ID, "part-2", false)
-	a.channels.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{CallID: "c1", Name: "read", Status: "done"})
+	h.resetCounts()
+
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "part-1 ", false)
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "part-2", false)
+	h.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{CallID: "c1", Name: "read", Status: "done"})
+	h.settle()
+	var got channels.Message
+	waitForCondition(t, tt, func() bool {
+		for _, msg := range a.channels.messages[topID] {
+			if msg.SenderType == channels.SenderMember && msg.SenderID == m.ID {
+				got = msg
+			}
+		}
+		return got.Text == "part-1 part-2" && len(got.Tools) == 1
+	}, "stream patch applied")
 
 	if a.channels.list[0].Name != "sentinel-cached" {
 		t.Fatalf("stream delta unexpectedly reloaded st.list: %q", a.channels.list[0].Name)
 	}
-	msgs := a.channels.messages[topID]
-	var got channels.Message
-	for _, msg := range msgs {
-		if msg.SenderType == channels.SenderMember && msg.SenderID == m.ID {
-			got = msg
-		}
+	if got := h.count(protocol.MethodChannelsList); got != 0 {
+		t.Fatalf("stream deltas triggered %d channels.list reload(s)", got)
 	}
 	if got.Text != "part-1 part-2" {
 		t.Fatalf("patched text = %q (status=%s err=%q), want %q", got.Text, got.Status, got.Error, "part-1 part-2")
@@ -77,32 +92,9 @@ func TestChannelStreamPatchSkipsFullListReload(t *testing.T) {
 }
 
 func TestChannelStreamingKeepsListMounted(t *testing.T) {
-	settingsTestHome(t)
-	a := New()
-	a.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(a.closeChannels)
+	h, tt, ch, m, topID, msgID := setupStreamingChannelFixture(t, "stream-ui")
+	a := h.app
 
-	a.channels.hub = channels.NewHub(a.channels.store, noopChannelDriver{}, nil)
-	a.channels.hub.SetOnEvent(a.onChannelHubEvent)
-
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay-GO", Name: "stream-ui"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := a.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", WorkDir: t.TempDir(), Enabled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	topID := ch.Topics[0].ID
-	a.selectTopic(ch.ID, topID)
-	if _, err := a.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, topID, "start", []string{m.ID}, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 900, 640)
-	tt.Frame()
 	tt.Frame()
 
 	initialView := a.channels.listPtr(topID).view
@@ -110,9 +102,9 @@ func TestChannelStreamingKeepsListMounted(t *testing.T) {
 		t.Fatal("expected mounted ui.List view")
 	}
 
-	a.channels.hub.OnStreamText(ch.ID, topID, m.ID, "chunk-alpha ", false)
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "chunk-alpha ", false)
 	waitForCondition(t, tt, func() bool { return tt.HasText("chunk-alpha") }, "first stream chunk")
-	a.channels.hub.OnStreamText(ch.ID, topID, m.ID, "chunk-beta", false)
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "chunk-beta", false)
 	waitForCondition(t, tt, func() bool { return tt.HasText("chunk-beta") }, "second stream chunk")
 
 	afterView := a.channels.listPtr(topID).view
@@ -123,149 +115,42 @@ func TestChannelStreamingKeepsListMounted(t *testing.T) {
 		t.Fatal("expected list to stay pinned at end during streaming")
 	}
 
-	a.channels.hub.OnTurnDone(context.Background(), ch.ID, topID, m.ID, "chunk-alpha chunk-beta done")
-	waitForCondition(t, tt, func() bool { return tt.HasText("chunk-alpha chunk-beta done") }, "completed turn")
+	h.hub.OnTurnDone(context.Background(), ch.ID, topID, m.ID, "chunk-alpha chunk-beta done")
+	h.settle()
+	waitForCondition(t, tt, func() bool {
+		latest, ok := a.channels.latestMessage(topID, msgID)
+		return ok && latest.Status == channels.MessageDone && tt.HasText("chunk-alpha chunk-beta done")
+	}, "completed turn")
 }
 
 func TestChannelDaemonStopRoutesToRPC(t *testing.T) {
-	settingsTestHome(t)
-	a := New()
-	a.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(a.closeChannels)
+	h, tt, ch, _, topID, _ := setupStreamingChannelFixture(t, "daemon-stop")
+	a := h.app
 
-	clientConn, serverConn := net.Pipe()
-	t.Cleanup(func() {
-		_ = clientConn.Close()
-		_ = serverConn.Close()
-	})
-	var mu sync.Mutex
-	var methods []string
-	go func() {
-		for {
-			f, err := ipc.ReadFrame(serverConn)
-			if err != nil {
-				return
-			}
-			var req struct {
-				ID     string `json:"id"`
-				Method string `json:"method"`
-			}
-			_ = json.Unmarshal(f.Payload, &req)
-			mu.Lock()
-			methods = append(methods, req.Method)
-			mu.Unlock()
-			var res any = map[string]any{"ok": true}
-			if req.Method == protocol.MethodChannelsRuntimeSnapshot {
-				res = channelRuntimeSnapshot{}
-			}
-			resp, _ := json.Marshal(map[string]any{"id": req.ID, "result": res})
-			if err := ipc.WriteFrame(serverConn, ipc.Frame{Type: ipc.TypeRPC, Payload: resp}); err != nil {
-				return
-			}
-		}
-	}()
-	a.agentRPC = newAgentClientForTest(ipc.NewClient(clientConn))
-
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay-GO", Name: "daemon-stop"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := a.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", WorkDir: t.TempDir(), Enabled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	topID := ch.Topics[0].ID
-	if _, err := a.channels.store.AppendMessage(channels.Message{
-		ChannelID: ch.ID, TopicID: topID, SenderType: channels.SenderMember,
-		SenderID: m.ID, SenderName: m.Label(), Status: channels.MessageStreaming, CreatedAt: time.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	a.channels.daemonBacked = true
-	a.channels.daemonRuntime = channelRuntimeSnapshot{
-		RunningCount: 1,
-		Topics: map[string]channelTopicRuntimeSnapshot{
-			topID: {Members: map[string]channels.MemberRuntime{
-				m.ID: {State: channels.MemberRunning},
-			}},
-		},
-	}
-	a.selectTopic(ch.ID, topID)
-
-	hasMethod := func(want string) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, got := range methods {
-			if got == want {
-				return true
-			}
-		}
-		return false
-	}
-
-	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 900, 640)
 	tt.Frame()
 	if err := tt.Click("停止 dev"); err != nil {
 		t.Fatal(err)
 	}
-	waitForCondition(t, tt, func() bool { return hasMethod(protocol.MethodChannelsCancelMember) }, "cancelMember RPC")
+	waitForCondition(t, tt, func() bool {
+		return h.count(protocol.MethodChannelsCancelMember) >= 1
+	}, "cancelMember RPC")
 
-	a.channels.daemonRuntime = channelRuntimeSnapshot{
-		RunningCount: 1,
-		Topics: map[string]channelTopicRuntimeSnapshot{
-			topID: {Members: map[string]channels.MemberRuntime{
-				m.ID: {State: channels.MemberRunning},
-			}},
-		},
-	}
 	a.channelCancelTopic(ch.ID, topID)
-	waitForCondition(t, tt, func() bool { return hasMethod(protocol.MethodChannelsCancelTopic) }, "cancelTopic RPC")
+	waitForCondition(t, tt, func() bool {
+		return h.count(protocol.MethodChannelsCancelTopic) >= 1
+	}, "cancelTopic RPC")
 }
 
 func TestChannelToolCardClickPreservesScroll(t *testing.T) {
-	settingsTestHome(t)
-	a := New()
-	a.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(a.closeChannels)
-
-	a.channels.hub = channels.NewHub(a.channels.store, noopChannelDriver{}, nil)
-	a.channels.hub.SetOnEvent(a.onChannelHubEvent)
-
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay-GO", Name: "tool-scroll"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := a.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", WorkDir: t.TempDir(), Enabled: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	topID := ch.Topics[0].ID
-	a.selectTopic(ch.ID, topID)
-	if _, err := a.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, topID, "start", []string{m.ID}, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	var msgID int64
-	for _, msg := range a.channels.messages[topID] {
-		if msg.SenderType == channels.SenderMember && msg.SenderID == m.ID {
-			msgID = msg.ID
-		}
-	}
-	if msgID == 0 {
-		t.Fatal("expected streaming member message")
-	}
+	h, tt, ch, m, topID, msgID := setupStreamingChannelFixture(t, "tool-scroll")
+	a := h.app
 	a.channels.expandedTools[msgID] = true
 
-	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 900, 640)
 	tt.Frame()
 	tt.Frame()
 
 	for i := 0; i < 20; i++ {
-		a.channels.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
+		h.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
 			CallID:  fmt.Sprintf("c%02d", i),
 			Name:    fmt.Sprintf("File internal/app/file_%02d.go", i),
 			Kind:    "read",
@@ -331,7 +216,7 @@ func TestChannelToolCardClickPreservesScroll(t *testing.T) {
 	}
 
 	// Streaming update should keep scroll position and expanded drawer intact.
-	a.channels.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
+	h.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
 		CallID:  "c20",
 		Name:    "File internal/app/file_20.go",
 		Kind:    "read",
@@ -352,8 +237,12 @@ func TestChannelToolCardClickPreservesScroll(t *testing.T) {
 	}
 
 	// Completing the turn rebuilds the row via ui.List; scroll position must persist.
-	a.channels.hub.OnTurnDone(context.Background(), ch.ID, topID, m.ID, "all done")
-	waitForCondition(t, tt, func() bool { return tt.HasText("all done") }, "completed turn")
+	h.hub.OnTurnDone(context.Background(), ch.ID, topID, m.ID, "all done")
+	h.settle()
+	waitForCondition(t, tt, func() bool {
+		latest, ok := a.channels.latestMessage(topID, msgID)
+		return ok && latest.Status == channels.MessageDone && tt.HasText("all done") && !a.channels.runtimeFetching
+	}, "completed turn")
 	tt.Frame()
 	if got := toolScroll.Y(); math.Abs(float64(got-scrollBefore)) > 1 {
 		t.Fatalf("tool list scroll jumped on streaming->done rebuild: got %v, want %v", got, scrollBefore)
@@ -398,45 +287,13 @@ func TestChannelNonExpandableToolRowAppearanceAndBehavior(tst *testing.T) {
 		tst.Fatalf("toolKindLabel(OTHER) = %q, want %q", got, want)
 	}
 
-	settingsTestHome(tst)
-	a := New()
-	a.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(a.closeChannels)
-
-	a.channels.hub = channels.NewHub(a.channels.store, noopChannelDriver{}, nil)
-	a.channels.hub.SetOnEvent(a.onChannelHubEvent)
-
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay-GO", Name: "non-expandable-tool"})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	m, err := a.channels.store.AddMember(channels.Member{
-		ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", WorkDir: tst.TempDir(), Enabled: true,
-	})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	topID := ch.Topics[0].ID
-	a.selectTopic(ch.ID, topID)
-	if _, err := a.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, topID, "start", []string{m.ID}, nil); err != nil {
-		tst.Fatal(err)
-	}
-
-	var msgID int64
-	for _, msg := range a.channels.messages[topID] {
-		if msg.SenderType == channels.SenderMember && msg.SenderID == m.ID {
-			msgID = msg.ID
-		}
-	}
-	if msgID == 0 {
-		tst.Fatal("expected streaming member message")
-	}
+	h, tt, ch, m, topID, msgID := setupStreamingChannelFixture(tst, "non-expandable-tool")
+	a := h.app
 	a.channels.expandedTools[msgID] = true
 
-	tt := ui.NewTester(bindTestView(a, func() { a.channelsMain() }), 900, 640)
 	tt.Frame()
 
-	a.channels.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
+	h.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
 		CallID:  "t0",
 		Name:    "File internal/app/app.go",
 		Kind:    "read",
@@ -444,7 +301,7 @@ func TestChannelNonExpandableToolRowAppearanceAndBehavior(tst *testing.T) {
 		Command: "cat app.go",
 		Output:  "package app",
 	})
-	a.channels.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
+	h.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{
 		CallID: "t1",
 		Name:   "Run update_steps",
 		Kind:   "other",

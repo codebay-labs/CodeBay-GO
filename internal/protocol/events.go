@@ -41,6 +41,19 @@ const (
 	// EventAuthScopeRevoked tells connected clients a paired device's scopes
 	// changed, so stale connections must be dropped and re-authorized.
 	EventAuthScopeRevoked = "auth.scope_revoked"
+
+	// EventQuotaChanged tells subscribers a host's quota snapshot changed, so
+	// quota surfaces refetch the authoritative snapshot over quota.snapshot.
+	EventQuotaChanged = "quota.changed"
+
+	// Desktop-local store change notifications. They carry no local layout or
+	// paths and are delivered to local IPC callers only; clients refetch the
+	// authoritative snapshot over the matching read RPC.
+	EventSettingsChanged  = "settings.changed"
+	EventProjectsChanged  = "projects.changed"
+	EventWorkspaceChanged = "workspace.changed"
+	EventTabsChanged      = "tabs.changed"
+	EventDiffnotesChanged = "diffnotes.changed"
 )
 
 // EventReason distinguishes genuine turn transitions from state resets,

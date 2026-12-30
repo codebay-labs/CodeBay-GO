@@ -11,10 +11,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/app"
+	"github.com/codebay-labs/codebay-go/internal/localdaemon"
 )
 
 func main() {
 	state := app.New()
+	daemon := localdaemon.New()
+	defer daemon.Close()
+	state.SetLocalRPC(daemon.Call)
 	state.Reload()
 	if err := state.StartClaudeForProbe("/tmp"); err != nil {
 		log.Fatalf("launch: %v", err)

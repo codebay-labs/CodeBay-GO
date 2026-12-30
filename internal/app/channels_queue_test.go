@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -14,32 +13,28 @@ import (
 func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
-	state.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
-	tst.Cleanup(func() { state.closeChannels() })
+	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 
-	drv := &stubChannelDriver{}
-	state.channels.hub = channels.NewHub(state.channels.store, drv, func(chID, topicID string) {
-		state.post(func() { state.refreshChannelsCache(chID, topicID) })
-	})
-	ch, err := state.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "队列群"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "队列群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	m, err := state.channels.store.AddMember(channels.Member{
+	m, err := h.store.AddMember(channels.Member{
 		ChannelID: ch.ID, Handle: "mac", DisplayName: "Mac",
 		AgentKind: "claudeCode", WorkDir: root, Enabled: true,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	top, err := state.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排队测试", Kind: channels.TopicFeature})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排队测试", Kind: channels.TopicFeature})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := state.channels.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "先跑起来", []string{m.ID}, nil); err != nil {
+	h.selectTopic(ch.ID, top.ID)
+	if _, err := h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "先跑起来", []string{m.ID}, nil); err != nil {
 		tst.Fatal(err)
 	}
-	state.selectTopic(ch.ID, top.ID)
+	h.settle()
 	state.switchMode(workspace.Channels)
 
 	tt := ui.NewTester(state.View, 1400, 860)
@@ -55,20 +50,18 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	}
 	tt.Type("补充要求")
 	tt.Frame()
-	if !tt.HasText("等待发送") || !tt.HasText("立即发送") || !tt.HasText("目标成员执行中（1）") {
-		tst.Fatalf("busy composer controls missing; texts = %v", tt.Texts())
-	}
+	waitForCondition(tst, tt, func() bool {
+		return tt.HasText("等待发送") && tt.HasText("立即发送") && tt.HasText("目标成员执行中（1）")
+	}, "busy composer controls")
 	if err := tt.Click(t("等待发送", "Wait")); err != nil {
 		tst.Fatal(err)
 	}
-	tt.Frame()
-	rt := state.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
-	if rt.Queued != 1 || len(rt.Queue) != 1 || rt.Queue[0].Text != "@Mac 补充要求" {
-		tst.Fatalf("wait-send queue = %+v, want @Mac 补充要求", rt)
-	}
-	if !tt.HasText("成员跟进队列 · 1 条待发送") {
-		tst.Fatalf("queue tray missing; texts = %v", tt.Texts())
-	}
+	h.settle()
+	waitForCondition(tst, tt, func() bool {
+		rt := h.hub.MemberStatus(ch.ID, top.ID, m.ID)
+		return rt.Queued == 1 && len(rt.Queue) == 1 && rt.Queue[0].Text == "@Mac 补充要求"
+	}, "wait-send queue")
+	waitForCondition(tst, tt, func() bool { return tt.HasText("成员跟进队列 · 1 条待发送") }, "queue tray")
 
 	// Cmd+Enter on a busy target interrupts and runs the new message first.
 	if err := tt.Click("@Mac"); err != nil {
@@ -78,44 +71,39 @@ func TestChannelMemberQueueComposerFlow(tst *testing.T) {
 	tt.Type("马上处理")
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyEnter)
-	tt.Frame()
-	rt = state.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
-	if rt.Queued != 2 || rt.Queue[0].Text != "@Mac 马上处理" || rt.Queue[1].Text != "@Mac 补充要求" {
-		tst.Fatalf("immediate queue = %+v", rt.Queue)
+	h.settle()
+	waitForCondition(tst, tt, func() bool {
+		rt := h.hub.MemberStatus(ch.ID, top.ID, m.ID)
+		return rt.Queued == 2 && len(rt.Queue) == 2 &&
+			rt.Queue[0].Text == "@Mac 马上处理" && rt.Queue[1].Text == "@Mac 补充要求"
+	}, "immediate queue")
+	if got := h.driver.Canceled(); len(got) != 1 {
+		tst.Fatalf("canceled = %v, want immediate interrupt", got)
 	}
-	if len(drv.canceled) != 1 {
-		tst.Fatalf("canceled = %v, want immediate interrupt", drv.canceled)
-	}
-	if !tt.HasText("成员跟进队列 · 2 条待发送") {
-		tst.Fatalf("updated queue tray missing; texts = %v", tt.Texts())
-	}
+	waitForCondition(tst, tt, func() bool { return tt.HasText("成员跟进队列 · 2 条待发送") }, "updated queue tray")
 
 	// Queue-row cancel removes the promoted item from the wait list.
 	if err := tt.Click(t("取消", "Cancel")); err != nil {
 		tst.Fatal(err)
 	}
-	tt.Frame()
-	rt = state.channels.hub.MemberStatus(ch.ID, top.ID, m.ID)
-	if rt.Queued != 1 || rt.Queue[0].Text != "@Mac 补充要求" {
-		tst.Fatalf("queue after cancel = %+v", rt.Queue)
-	}
+	h.settle()
+	waitForCondition(tst, tt, func() bool {
+		rt := h.hub.MemberStatus(ch.ID, top.ID, m.ID)
+		return rt.Queued == 1 && len(rt.Queue) == 1 && rt.Queue[0].Text == "@Mac 补充要求"
+	}, "queue after cancel")
+	waitForCondition(tst, tt, func() bool { return tt.HasText("成员跟进队列 · 1 条待发送") }, "queue tray after cancel")
 	if err := tt.Click("查看成员 Mac"); err != nil {
 		tst.Fatal(err)
 	}
-	tt.Frame()
-	if !tt.HasText("执行中 · 队列 1") {
-		tst.Fatalf("member detail missing live queue badge; texts = %v", tt.Texts())
-	}
+	waitForCondition(tst, tt, func() bool { return tt.HasText("执行中 · 队列 1") }, "member detail live queue badge")
 	if err := tt.Click("返回群聊"); err != nil {
 		tst.Fatal(err)
 	}
-	tt.Frame()
+	waitForCondition(tst, tt, func() bool { return tt.HasText("成员跟进队列 · 1 条待发送") }, "back to group chat")
 	// Promoting the remaining queued item interrupts the running turn again.
 	if err := tt.Click(t("立即发送", "Send now")); err != nil {
 		tst.Fatal(err)
 	}
-	tt.Frame()
-	if len(drv.canceled) != 2 {
-		tst.Fatalf("canceled = %v, want promoted interrupt", drv.canceled)
-	}
+	h.settle()
+	waitForCondition(tst, tt, func() bool { return len(h.driver.Canceled()) == 2 }, "promoted interrupt")
 }

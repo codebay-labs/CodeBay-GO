@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/completion"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 const (
@@ -83,7 +83,6 @@ type completionRequest struct {
 	chatURL string
 	fimURL  string
 	model   string
-	apiKey  string
 
 	cacheKey string
 	prefix   string
@@ -91,6 +90,7 @@ type completionRequest struct {
 	single   bool
 	maxToken int
 	stop     []string
+	timeout  time.Duration
 
 	fimPrompt string
 	region    completion.Region
@@ -383,6 +383,11 @@ func (a *App) startCompletion(tab *readerTab, invoked bool) {
 	if !config.Enabled || tab.external {
 		return
 	}
+	// Without a daemon there is nothing to ask: leave the hint alone and do
+	// not feed the breaker with failures that are not the server's.
+	if a.daemonUnavailable {
+		return
+	}
 	if c.inflight >= max(config.Sched.MaxConcurrent, 1) {
 		return
 	}
@@ -395,10 +400,9 @@ func (a *App) startCompletion(tab *readerTab, invoked bool) {
 	if model == "" {
 		model = settings.Model
 	}
-	apiKey := ai.NewKeyStore().Load()
-	if model == "" || apiKey == "" {
-		// Nothing can answer, but a keypress that looks ignored is worse than
-		// a note saying why: the AI page holds what is missing.
+	if model == "" {
+		// No model can be asked for, and that is knowable without the daemon:
+		// a keypress that looks ignored is worse than a note saying why.
 		c.hint = t("代码补全未配置：在设置 → AI 里填上服务器、模型与密钥",
 			"Completion is not configured: set the server, model and key in Settings → AI")
 		return
@@ -443,7 +447,6 @@ func (a *App) startCompletion(tab *readerTab, invoked bool) {
 		chatURL: chatURL,
 		fimURL:  fimURL,
 		model:   model,
-		apiKey:  apiKey,
 	}
 	request.prefix, request.suffix = completion.Around(text, cursor, config.FIM)
 	request.single = completion.SingleLine(text, cursor)
@@ -482,6 +485,7 @@ func (a *App) startCompletion(tab *readerTab, invoked bool) {
 			timeout = 3500 * time.Millisecond
 		}
 	}
+	request.timeout = timeout
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	c.request++
 	id := c.request
@@ -510,79 +514,39 @@ func (a *App) finishCompletion(tab *readerTab, state *editor.State, request comp
 	a.applyCompletion(tab, state, request, outcome)
 }
 
-// requestCompletion asks for a prediction, and for a continuation when the
-// next-edit endpoint came back with nothing usable the caret can take.
+// requestCompletion asks the daemon for a prediction, and for a continuation
+// when the next-edit endpoint came back with nothing usable the caret can take.
+// It runs off the main thread and snapshots everything it sends, so the daemon
+// never reads UI state and the key never leaves the daemon.
 func (a *App) requestCompletion(ctx context.Context, request completionRequest) completionAnswer {
-	client := completion.NewClient()
+	allowFIMFallback := autoContinuationAllowed(request.config, request.text, request.cursor) &&
+		completion.FIMAllowed(request.text, request.cursor)
+	params := map[string]any{
+		"mode":             string(request.mode),
+		"model":            request.model,
+		"chatURL":          request.chatURL,
+		"fimURL":           request.fimURL,
+		"temperature":      request.config.Temperature,
+		"regionText":       request.region.Text,
+		"maxChangedLines":  request.config.NES.MaxChangedLines,
+		"allowFIMFallback": allowFIMFallback,
+		"fimPrompt":        request.fimPrompt,
+		"suffix":           request.suffix,
+		"maxTokens":        request.maxToken,
+		"stop":             request.stop,
+		"timeoutMs":        int(request.timeout / time.Millisecond),
+	}
 	if request.mode == completion.ModeNES {
-		answer, err := client.NES(ctx, completion.NESRequest{
-			Endpoint:    request.chatURL,
-			Model:       request.model,
-			Key:         request.apiKey,
-			System:      completion.NESSystem,
-			User:        request.nesUser,
-			MaxTokens:   completion.NESMaxTokens(request.region.Text),
-			Temperature: request.config.Temperature,
-		}, 0)
-		if err == nil {
-			if _, ok := nesEditFor(request, completion.CleanNES(answer)); ok {
-				return completionAnswer{text: answer, mode: completion.ModeNES}
-			}
-			// A rewrite of the whole region, or of nothing, is no answer; a
-			// continuation at the caret may still be one.
-		}
-		if ctx.Err() != nil {
-			return completionAnswer{err: ctx.Err()}
-		}
-		if !autoContinuationAllowed(request.config, request.text, request.cursor) ||
-			!completion.FIMAllowed(request.text, request.cursor) {
-			// Off a line end and off an identifier, a continuation would
-			// predict what the next line starts with: not worth a request.
-			return completionAnswer{err: err}
-		}
+		params["nesUser"] = request.nesUser
 	}
-	if !a.fimUnavailable.Load() {
-		answer, err := client.FIM(ctx, completionFIMRequest(request, request.fimURL), 0)
-		if err == nil {
-			return completionAnswer{text: answer, mode: completion.ModeFIM}
-		}
-		if !missingFIMEndpoint(err) {
-			return completionAnswer{err: err}
-		}
-		// A server without a completions endpoint (the opencode gateway among
-		// them) answers 404: continue over chat from here on.
-		a.fimUnavailable.Store(true)
+	var result struct {
+		Text string          `json:"text"`
+		Mode completion.Mode `json:"mode"`
 	}
-	answer, err := client.FIMChat(ctx, completionFIMRequest(request, request.chatURL), 0)
-	if err != nil {
+	if err := a.daemonCall(ctx, protocol.MethodAICompletion, params, &result); err != nil {
 		return completionAnswer{err: err}
 	}
-	return completionAnswer{text: answer, mode: completion.ModeFIM}
-}
-
-// completionFIMRequest is one continuation against an endpoint: the completions
-// endpoint when the server has one, the chat endpoint when it has none.
-func completionFIMRequest(request completionRequest, endpoint string) completion.FIMRequest {
-	return completion.FIMRequest{
-		Endpoint:    endpoint,
-		Model:       request.model,
-		Key:         request.apiKey,
-		Prompt:      request.fimPrompt,
-		Suffix:      request.suffix,
-		MaxTokens:   request.maxToken,
-		Temperature: request.config.Temperature,
-		Stop:        request.stop,
-	}
-}
-
-// missingFIMEndpoint reports a server that cannot continue from a completions
-// endpoint: 404, or 405 for a route it names but does not take.
-func missingFIMEndpoint(err error) bool {
-	var failure *ai.Error
-	if !errors.As(err, &failure) || failure.Kind != ai.ErrorHTTPStatus {
-		return false
-	}
-	return failure.Status == http.StatusNotFound || failure.Status == http.StatusMethodNotAllowed
+	return completionAnswer{text: result.Text, mode: result.Mode}
 }
 
 // predictCompletion turns a raw answer into the edit to show, or into nothing
@@ -628,7 +592,7 @@ func (a *App) applyCompletion(tab *readerTab, state *editor.State, request compl
 		return
 	}
 	c := a.completionState(tab)
-	if errors.Is(outcome.err, context.Canceled) || errors.Is(outcome.err, context.DeadlineExceeded) {
+	if completionCallIgnored(outcome.err) {
 		return
 	}
 	if outcome.err != nil {
@@ -655,6 +619,21 @@ func (a *App) applyCompletion(tab *readerTab, state *editor.State, request compl
 	c.inlineText = ""
 	c.pending = outcome.pending
 	c.highlight = [2]int{outcome.pending.first, outcome.pending.last}
+}
+
+// completionCallIgnored reports failures that are about the request being
+// abandoned rather than about the server: a locally cancelled or expired call,
+// or the daemon reporting the same timeout across the RPC boundary. They must
+// not feed the breaker, or one slow server would pause completion for good.
+func completionCallIgnored(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var protocolErr *protocol.Error
+	return errors.As(err, &protocolErr) && protocolErr.Code == protocol.CodeTimeout
 }
 
 // showCompletion draws what waits for Tab: inline red highlight over bytes
@@ -872,6 +851,16 @@ func (a *App) completionEdits(c *completionTab, tab *readerTab, text string) []c
 // while once the failures pile up, so a broken server costs one request per
 // keystroke and no more.
 func (a *App) completionFailed(c *completionTab, err error) {
+	var protocolErr *protocol.Error
+	if errors.As(err, &protocolErr) && protocolErr.Code == protocol.CodeUnauthorized {
+		// No API key on the daemon: same guidance as before the RPC move, and
+		// not a server failure that should trip the breaker.
+		c.failures = 0
+		c.pauseUntil = time.Time{}
+		c.hint = t("代码补全未配置：在设置 → AI 里填上服务器、模型与密钥",
+			"Completion is not configured: set the server, model and key in Settings → AI")
+		return
+	}
 	config := a.completionConfig()
 	c.failures++
 	text := completionErrorText(err)

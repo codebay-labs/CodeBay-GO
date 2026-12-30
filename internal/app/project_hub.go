@@ -16,6 +16,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -316,8 +317,11 @@ func (a *App) editMachine(oldHost, newHost, displayName string, enabled bool) er
 	if newHost != oldHost {
 		for i := range a.projectList {
 			if strings.TrimSpace(a.projectList[i].Remote) == oldHost {
-				if a.projectsStore != nil {
-					if err := a.projectsStore.SetRemote(a.projectList[i].ID, newHost); err != nil {
+				if a.daemonAvailable() {
+					if err := a.daemonCallNow(protocol.MethodProjectsSetRemote, map[string]any{
+						"id":     a.projectList[i].ID,
+						"remote": newHost,
+					}, nil); err != nil {
 						return err
 					}
 				}

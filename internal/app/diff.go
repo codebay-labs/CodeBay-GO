@@ -2,9 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
@@ -727,7 +724,7 @@ func (a *App) diffViewBody(previewMode bool) {
 						a.agentSendReviewNotes(projectID, []string{a.diffTitle})
 					})
 					a.chromeButton("trash", toolButtonSize, t("清空批注", "Clear notes"), false, func() {
-						if err := diffNoteClear(a.diffTitle); err != nil {
+						if err := a.clearDiffNotes(a.diffTitle); err != nil {
 							a.err = err.Error()
 						}
 					})
@@ -831,45 +828,12 @@ var (
 	}
 )
 
-// diffNotesFile is where notes survive a quit.
-func diffNotesFile() string {
-	return filepath.Join(paths.DataDir(), "diff-notes.json")
-}
-
-// loadDiffNotesLocked reads the store once; a missing or broken file reads as
-// empty, as a note is never worth refusing to start for.
-func loadDiffNotesLocked() {
-	diffNotesByPath = map[string][]diffNote{}
-	data, err := os.ReadFile(diffNotesFile())
-	if err == nil {
-		_ = json.Unmarshal(data, &diffNotesByPath)
-		if diffNotesByPath == nil {
-			diffNotesByPath = map[string][]diffNote{}
-		}
-	}
-	diffNotesLoaded = true
-}
-
-// saveDiffNotesLocked writes the whole store; the caller holds the lock.
-func saveDiffNotesLocked() error {
-	dir := paths.DataDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(diffNotesByPath, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(diffNotesFile(), data, 0o600)
-}
-
+// Notes are loaded from the daemon on startup and after every
+// diffnotes.changed event; this window never touches diff-notes.json.
 // diffNotesFor is one patch path's notes, copied so a frame can draw them.
 func diffNotesFor(path string) []diffNote {
 	diffNotesMu.Lock()
 	defer diffNotesMu.Unlock()
-	if !diffNotesLoaded {
-		loadDiffNotesLocked()
-	}
 	return append([]diffNote(nil), diffNotesByPath[path]...)
 }
 
@@ -878,9 +842,6 @@ func diffNotesFor(path string) []diffNote {
 func diffNotesSnapshot(pathsFilter []string) map[string][]diffNote {
 	diffNotesMu.Lock()
 	defer diffNotesMu.Unlock()
-	if !diffNotesLoaded {
-		loadDiffNotesLocked()
-	}
 	allow := map[string]bool{}
 	for _, p := range pathsFilter {
 		allow[p] = true
@@ -902,67 +863,11 @@ func diffNotesSnapshot(pathsFilter []string) map[string][]diffNote {
 func diffNotesCount() int {
 	diffNotesMu.Lock()
 	defer diffNotesMu.Unlock()
-	if !diffNotesLoaded {
-		loadDiffNotesLocked()
-	}
 	total := 0
 	for _, list := range diffNotesByPath {
 		total += len(list)
 	}
 	return total
-}
-
-func diffNoteAdd(path string, note diffNote) error {
-	diffNotesMu.Lock()
-	defer diffNotesMu.Unlock()
-	if !diffNotesLoaded {
-		loadDiffNotesLocked()
-	}
-	previous := diffNotesByPath[path]
-	diffNotesByPath[path] = append(previous, note)
-	if err := saveDiffNotesLocked(); err != nil {
-		diffNotesByPath[path] = previous
-		return err
-	}
-	return nil
-}
-
-func diffNoteDelete(path string, index int) error {
-	diffNotesMu.Lock()
-	defer diffNotesMu.Unlock()
-	if !diffNotesLoaded {
-		loadDiffNotesLocked()
-	}
-	notes := diffNotesByPath[path]
-	if index < 0 || index >= len(notes) {
-		return nil
-	}
-	diffNotesByPath[path] = append(notes[:index:index], notes[index+1:]...)
-	if len(diffNotesByPath[path]) == 0 {
-		delete(diffNotesByPath, path)
-	}
-	if err := saveDiffNotesLocked(); err != nil {
-		diffNotesByPath[path] = notes
-		return err
-	}
-	return nil
-}
-
-func diffNoteClear(path string) error {
-	diffNotesMu.Lock()
-	defer diffNotesMu.Unlock()
-	if !diffNotesLoaded {
-		loadDiffNotesLocked()
-	}
-	previous, had := diffNotesByPath[path]
-	delete(diffNotesByPath, path)
-	if err := saveDiffNotesLocked(); err != nil {
-		if had {
-			diffNotesByPath[path] = previous
-		}
-		return err
-	}
-	return nil
 }
 
 // diffNoteHeight reserves comfortable vertical space for inline review notes,
@@ -1009,7 +914,7 @@ func (a *App) diffNoteCard(annotation editor.DiffAnnotation) {
 			ui.Box().Style(s.Width(2.5), s.Height(16), s.Radius(1.5), s.Background(p.Brand), s.NoShrink(true))
 			ui.Text(key.text).Style(s.FontSize(listItemFont), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(3), s.Ellipsis("…"))
 			a.chromeButton("x", panelCompactHeight, t("删除批注", "Delete note"), false, func() {
-				if err := diffNoteDelete(a.diffTitle, key.index); err != nil {
+				if err := a.deleteDiffNote(a.diffTitle, key.index); err != nil {
 					a.err = err.Error()
 				}
 			})
@@ -1038,7 +943,7 @@ func (a *App) saveDiffNote() {
 		return
 	}
 	note := diffNote{Path: diffNoteEditor.path, Side: diffNoteEditor.side, Line: diffNoteEditor.line, Text: text, Created: time.Now()}
-	if err := diffNoteAdd(note.Path, note); err != nil {
+	if err := a.addDiffNote(note.Path, note); err != nil {
 		diffNoteEditor.err = err.Error()
 		return
 	}

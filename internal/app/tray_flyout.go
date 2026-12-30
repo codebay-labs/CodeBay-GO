@@ -391,7 +391,7 @@ func (a *App) openTrayFlyout() {
 		return
 	}
 	a.ensureChannelsLoaded()
-	a.hydrateAllQuotaCaches()
+	a.refreshQuotaCaches()
 	platform.menuSig = a.trayFlyoutSignature()
 	flyout := mygo.NewFlyout(a.trayFlyoutOptions(platform.tray))
 	flyout.OnClosed(func() {

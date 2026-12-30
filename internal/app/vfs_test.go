@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/projects"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
 // TestPrepareSharedMirrorValidation covers the Mac folder rules: the default
@@ -130,15 +129,12 @@ func TestCommitProjectSettingsRejectsMissingMirror(t *testing.T) {
 	t.Setenv("CODEBAY_DATA_DIR", dir)
 	settingsTestHome(t)
 	a := &App{
-		projectsStore: projects.Open(filepath.Join(dir, "projects.json")),
-		settingsStore: settings.Open(filepath.Join(dir, "settings.json")),
 		started:       true,
 		activeProject: "p2",
 	}
+	wireTestRPC(t, a)
 	p := projects.Project{ID: "p1", Name: "srv", Path: "/home/u/proj", Remote: "host.invalid"}
-	if err := a.projectsStore.Add(p); err != nil {
-		t.Fatal(err)
-	}
+	addTestProject(t, p)
 	a.projectList = []projects.Project{p}
 	a.beginProjectSettings(p)
 	st := a.uiSt()

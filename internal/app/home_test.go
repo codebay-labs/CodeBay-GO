@@ -19,7 +19,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
 )
 
 // homeTestApp is the window on a blank page: one project with a session that
@@ -603,12 +602,7 @@ func TestNewSessionButtonsOpenTheBlankPage(t *testing.T) {
 func TestRemoteInstalledReconnectsBehindWorkspace(t *testing.T) {
 	state := homeTestApp(t)
 	state.projectList[0].Remote = "testhost"
-	cache, err := remotecache.Open(filepath.Join(t.TempDir(), "cache.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cache.Close()
-	state.remoteCache = cache
+	daemon := wireTestRPC(t, state)
 	state.remoteStates = map[string]*remoteConnState{"testhost": {connecting: true, step: "建立隧道", frac: 0.85}}
 	// A boot in flight keeps kickRemoteConnect from dialing a real ssh.
 	state.remoteBoots = map[string]*remoteBoot{"testhost": {done: make(chan struct{})}}
@@ -617,7 +611,7 @@ func TestRemoteInstalledReconnectsBehindWorkspace(t *testing.T) {
 	if _, ok := tt.Find("远程项目"); !ok {
 		t.Fatal("a first connect must show the connection page")
 	}
-	cache.Put("boot", "testhost", "1")
+	daemon.cachePut("boot", "testhost", "1")
 	tt.Frame()
 	if _, ok := tt.Find("远程项目"); ok {
 		t.Fatal("an installed host must keep the workspace while connecting")

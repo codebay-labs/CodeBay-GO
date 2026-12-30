@@ -69,6 +69,12 @@ type RemoteSnapshotBridge interface {
 	DiffSnapshot(ctx context.Context, remote, dir, fromTree, toTree string) (string, error)
 }
 
+// RemotePolicyBridge forwards updated channel policies to daemon-managed
+// remote member sessions.
+type RemotePolicyBridge interface {
+	SetPolicies(ctx context.Context, remote, sessionKey string, policies []policy.Rule, policyHost string) error
+}
+
 type combinedInputService struct {
 	svc *Service
 }
@@ -479,6 +485,82 @@ func (d *daemonDriver) PushMemberSettings(ch channels.Channel, old, next channel
 					_ = d.callJSON(ctx, agents.SetConfig, opt)
 				}
 			}
+		}
+	}()
+}
+
+// PushChannelPolicies pushes the channel's updated policy set to every live
+// daemon-managed session of its enabled members, covering both local agent
+// sessions and remote sessions attached through RemotePolicyBridge. Pushes are
+// serialized through pushLocked so an older policy set cannot overwrite a newer
+// one that was issued while it was still in flight.
+func (d *daemonDriver) PushChannelPolicies(ch channels.Channel) {
+	if d == nil || d.svc == nil {
+		return
+	}
+	type target struct {
+		key    string
+		remote string
+		host   string
+		rules  []policy.Rule
+	}
+	prefix := "chan:" + ch.ID + ":"
+	var targets []target
+	d.mu.Lock()
+	for key, sess := range d.sess {
+		if sess == nil || !sess.started || !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		_, _, memberID, ok := channels.ParseSessionKey(key)
+		if !ok {
+			continue
+		}
+		m, ok := ch.MemberByID(memberID)
+		if !ok || !m.Enabled {
+			continue
+		}
+		targets = append(targets, target{
+			key:    key,
+			remote: sess.remote,
+			host:   m.Remote,
+			rules:  channels.MemberEffectivePolicies(ch, m),
+		})
+	}
+	if len(targets) == 0 {
+		d.mu.Unlock()
+		return
+	}
+	prev := d.pushLocked
+	done := make(chan struct{})
+	d.pushLocked = done
+	d.mu.Unlock()
+
+	agents := d.svc.agents
+	rb, _ := d.getRemote().(RemotePolicyBridge)
+	go func() {
+		defer close(done)
+		if prev != nil {
+			<-prev
+		}
+		ctx := context.Background()
+		for _, t := range targets {
+			if t.remote != "" {
+				if rb != nil {
+					_ = rb.SetPolicies(ctx, t.remote, t.key, t.rules, t.host)
+				}
+				continue
+			}
+			if agents == nil {
+				continue
+			}
+			if _, _, _, ok := agents.SessionConfigOptions(t.key); !ok {
+				continue
+			}
+			_ = d.callJSON(ctx, agents.SetPolicies, acpservice.SetPoliciesParams{
+				ID:         t.key,
+				Policies:   t.rules,
+				PolicyHost: t.host,
+			})
 		}
 	}()
 }

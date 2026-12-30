@@ -20,6 +20,16 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	// busy_timeout absorbs short write contention, and WAL keeps concurrent
+	// readers (bridge RPCs and background refreshes) from blocking each other.
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS kv (
 		tbl TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, at INTEGER NOT NULL,
 		PRIMARY KEY (tbl, k))`); err != nil {
@@ -68,6 +78,26 @@ func (s *Store) DeletePrefix(tbl, prefix string) {
 		return
 	}
 	_, _ = s.db.Exec(`DELETE FROM kv WHERE tbl=? AND k>=? AND k<?`, tbl, prefix, prefix+"\xff")
+}
+
+// Keys returns every key in tbl in sorted order. A nil Store returns nil.
+func (s *Store) Keys(tbl string) []string {
+	if s == nil {
+		return nil
+	}
+	rows, err := s.db.Query(`SELECT k FROM kv WHERE tbl=? ORDER BY k`, tbl)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if rows.Scan(&k) == nil {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 // Close releases the database.

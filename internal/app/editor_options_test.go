@@ -2,13 +2,11 @@ package app
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
 // TestEditorFontReadsSettings reads the editor group the way settings.json
@@ -185,18 +183,12 @@ func TestEditorAutosaveSetting(t *testing.T) {
 // reader's header toggle, a later change in the settings page is followed, and a
 // toggle made in the header is not undone by the next frame.
 func TestSyncReaderWrap(t *testing.T) {
-	store := settings.Open(filepath.Join(t.TempDir(), "settings.json"))
-	state := &App{settingsStore: store}
+	isolateDaemonData(t)
+	state := &App{}
+	wireTestRPC(t, state)
 	setWrap := func(wrap bool) {
 		t.Helper()
-		if _, err := store.Patch(map[string]any{"editor": map[string]any{"softWrap": wrap}}); err != nil {
-			t.Fatalf("patch softWrap %v: %v", wrap, err)
-		}
-		doc, err := store.Load()
-		if err != nil {
-			t.Fatalf("load settings: %v", err)
-		}
-		state.settingsValues = doc.Values
+		mustPatchTestSettings(t, state, map[string]any{"editor": map[string]any{"softWrap": wrap}})
 	}
 
 	setWrap(true)

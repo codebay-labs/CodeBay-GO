@@ -23,17 +23,22 @@ type fakeQuotaRemote struct {
 	snapErr    error
 	testResp   quota.ProviderSnapshot
 	testErr    error
+	calls      int
+	status     any
 }
 
 func (f *fakeQuotaRemote) QuotaSnapshot(_ context.Context, remote string, custom []quota.CustomSource, force bool) (quota.SnapshotResult, error) {
 	f.lastHost = remote
 	f.lastForce = force
 	f.lastCustom = append([]quota.CustomSource(nil), custom...)
+	f.calls++
 	if f.snapErr != nil {
 		return quota.SnapshotResult{}, f.snapErr
 	}
 	return f.snapResp, nil
 }
+
+func (f *fakeQuotaRemote) Status() any { return f.status }
 
 func (f *fakeQuotaRemote) QuotaTest(_ context.Context, remote string, src quota.CustomSource) (quota.ProviderSnapshot, error) {
 	f.lastHost = remote
@@ -76,6 +81,15 @@ func invokeQuotaRPC(reg *rpc.Registry, method string, params any) (json.RawMessa
 	return resp.Result, nil
 }
 
+func newQuotaRPCTestRegistry(t *testing.T, svc *quota.Service, store *quota.Store, remoteFn func() quotaRemoteBridge) (*rpc.Registry, *quotaCoordinator) {
+	t.Helper()
+	coord := newQuotaCoordinator(svc, store, nil, nil, nil, remoteFn, nil, nil)
+	t.Cleanup(func() { _ = coord.Close() })
+	reg := rpc.NewRegistry()
+	registerQuotaRPCs(reg, coord)
+	return reg, coord
+}
+
 func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 	var seenAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,14 +125,13 @@ func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 		},
 	}
 
-	h := &handler{rpc: rpc.NewRegistry()}
-	h.registerQuotaRPCsWithRemote(svc, store, nil, func() quotaRemoteBridge { return remote })
+	reg, _ := newQuotaRPCTestRegistry(t, svc, store, func() quotaRemoteBridge { return remote })
 
 	const localSecret = "local-token-xyz-123"
 	const remoteSecret = "remote-token-abc-789"
 
 	// Save local custom source; response must never echo the secret.
-	saveRaw := callQuotaRPC(t, h.rpc, protocol.MethodQuotaSourcesSave, map[string]any{
+	saveRaw := callQuotaRPC(t, reg, protocol.MethodQuotaSourcesSave, map[string]any{
 		"source": map[string]any{
 			"name":           "Team Relay",
 			"protocol":       quota.KindNewAPI,
@@ -143,13 +156,13 @@ func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 	}
 
 	// List sources; response must never echo the secret.
-	listRaw := callQuotaRPC(t, h.rpc, protocol.MethodQuotaSourcesList, nil)
+	listRaw := callQuotaRPC(t, reg, protocol.MethodQuotaSourcesList, nil)
 	if strings.Contains(string(listRaw), localSecret) {
 		t.Fatalf("list response leaked secret: %s", listRaw)
 	}
 
 	// Edit without secret preserves existing secret.
-	editRaw := callQuotaRPC(t, h.rpc, protocol.MethodQuotaSourcesSave, map[string]any{
+	editRaw := callQuotaRPC(t, reg, protocol.MethodQuotaSourcesSave, map[string]any{
 		"source": map[string]any{
 			"id":             saved.Source.ID,
 			"name":           "Team Relay Updated",
@@ -168,7 +181,7 @@ func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 	}
 
 	// Test using stored secret without sending secret from the client.
-	testRaw := callQuotaRPC(t, h.rpc, protocol.MethodQuotaTest, map[string]any{
+	testRaw := callQuotaRPC(t, reg, protocol.MethodQuotaTest, map[string]any{
 		"use_stored_secret": true,
 		"source": map[string]any{
 			"id":             saved.Source.ID,
@@ -188,7 +201,7 @@ func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 	}
 
 	// Save a remote custom source and verify snapshot/test forward to remoteBridge.
-	remSaveRaw := callQuotaRPC(t, h.rpc, protocol.MethodQuotaSourcesSave, map[string]any{
+	remSaveRaw := callQuotaRPC(t, reg, protocol.MethodQuotaSourcesSave, map[string]any{
 		"source": map[string]any{
 			"name":        "Remote Relay",
 			"protocol":    quota.KindNewAPI,
@@ -205,7 +218,7 @@ func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 		t.Fatalf("decode remote saved: %v", err)
 	}
 
-	snapRaw := callQuotaRPC(t, h.rpc, protocol.MethodQuotaSnapshot, map[string]any{
+	snapRaw := callQuotaRPC(t, reg, protocol.MethodQuotaSnapshot, map[string]any{
 		"host":              "dev-server",
 		"force":             true,
 		"use_stored_custom": true,
@@ -218,7 +231,7 @@ func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 	}
 
 	// Local snapshot with use_stored_custom picks only local sources.
-	localSnapRaw := callQuotaRPC(t, h.rpc, protocol.MethodQuotaSnapshot, map[string]any{
+	localSnapRaw := callQuotaRPC(t, reg, protocol.MethodQuotaSnapshot, map[string]any{
 		"force":             true,
 		"use_stored_custom": true,
 	})
@@ -240,13 +253,13 @@ func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 	}
 
 	// Delete source.
-	callQuotaRPC(t, h.rpc, protocol.MethodQuotaSourcesDelete, map[string]any{"id": saved.Source.ID})
+	callQuotaRPC(t, reg, protocol.MethodQuotaSourcesDelete, map[string]any{"id": saved.Source.ID})
 	if store.Secret(saved.Source.ID) != "" {
 		t.Fatalf("expected secret deleted")
 	}
 
 	// Remote test using stored secret clears RemoteHost on forward.
-	_ = callQuotaRPC(t, h.rpc, protocol.MethodQuotaTest, map[string]any{
+	_ = callQuotaRPC(t, reg, protocol.MethodQuotaTest, map[string]any{
 		"use_stored_secret": true,
 		"source": map[string]any{
 			"id":          remSaved.Source.ID,
@@ -264,23 +277,22 @@ func TestQuotaRPCsCRUDAndRemoteForward(t *testing.T) {
 
 func TestQuotaRPCsValidation(t *testing.T) {
 	store := quota.StoreIn(t.TempDir())
-	h := &handler{rpc: rpc.NewRegistry()}
-	h.registerQuotaRPCsWithRemote(quota.NewService(), store, nil, nil)
+	reg, _ := newQuotaRPCTestRegistry(t, quota.NewService(), store, nil)
 
 	// Invalid base URL scheme.
-	if _, err := invokeQuotaRPC(h.rpc, protocol.MethodQuotaSourcesSave, json.RawMessage(`{"source":{"name":"bad","protocol":"newapi_user","base_url":"ftp://example.com"},"secret":"s"}`)); err == nil {
+	if _, err := invokeQuotaRPC(reg, protocol.MethodQuotaSourcesSave, json.RawMessage(`{"source":{"name":"bad","protocol":"newapi_user","base_url":"ftp://example.com"},"secret":"s"}`)); err == nil {
 		t.Fatal("expected ftp base URL rejected")
 	}
 	// Missing secret on create.
-	if _, err := invokeQuotaRPC(h.rpc, protocol.MethodQuotaSourcesSave, json.RawMessage(`{"source":{"name":"bad","protocol":"newapi_user","base_url":"https://api.example.com"}}`)); err == nil {
+	if _, err := invokeQuotaRPC(reg, protocol.MethodQuotaSourcesSave, json.RawMessage(`{"source":{"name":"bad","protocol":"newapi_user","base_url":"https://api.example.com"}}`)); err == nil {
 		t.Fatal("expected missing secret rejected")
 	}
 	// Remote test with nil bridge.
-	if _, err := invokeQuotaRPC(h.rpc, protocol.MethodQuotaTest, json.RawMessage(`{"source":{"name":"bad","protocol":"newapi_user","base_url":"https://api.example.com","remote_host":"dev-server","secret":"s"}}`)); err == nil {
+	if _, err := invokeQuotaRPC(reg, protocol.MethodQuotaTest, json.RawMessage(`{"source":{"name":"bad","protocol":"newapi_user","base_url":"https://api.example.com","remote_host":"dev-server","secret":"s"}}`)); err == nil {
 		t.Fatal("expected nil remote bridge rejected")
 	}
 	// Invalid currency.
-	if _, err := invokeQuotaRPC(h.rpc, protocol.MethodQuotaSourcesSave, json.RawMessage(`{"source":{"name":"bad","protocol":"newapi_user","base_url":"https://api.example.com","currency":"EUR"},"secret":"s"}`)); err == nil {
+	if _, err := invokeQuotaRPC(reg, protocol.MethodQuotaSourcesSave, json.RawMessage(`{"source":{"name":"bad","protocol":"newapi_user","base_url":"https://api.example.com","currency":"EUR"},"secret":"s"}`)); err == nil {
 		t.Fatal("expected invalid currency rejected")
 	}
 }

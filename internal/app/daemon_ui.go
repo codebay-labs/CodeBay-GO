@@ -299,6 +299,10 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 	st.confirmRestart = false
 	st.actionErr = ""
 	st.statusMsg = ""
+	// Keep the restarting/starting state visible while the daemon is brought
+	// back, and make sure every terminal branch below clears it.
+	a.daemonStarting = true
+	a.invalidateMainWindow()
 
 	oldSocket := a.socket()
 	restartFn := st.restartFn
@@ -327,9 +331,16 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 					st.snap = fresh
 				}
 				if err != nil {
+					a.daemonStarting = false
 					st.actionErr = err.Error()
+					if !fresh.Running {
+						a.markDaemonUnavailable(err)
+					}
 					return
 				}
+				a.clearDaemonUnavailable()
+				a.daemonStarting = false
+				a.agentDisconnected = false
 				if startOnly {
 					st.statusMsg = t("后台服务已启动", "Daemon started")
 				} else {
@@ -345,6 +356,7 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 			if fresh.Probed {
 				st.snap = fresh
 			}
+			a.daemonStarting = false
 			if err != nil {
 				if fresh.Running {
 					a.daemonSocket = targetSocket
@@ -354,6 +366,8 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 					a.daemonSocket = oldSocket
 					a.agentDisconnected = false
 					a.useDaemon()
+				} else {
+					a.markDaemonUnavailable(err)
 				}
 				st.actionErr = err.Error()
 				return
@@ -361,7 +375,6 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 			a.daemonSocket = targetSocket
 			a.agentDisconnected = false
 			a.useDaemon()
-			a.restoreTabs()
 			go a.cleanupBuildDaemons()
 			if startOnly {
 				st.statusMsg = t("后台服务已启动", "Daemon started")

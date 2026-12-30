@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"strings"
@@ -148,7 +147,7 @@ func (a *App) channelEditDialog() {
 								e.request.Images = append(e.request.Images, acp.Image{Data: att.Data, MimeType: att.MimeType})
 							}
 
-							count, last, err := st.store.EditPreview(e.request.TopicID, e.request.MessageID)
+							count, last, err := a.channelGW().EditPreview(e.request.TopicID, e.request.MessageID)
 							if err != nil {
 								e.problem = err.Error()
 								return
@@ -167,33 +166,25 @@ func (a *App) channelEditDialog() {
 
 func (a *App) submitChannelEdit(e *channelEdit, done func(error)) {
 	st, p := a.channels, e.request
-	if st.daemonBacked {
-		client := a.agentRPC
-		if client == nil {
-			done(fmt.Errorf("%s", t("群聊服务未连接", "Group service disconnected")))
-			return
-		}
-		go func() {
-			err := client.callRPC(protocol.MethodChannelsEditAndRerun, p, nil)
-			a.post(func() {
-				if a.channels != st {
-					return
-				}
-				if err == nil {
-					delete(st.daemonRuntime.Topics, p.TopicID)
-					a.refreshDaemonRuntime()
-					a.refreshEditedTopic(p)
-				}
-				done(err)
-			})
-		}()
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
+		done(fmt.Errorf("%s", t("群聊服务未连接", "Group service disconnected")))
 		return
 	}
-	_, err := st.hub.EditAndRerun(context.Background(), p)
-	if err == nil {
-		a.refreshEditedTopic(p)
-	}
-	done(err)
+	go func() {
+		err := client.callRPCIdem(protocol.MethodChannelsEditAndRerun, p, nil)
+		a.post(func() {
+			if a.channels != st {
+				return
+			}
+			if err == nil {
+				delete(st.daemonRuntime.Topics, p.TopicID)
+				a.refreshDaemonRuntime()
+				a.refreshEditedTopic(p)
+			}
+			done(err)
+		})
+	}()
 }
 
 func (a *App) refreshEditedTopic(p channels.EditRequest) {

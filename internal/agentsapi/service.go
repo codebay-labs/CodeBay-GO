@@ -31,31 +31,12 @@ func New(store *indexdb.Store) *Service {
 	return &Service{store: store, now: time.Now}
 }
 
-// AgentSettings is one agent's overrides, the subset a scan needs. A missing
-// agent uses the adapter's default root.
-type AgentSettings struct {
-	Enabled        *bool    `json:"enabled,omitempty"`
-	SessionsRoot   *string  `json:"sessions_root,omitempty"`
-	ExecutablePath *string  `json:"executable_path,omitempty"`
-	ExtraArguments []string `json:"extra_arguments,omitempty"`
-}
+// AgentSettings and ScanParams alias the protocol DTOs so callers can use the
+// same shapes from either package.
+type AgentSettings = protocol.AgentSettings
 
 // ScanParams is the request body of agents.scan.
-type ScanParams struct {
-	ProjectID string `json:"project_id"`
-	// Home overrides the user directory a scan reads; empty uses this process's.
-	Home        string                   `json:"home,omitempty"`
-	ProjectPath string                   `json:"project_path"`
-	Worktrees   []string                 `json:"worktrees,omitempty"`
-	Agents      map[string]AgentSettings `json:"agents,omitempty"`
-	Since       *time.Time               `json:"since,omitempty"`
-	// Replace drops any rows previously indexed under ProjectID before writing
-	// this scan's sessions, used when the project points at a new directory.
-	Replace bool `json:"replace,omitempty"`
-	// ExcludeSessionIDs lists provider session IDs owned by Channels members so
-	// scans do not index them into standalone Agent session lists.
-	ExcludeSessionIDs []string `json:"exclude_session_ids,omitempty"`
-}
+type ScanParams = protocol.ScanParams
 
 // ScanResult is what one scan found and what failed. A failed agent is listed
 // separately: a scan that hides its errors leaves the user with silent gaps.

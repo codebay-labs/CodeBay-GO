@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,16 +29,12 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
-	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/lsp"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
-	"github.com/codebay-labs/codebay-go/internal/remotecache"
-	"github.com/codebay-labs/codebay-go/internal/settings"
-	"github.com/codebay-labs/codebay-go/internal/tabs"
 	"github.com/codebay-labs/codebay-go/internal/updateproxy"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -55,15 +52,8 @@ type App struct {
 	appearance string
 	systemDark bool
 
-	// fimUnavailable records that the AI server answered a completions request
-	// with 404 -- the opencode gateway among them -- so continuation moves to
-	// the chat endpoint for the rest of the run, where requests run in parallel.
-	fimUnavailable atomic.Bool
-
-	settingsStore *settings.Store
-	projectsStore *projects.Store
-	tabsStore     *tabs.Store
-	index         *indexdb.Store
+	// Desktop data lives in the local daemon; this window holds no stores and
+	// never opens projects.json, settings.json or the session index itself.
 
 	projectList []projects.Project
 	sessions    map[string][]agentsession.AgentSession
@@ -104,7 +94,9 @@ type App struct {
 	editorCollapsed bool
 	workspaces      map[string]workspace.State
 	readerSets      map[string]*readerSet
-	wsStore         *workspace.Store
+	// tabsStrips is the last tab snapshot the daemon returned; persistTabs
+	// diffs against it and tabs.changed keeps it fresh.
+	tabsStrips map[string][]terminalTab
 	// modeFace is the dock face each mode last showed, so a mode switch does
 	// not reset the dock under the user.
 	modeFace       [5]int
@@ -220,9 +212,9 @@ type App struct {
 	// rebuilds restore their position instead of jumping back to the top.
 	scrollStates     map[string]*ui.ScrollState
 	scrollStateOrder []string
-	// remoteCache is the local stale-while-revalidate copy of remote reads:
-	// panels, history and file text open from it at once, then refresh.
-	remoteCache *remotecache.Store
+	// remoteCache mirrors the daemon-owned remote cache: panels, history and
+	// file text open from it at once, then refresh.
+	remoteCache *daemonCache
 	// front tracks the active tab kind inside the Git group (workbench, diff,
 	// commit, or branch). Agent and Code groups own their own tabs exclusively.
 	front      string
@@ -243,6 +235,23 @@ type App struct {
 	// daemonSocket is the socket this window talks to, which is the build's
 	// own when a previous build's daemon is still holding the default one.
 	daemonSocket string
+	// localRPCFn is the injected in-process control plane used by tests and
+	// headless fixtures; production leaves it nil and talks to the daemon.
+	localRPCFn localRPCFunc
+	// daemonStarting is true while the window is waiting for a daemon it
+	// launched; daemonUnavailable is the terminal failure state that swaps the
+	// workspace for the diagnostics card instead of writing local files.
+	daemonStarting    bool
+	daemonUnavailable bool
+	daemonDownReason  string
+	// tabsRestored guards restoreTabs so a reconnect never attaches the same
+	// daemon sessions twice.
+	tabsRestored bool
+	// Startup hooks used by tests to simulate probe, dial and launch outcomes.
+	daemonProbeHook func(socket string) daemonProbe
+	daemonDialHook  func(ctx context.Context, socket string) (*daemonClient, error)
+	daemonStartHook func(socket string) error
+	agentDialHook   func(socket string, onEvent func(protocol.Event)) (*agentClient, error)
 	// webThemeDark and webThemeKnown remember the palette last pushed into the
 	// embedded pages, so only a real change reaches the pages.
 	webThemeDark  bool
@@ -256,13 +265,17 @@ type App struct {
 	leaseSweeping     bool
 	leaseSweptAt      time.Time
 
-	settingsValues  map[string]any
-	settingsPage    int
-	settingsOpen    bool
-	settingsWin     *mygo.Window
-	settingsShown   bool
-	updateProxySet  bool
-	updateProxyLast updateproxy.Config
+	settingsValues map[string]any
+	// settingsSnapshot publishes the settings tree for lock-free readers on
+	// background goroutines. Every write to settingsValues goes through
+	// setSettingsValues, which also swaps this snapshot.
+	settingsSnapshot atomic.Pointer[map[string]any]
+	settingsPage     int
+	settingsOpen     bool
+	settingsWin      *mygo.Window
+	settingsShown    bool
+	updateProxySet   bool
+	updateProxyLast  updateproxy.Config
 	// updateProxyLastNetwork tracks the app-wide proxy choice that built the
 	// updater client, so changing it reinstalls even when updates did not move.
 	updateProxyLastNetwork proxyconfig.Config
@@ -575,16 +588,13 @@ func New() *App {
 		dockWidth:      dockWidth,
 		dockFace:       0,
 
-		settingsStore: settings.Open(settings.DefaultPath()),
-		projectsStore: projects.Open(paths.ProjectsFile()),
-		tabsStore:     tabs.Open(paths.TerminalTabsFile()),
-		activeMode:    workspace.Agent,
-		workspaces:    map[string]workspace.State{},
-		readerSets:    map[string]*readerSet{},
-		wsStore:       workspace.Open(paths.WorkspaceFile()),
-		modeFace:      [5]int{0, 6, 4, 0},
+		activeMode:   workspace.Agent,
+		workspaces:   map[string]workspace.State{},
+		readerSets:   map[string]*readerSet{},
+		modeFace:     [5]int{0, 6, 4, 0},
+		channelUIRev: ui.NewSignal(uint64(0)),
 	}
-	a.remoteCache, _ = remotecache.Open(filepath.Join(paths.DataDir(), "remote-cache.sqlite"))
+	a.remoteCache = newDaemonCache(a)
 	a.initChannels()
 	a.runs = NewSessions(a.post, a.terminalOptions)
 	a.runs.remoteOf = func(pid string) string {
@@ -667,13 +677,14 @@ func (a *App) post(fn func()) {
 // Attach binds the window and loads the stored data.
 func (a *App) Attach(win *mygo.Window) {
 	a.win = win
-	if a.channels != nil && a.channels.store != nil && !a.channels.daemonBacked {
-		if err := a.channels.store.RecoverInterrupted(a.processStart); err != nil {
-			a.err = err.Error()
-		}
-		a.channels.loaded = false
+	// SetupPlatform calls initDaemon right after Attach. When no control-plane
+	// link exists yet, keep the first frame in the starting state and let the
+	// daemon startup path load the snapshot asynchronously.
+	if a.daemonAvailable() {
+		a.reload()
+		return
 	}
-	a.reload()
+	a.daemonStarting = true
 }
 
 // Quit asks the app to leave; the before-quit listener asks about sessions.
@@ -688,7 +699,6 @@ func (a *App) QuitEnding() {
 	a.stopFeishuTimers()
 	a.closeChannels()
 	a.closeRemotes()
-	_ = a.remoteCache.Close()
 	a.requestAppQuit()
 }
 
@@ -696,10 +706,12 @@ func (a *App) QuitEnding() {
 func (a *App) daemonKeepsSessions() bool { return a.daemon != nil }
 
 // initDaemon connects to the daemon, or starts this binary as one, so sessions
-// can outlive the window. Without one, every session is a child of this process.
+// can outlive the window. When neither works the window shows diagnostics and
+// never falls back to editing local data files itself.
 func (a *App) initDaemon() {
+	a.daemonStarting = true
 	socket := paths.DaemonSocket()
-	probe := probeDaemon(socket)
+	probe := a.probeDaemonFor(socket)
 	if probe.legacyFeishu || probe.staleChannels {
 		stopIdleDaemon(socket)
 	} else if probe.running && !probe.acp {
@@ -708,13 +720,13 @@ func (a *App) initDaemon() {
 		// default socket; if it still holds active sessions, isolate onto a
 		// build-specific socket instead of interrupting them.
 		stopIdleDaemon(socket)
-		if probeDaemon(socket).running {
+		if a.probeDaemonFor(socket).running {
 			socket = paths.BuildDaemonSocket()
 		}
 	}
 	a.daemonSocket = socket
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
-	client, err := dialDaemon(ctx, socket)
+	client, err := a.dialDaemonFor(ctx, socket)
 	cancel()
 	if err == nil {
 		client.Close()
@@ -725,39 +737,100 @@ func (a *App) initDaemon() {
 	go a.launchDaemon()
 }
 
-// useDaemon routes every session opened from now on through the daemon.
+// probeDaemonFor runs the boot probe, with a test hook for startup paths.
+func (a *App) probeDaemonFor(socket string) daemonProbe {
+	if a.daemonProbeHook != nil {
+		return a.daemonProbeHook(socket)
+	}
+	return probeDaemon(socket)
+}
+
+// dialDaemonFor dials the local daemon, with a test hook for startup paths.
+func (a *App) dialDaemonFor(ctx context.Context, socket string) (*daemonClient, error) {
+	if a.daemonDialHook != nil {
+		return a.daemonDialHook(ctx, socket)
+	}
+	return dialDaemon(ctx, socket)
+}
+
+// useDaemon routes every session opened from now on through the daemon and
+// loads the desktop snapshot over the authenticated control plane.
 func (a *App) useDaemon() {
 	socket := a.socket()
+	a.clearDaemonUnavailable()
 	a.resumePhonePairing(socket)
 	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) {
-		return dialDaemon(ctx, socket)
+		return a.dialDaemonFor(ctx, socket)
 	})
 	a.daemon = transport
 	a.runs.UseDaemon(transport)
+	// Snapshot fetches run on a background goroutine and install on the UI
+	// goroutine; restoreTabs starts afterwards and does its own background
+	// reads, so no post callback ever waits on another post.
+	ready := func() {
+		go a.restoreTabs()
+		a.restoreAgentTabs()
+		a.refreshDaemonStatus(false)
+	}
 	if a.agentRPC == nil {
-		client, err := dialAgentClient(socket, func(ev protocol.Event) {
-			a.post(func() { a.applyAgentEvent(ev) })
+		client, err := a.dialAgentFor(socket, func(ev protocol.Event) {
+			a.post(func() {
+				if isLocalDataEvent(ev) {
+					a.applyLocalEventAsync(ev)
+				} else {
+					a.applyAgentEvent(ev)
+				}
+			})
 		})
 		if err == nil {
 			client.SetOnState(func(connected bool) {
 				a.post(func() {
 					a.agentDisconnected = !connected
 					if connected {
-						go a.syncAgentTabsFrom(client, "")
-						go a.probeDaemonChannels(client)
-						a.refreshDaemonStatus(false)
+						a.clearDaemonUnavailable()
+						a.reloadAsync(func() {
+							go a.syncAgentTabsFrom(client, "")
+							go a.probeDaemonChannels(client)
+							a.refreshDaemonStatus(false)
+						})
+					} else if a.daemon != nil || a.agentRPC != nil {
+						a.markDaemonUnavailable(errors.New(t("与本地 Daemon 的连接已断开", "Lost connection to the local daemon")))
 					}
+				})
+			})
+			// After an instance change or a buffer overflow the snapshot must be
+			// reloaded and the channel view restored from the new daemon.
+			client.setOnResync(func() {
+				a.post(func() {
+					a.reloadAsync(func() { go a.probeDaemonChannels(client) })
 				})
 			})
 			a.agentRPC = client
 			go a.sweepStaleAgentSessions(client)
 			go a.probeDaemonChannels(client)
+			a.reloadAsync(ready)
+		} else {
+			// The session channel came up but the event stream did not. Stay
+			// honest and surface the diagnostics instead of showing an app
+			// that silently lost live updates.
 			a.post(func() {
-				a.restoreAgentTabs()
-				a.refreshDaemonStatus(false)
+				a.daemonStarting = false
+				a.agentDisconnected = true
+				a.markDaemonUnavailable(err)
 			})
 		}
+	} else {
+		a.reloadAsync(ready)
 	}
+}
+
+// dialAgentFor opens the control-plane event stream, with a test hook for
+// startup paths.
+func (a *App) dialAgentFor(socket string, onEvent func(protocol.Event)) (*agentClient, error) {
+	if a.agentDialHook != nil {
+		return a.agentDialHook(socket, onEvent)
+	}
+	return dialAgentClient(socket, onEvent)
 }
 
 // socket is the daemon this window talks to.
@@ -772,23 +845,30 @@ func (a *App) socket() string {
 // and waits for its socket before adopting it.
 func (a *App) launchDaemon() {
 	binary, args := daemonCommand(a.socket())
-	if binary == "" {
-		return
+	start := func() error {
+		if a.daemonStartHook != nil {
+			return a.daemonStartHook(a.socket())
+		}
+		if binary == "" {
+			return errors.New(t("找不到 Daemon 可执行文件", "Daemon executable was not found"))
+		}
+		command := exec.Command(binary, args...)
+		command.Env = os.Environ()
+		if logFile := daemonLogFile(); logFile != nil {
+			command.Stdout, command.Stderr = logFile, logFile
+			defer logFile.Close()
+		}
+		detachProcess(command)
+		return command.Start()
 	}
-	command := exec.Command(binary, args...)
-	command.Env = os.Environ()
-	if logFile := daemonLogFile(); logFile != nil {
-		command.Stdout, command.Stderr = logFile, logFile
-		defer logFile.Close()
-	}
-	detachProcess(command)
-	if err := command.Start(); err != nil {
+	if err := start(); err != nil {
+		a.daemonLaunchFailed(err)
 		return
 	}
 	for range 20 {
 		time.Sleep(150 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		client, err := dialDaemon(ctx, a.socket())
+		client, err := a.dialDaemonFor(ctx, a.socket())
 		cancel()
 		if err != nil {
 			continue
@@ -796,11 +876,20 @@ func (a *App) launchDaemon() {
 		client.Close()
 		a.post(func() {
 			a.useDaemon()
-			a.restoreTabs()
 			go a.cleanupBuildDaemons()
 		})
 		return
 	}
+	a.daemonLaunchFailed(errors.New(t("等待本地 Daemon 启动超时", "Timed out waiting for the local daemon to start")))
+}
+
+// daemonLaunchFailed parks the window in its offline diagnostic state.
+func (a *App) daemonLaunchFailed(err error) {
+	a.post(func() {
+		a.daemonStarting = false
+		a.agentDisconnected = true
+		a.markDaemonUnavailable(err)
+	})
 }
 
 // daemonLogPath returns the path where a daemon this app starts writes its diagnostics.
@@ -893,42 +982,53 @@ func (a *App) applyLanguage() {
 	syncPlatformLocale()
 }
 
-// reload reads settings, projects and the index.
+// reload reads settings, projects, workspace layout, diff notes and tabs from
+// the local daemon. A failed read leaves the window in its offline diagnostic
+// state; it never falls back to reading data files directly.
 func (a *App) reload() {
-	doc, err := a.settingsStore.Load()
-	if err != nil {
-		a.err = err.Error()
-	} else {
-		a.settingsValues = doc.Values
-		currentRemoteSettings = doc.Values
-		if v, ok := doc.Values["appearance"].(string); ok {
-			a.appearance = v
-		}
-		a.applyLSP()
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	defer cancel()
+	if err := a.loadLocalSnapshot(ctx); err != nil {
+		a.markDaemonUnavailable(err)
+		return
 	}
-	a.palette = PaletteFor(a.appearance, false).onGround(a.terminalGround())
-	a.applyLanguage()
-	a.applyUpdateProxy()
+	a.finishReload()
+}
 
-	list, err := a.projectsStore.Load()
-	if err != nil {
-		a.err = err.Error()
+// reloadAsync fetches the desktop snapshot on a background goroutine and
+// installs it on the UI goroutine in one post. onDone, when set, runs on the
+// UI goroutine right after the snapshot is installed. The RPCs never run on
+// the UI goroutine, so startup, reconnect and resync never freeze the window.
+func (a *App) reloadAsync(onDone func()) {
+	call := a.rpcFunc()
+	if call == nil {
+		a.daemonStarting = false
+		a.markDaemonUnavailable(errLocalDaemonUnavailable)
+		return
 	}
-	sort.SliceStable(list, func(i, j int) bool {
-		return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
-	})
-	a.projectList = list
-	a.remoteRoots.rebuild(list)
-	a.hydrateAllQuotaCaches()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+		snap, err := fetchLocalSnapshot(ctx, call)
+		cancel()
+		a.post(func() {
+			if err != nil {
+				a.daemonStarting = false
+				a.markDaemonUnavailable(err)
+				return
+			}
+			a.applyLocalSnapshot(snap)
+			a.finishReload()
+			a.daemonStarting = false
+			if onDone != nil {
+				onDone()
+			}
+		})
+	}()
+}
 
-	if a.index == nil {
-		store, err := indexdb.Open(paths.SessionIndex())
-		if err != nil {
-			a.err = err.Error()
-		} else {
-			a.index = store
-		}
-	}
+// finishReload applies the window-level state that follows a snapshot.
+func (a *App) finishReload() {
+	a.clearDaemonUnavailable()
 	if a.activeProject == "" && len(a.projectList) > 0 {
 		a.activeProject = a.projectList[0].ID
 	}
@@ -944,6 +1044,195 @@ func (a *App) reload() {
 		}
 	}
 	a.ensureBlankTab()
+}
+
+// localSnapshot carries one consistent read of every desktop data class the
+// daemon owns. Fetchers build it without touching App fields, so they may run
+// on background goroutines; the caller applies it on the UI goroutine.
+type localSnapshot struct {
+	settings   map[string]any
+	projects   []projects.Project
+	workspaces workspace.States
+	diffNotes  map[string][]diffNote
+	tabs       map[string][]terminalTab
+}
+
+// fetchLocalSnapshot reads every desktop data class over the given control
+// plane link. It never reads or writes App fields.
+func fetchLocalSnapshot(ctx context.Context, call localRPCFunc) (localSnapshot, error) {
+	var snap localSnapshot
+	if call == nil {
+		return snap, errLocalDaemonUnavailable
+	}
+	var settings localSettingsResult
+	if err := call(ctx, protocol.MethodSettingsGet, map[string]any{}, &settings); err != nil {
+		return snap, err
+	}
+	if settings.Settings == nil {
+		settings.Settings = map[string]any{}
+	}
+	snap.settings = settings.Settings
+	var projectsOut localProjectsResult
+	if err := call(ctx, protocol.MethodProjectsList, map[string]any{}, &projectsOut); err != nil {
+		return snap, err
+	}
+	list := projectsOut.Projects
+	if list == nil {
+		list = []projects.Project{}
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+	})
+	snap.projects = list
+	var workspaceOut localWorkspaceResult
+	if err := call(ctx, protocol.MethodWorkspaceGet, map[string]any{}, &workspaceOut); err != nil {
+		return snap, err
+	}
+	if workspaceOut.Workspace == nil {
+		workspaceOut.Workspace = workspace.States{}
+	}
+	snap.workspaces = workspaceOut.Workspace
+	var notesOut struct {
+		Notes map[string][]diffNote `json:"notes"`
+	}
+	if err := call(ctx, protocol.MethodDiffnotesList, map[string]any{}, &notesOut); err != nil {
+		return snap, err
+	}
+	if notesOut.Notes == nil {
+		notesOut.Notes = map[string][]diffNote{}
+	}
+	snap.diffNotes = notesOut.Notes
+	var tabs localTabsResult
+	if err := call(ctx, protocol.MethodTabsList, map[string]any{}, &tabs); err != nil {
+		return snap, err
+	}
+	if tabs.Workspaces == nil {
+		tabs.Workspaces = map[string][]terminalTab{}
+	}
+	snap.tabs = tabs.Workspaces
+	return snap, nil
+}
+
+// applyLocalSnapshot installs a fetched snapshot on the UI goroutine.
+func (a *App) applyLocalSnapshot(snap localSnapshot) {
+	a.applySettingsValues(snap.settings)
+	a.applyProjectsList(snap.projects)
+	a.workspaces = snap.workspaces
+	diffNotesMu.Lock()
+	diffNotesByPath = snap.diffNotes
+	diffNotesLoaded = true
+	diffNotesMu.Unlock()
+	a.tabsStrips = snap.tabs
+}
+
+// loadLocalSnapshot fetches every desktop data class from the daemon and
+// installs it in one pass.
+func (a *App) loadLocalSnapshot(ctx context.Context) error {
+	snap, err := fetchLocalSnapshot(ctx, a.rpcFunc())
+	if err != nil {
+		return err
+	}
+	a.applyLocalSnapshot(snap)
+	return nil
+}
+
+// applyLocalEventAsync refetches the data class a daemon event invalidates on
+// a background goroutine and applies the result on the UI goroutine.
+func (a *App) applyLocalEventAsync(ev protocol.Event) {
+	if !isLocalDataEvent(ev) {
+		return
+	}
+	call := a.rpcFunc()
+	if call == nil {
+		return
+	}
+	evType := ev.Type
+	quotaHost := quotaEventHost(ev)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+		defer cancel()
+		var apply func()
+		switch evType {
+		case protocol.EventSettingsChanged:
+			var out localSettingsResult
+			if err := call(ctx, protocol.MethodSettingsGet, map[string]any{}, &out); err != nil {
+				a.post(func() { a.err = err.Error() })
+				return
+			}
+			values := out.Settings
+			if values == nil {
+				values = map[string]any{}
+			}
+			apply = func() {
+				a.applySettingsValues(values)
+				a.refreshSettings()
+			}
+		case protocol.EventProjectsChanged:
+			var out localProjectsResult
+			if err := call(ctx, protocol.MethodProjectsList, map[string]any{}, &out); err != nil {
+				a.post(func() { a.err = err.Error() })
+				return
+			}
+			list := out.Projects
+			apply = func() {
+				a.applyProjectsList(list)
+				if a.activeProject == "" && len(a.projectList) > 0 {
+					a.activeProject = a.projectList[0].ID
+				}
+			}
+		case protocol.EventWorkspaceChanged:
+			var out localWorkspaceResult
+			if err := call(ctx, protocol.MethodWorkspaceGet, map[string]any{}, &out); err != nil {
+				a.post(func() { a.err = err.Error() })
+				return
+			}
+			states := out.Workspace
+			if states == nil {
+				states = workspace.States{}
+			}
+			apply = func() { a.workspaces = states }
+		case protocol.EventTabsChanged:
+			var out localTabsResult
+			if err := call(ctx, protocol.MethodTabsList, map[string]any{}, &out); err != nil {
+				a.post(func() { a.err = err.Error() })
+				return
+			}
+			strips := out.Workspaces
+			if strips == nil {
+				strips = map[string][]terminalTab{}
+			}
+			apply = func() { a.tabsStrips = strips }
+		case protocol.EventDiffnotesChanged:
+			var out struct {
+				Notes map[string][]diffNote `json:"notes"`
+			}
+			if err := call(ctx, protocol.MethodDiffnotesList, map[string]any{}, &out); err != nil {
+				a.post(func() { a.err = err.Error() })
+				return
+			}
+			notes := out.Notes
+			if notes == nil {
+				notes = map[string][]diffNote{}
+			}
+			apply = func() {
+				diffNotesMu.Lock()
+				diffNotesByPath = notes
+				diffNotesLoaded = true
+				diffNotesMu.Unlock()
+			}
+		case protocol.EventQuotaChanged:
+			var out quotaSnapshotResponse
+			if err := call(ctx, protocol.MethodQuotaSnapshot, quotaSnapshotParams(quotaHost, false, true), &out); err != nil {
+				a.post(func() { a.err = err.Error() })
+				return
+			}
+			host := quotaHost
+			apply = func() { a.applyQuotaResponse(host, out) }
+		}
+		if apply != nil {
+			a.post(apply)
+		}
+	}()
 }
 
 // ensureBlankTab keeps one empty tab open, which is the window's blank page: the
@@ -1053,12 +1342,14 @@ func (a *App) enableAgents(kinds []string) {
 	for _, kind := range kinds {
 		agents = settingsWithAgentField(map[string]any{"agents": agents}, kind, "isEnabled", true)
 	}
-	doc, err := a.settingsStore.Patch(map[string]any{"agents": agents, "agentSetupOffered": true})
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	defer cancel()
+	values, err := a.patchSettingsValues(ctx, map[string]any{"agents": agents, "agentSetupOffered": true})
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
-	a.settingsValues = doc.Values
+	a.setSettingsValues(values)
 }
 
 // persistTabsIfChanged writes the open tabs when they differ from what was
@@ -1079,10 +1370,10 @@ func (a *App) persistTabsIfChanged() {
 // persistTabs writes the main window's tabs to terminal-tabs.json, grouped by
 // the workspace each runs in as the file's shape requires.
 func (a *App) persistTabs() {
-	if a.tabsStore == nil {
+	if !a.daemonAvailable() {
 		return
 	}
-	want := map[string][]tabs.Tab{}
+	want := map[string][]terminalTab{}
 	order := 0
 	for _, tab := range a.mainTabs() {
 		if tab.IsAgent() || tab.remote != "" || !tab.shell {
@@ -1099,7 +1390,7 @@ func (a *App) persistTabs() {
 		if workspace == "" {
 			continue
 		}
-		entry := tabs.Tab{
+		entry := terminalTab{
 			ID:            tab.ID,
 			ProjectID:     tab.ProjectID,
 			WorkspacePath: workspace,
@@ -1118,84 +1409,109 @@ func (a *App) persistTabs() {
 		want[workspace] = append(want[workspace], entry)
 		order++
 	}
-	existing, err := a.tabsStore.Load()
-	if err == nil {
-		for workspace := range existing {
-			if _, ok := want[workspace]; !ok {
-				_ = a.tabsStore.RemoveWorkspace(workspace)
+	for workspace := range a.tabsStrips {
+		if _, ok := want[workspace]; !ok {
+			if err := a.daemonCallNow(protocol.MethodTabsRemoveWorkspace, map[string]any{"workspace": workspace}, nil); err != nil {
+				a.err = t("保存标签失败：", "Could not save tabs: ") + err.Error()
+				return
 			}
 		}
 	}
 	for workspace, list := range want {
-		if err := a.tabsStore.Replace(workspace, list); err != nil {
+		if err := a.daemonCallNow(protocol.MethodTabsSave, map[string]any{"workspace": workspace, "tabs": list}, nil); err != nil {
 			a.err = t("保存标签失败：", "Could not save tabs: ") + err.Error()
 			return
 		}
 	}
+	a.tabsStrips = want
 }
 
 // restoreTabs reopens the conversations the last run had on screen: a tab
-// without a session has nothing to resume, so it is not restored.
+// without a session has nothing to resume, so it is not restored. Daemon reads
+// run on a background goroutine and the tabs are installed in one UI callback;
+// restoreTabs never waits on a nested post, so it is safe to start from the UI
+// goroutine with go a.restoreTabs().
 func (a *App) restoreTabs() {
-	strips, err := a.tabsStore.Load()
-	if err != nil {
-		return
-	}
-	saved := make([]tabs.Tab, 0, 8)
-	for _, list := range strips {
-		saved = append(saved, list...)
-	}
-	sort.SliceStable(saved, func(i, j int) bool { return saved[i].Order < saved[j].Order })
-	live := map[string]daemonSession{}
-	if a.daemon != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		sessions, err := a.daemon.live(ctx)
-		cancel()
-		if err == nil {
-			for _, session := range sessions {
-				live[session.ID] = session
-			}
+	a.post(func() {
+		if !a.daemonAvailable() || a.tabsRestored {
+			return
 		}
-	}
-	restored := 0
-	for _, entry := range saved {
-		if restored == 8 {
-			break
-		}
-		if entry.DaemonSessionID != nil {
-			if session, ok := live[*entry.DaemonSessionID]; ok && (session.Agent == "" || session.Agent == "shell") {
-				project, found := a.project(entry.ProjectID)
-				if !found {
-					continue
+		a.tabsRestored = true
+		call := a.rpcFunc()
+		strips := a.tabsStrips
+		daemon := a.daemon
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if strips == nil {
+				var out localTabsResult
+				if err := call(ctx, protocol.MethodTabsList, map[string]any{}, &out); err != nil {
+					cancel()
+					a.post(func() { a.tabsRestored = false })
+					return
 				}
-				spec := launch.Spec{WorkspacePath: entry.WorkspacePath}
-				spec.Agent.Kind = "shell"
-				attached := make(chan struct{})
-				a.post(func() {
-					_, _ = a.runs.Attach(*entry.DaemonSessionID, session.Title, spec,
-						project.ID, "shell", "", "", "main")
-					close(attached)
-				})
-				<-attached
-				restored++
-				continue
+				if out.Workspaces == nil {
+					out.Workspaces = map[string][]terminalTab{}
+				}
+				strips = out.Workspaces
 			}
-		}
-	}
-	if restored > 0 {
-		a.post(func() {
-			a.dropBlankTabs()
-			if tab := a.runs.Get(a.activeTab); tab == nil || tab.Term() == nil {
-				for _, candidate := range a.runs.List() {
-					if candidate.Term() != nil {
-						a.setActiveRun(candidate.ID)
-						break
+			cancel()
+			saved := make([]terminalTab, 0, 8)
+			for _, list := range strips {
+				saved = append(saved, list...)
+			}
+			sort.SliceStable(saved, func(i, j int) bool { return saved[i].Order < saved[j].Order })
+			live := map[string]daemonSession{}
+			if daemon != nil {
+				liveCtx, liveCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				sessions, err := daemon.live(liveCtx)
+				liveCancel()
+				if err == nil {
+					for _, session := range sessions {
+						live[session.ID] = session
 					}
 				}
 			}
-			a.persistTabs()
-		})
-	}
+			a.post(func() {
+				a.tabsStrips = strips
+				restored := 0
+				for _, entry := range saved {
+					if restored == 8 {
+						break
+					}
+					if entry.DaemonSessionID == nil {
+						continue
+					}
+					session, ok := live[*entry.DaemonSessionID]
+					if !ok || (session.Agent != "" && session.Agent != "shell") {
+						continue
+					}
+					project, found := a.project(entry.ProjectID)
+					if !found {
+						continue
+					}
+					spec := launch.Spec{WorkspacePath: entry.WorkspacePath}
+					spec.Agent.Kind = "shell"
+					if _, err := a.runs.Attach(*entry.DaemonSessionID, session.Title, spec,
+						project.ID, "shell", "", "", "main"); err == nil {
+						restored++
+					}
+				}
+				if restored == 0 {
+					return
+				}
+				a.dropBlankTabs()
+				if tab := a.runs.Get(a.activeTab); tab == nil || tab.Term() == nil {
+					for _, candidate := range a.runs.List() {
+						if candidate.Term() != nil {
+							a.setActiveRun(candidate.ID)
+							break
+						}
+					}
+				}
+				a.persistTabs()
+			})
+		}()
+	})
 }
 
 // sessionByID finds an indexed conversation, from what the rail loaded or from
@@ -1206,12 +1522,12 @@ func (a *App) sessionByID(projectID, id string) (agentsession.AgentSession, bool
 			return session, true
 		}
 	}
-	if a.index == nil {
+	if !a.daemonAvailable() {
 		return agentsession.AgentSession{}, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	list, err := a.index.Load(ctx, projectID, nil, 400)
+	list, err := a.listSessionsRPC(ctx, projectID)
 	if err != nil {
 		return agentsession.AgentSession{}, false
 	}
@@ -1302,16 +1618,15 @@ func (a *App) loadSessions(projectID string) {
 		}()
 		return
 	}
-	if a.index == nil {
+	if !a.daemonAvailable() {
 		return
 	}
 	a.loading[projectID] = true
-	index := a.index
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		list, err := index.Load(ctx, projectID, nil, 400)
-		a.win.Update(func() {
+		list, err := a.listSessionsRPC(ctx, projectID)
+		a.post(func() {
 			a.loading[projectID] = false
 			if err != nil {
 				a.err = err.Error()
@@ -1334,7 +1649,7 @@ func (a *App) project(id string) (projects.Project, bool) {
 // archiveSession hides a conversation from the rail for good: the index keeps
 // the row out of the next scan too.
 func (a *App) archiveSession(project projects.Project, session agentsession.AgentSession) {
-	if project.Remote == "" && a.index == nil {
+	if project.Remote == "" && !a.daemonAvailable() {
 		return
 	}
 	go func() {
@@ -1355,7 +1670,7 @@ func (a *App) archiveSession(project projects.Project, session agentsession.Agen
 				}, &out)
 			}
 		} else {
-			err = a.index.Archive(ctx, session, time.Now())
+			err = a.archiveSessionRPC(ctx, project, session)
 		}
 		a.post(func() {
 			if err != nil {
@@ -1640,9 +1955,6 @@ func (a *App) ShowReaderSourceForRender() { a.previewMarkdownPreview = false }
 // headless harness: the reader screenshots then show what the settings page
 // changes. Like the page, it writes nothing to disk.
 func (a *App) SetEditorSettingsForRender(values map[string]any) {
-	if a.settingsValues == nil {
-		a.settingsValues = map[string]any{}
-	}
 	group, _ := a.settingsValues["editor"].(map[string]any)
 	merged := make(map[string]any, len(group)+len(values))
 	for key, value := range group {
@@ -1651,7 +1963,12 @@ func (a *App) SetEditorSettingsForRender(values map[string]any) {
 	for key, value := range values {
 		merged[key] = value
 	}
-	a.settingsValues["editor"] = merged
+	next := make(map[string]any, len(a.settingsValues)+1)
+	for key, value := range a.settingsValues {
+		next[key] = value
+	}
+	next["editor"] = merged
+	a.setSettingsValues(next)
 }
 
 // OpenPaletteForRender opens the command palette, for the headless harness.
@@ -1871,6 +2188,8 @@ func (a *App) View() {
 		appearance   string
 		dark         bool
 		remote       string
+		offline      bool
+		starting     bool
 	}
 	current := func() route {
 		dark := a.palette.Dark
@@ -1878,7 +2197,7 @@ func (a *App) View() {
 			// Polled before layout; the theme getter itself is reactive for styles.
 			dark = ui.Untrack(func() bool { return c.Theme().Dark })
 		}
-		return route{a.mode(), a.activeProject, a.activeTab, a.appearance, dark, a.remoteUIKey()}
+		return route{a.mode(), a.activeProject, a.activeTab, a.appearance, dark, a.remoteUIKey(), a.daemonUnavailable, a.daemonStarting}
 	}
 	watchModel(a, current, func(v route) {
 		a.applyWindowTheme(c)
@@ -2389,13 +2708,14 @@ func (a *App) notificationChannels() (sound bool, systemNotification bool) {
 // saveSetting patches settings.json and keeps the app's copy of it. The
 // appearance is applied at once, so a toggle never waits for a restart.
 func (a *App) saveSetting(path []string, value any) error {
-	doc, err := a.settingsStore.Patch(settingsPatch(path, value))
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	defer cancel()
+	values, err := a.patchSettingsValues(ctx, settingsPatch(path, value))
 	if err != nil {
 		return err
 	}
-	a.settingsValues = doc.Values
-	currentRemoteSettings = doc.Values
-	if v, ok := doc.Values["appearance"].(string); ok && v != a.appearance {
+	a.setSettingsValues(values)
+	if v, ok := values["appearance"].(string); ok && v != a.appearance {
 		a.appearance = v
 		a.palette = PaletteFor(v, a.systemDark).onGround(a.terminalGround())
 	}
@@ -2497,4 +2817,38 @@ func (a *App) clearActive() {
 	if tab := a.runs.Get(a.activeTab); tab != nil && tab.Term() != nil {
 		tab.Term().ClearScrollback()
 	}
+}
+
+type localSessionsResult struct {
+	Sessions []agentsession.AgentSession `json:"sessions"`
+}
+
+// listSessions fetches the indexed sessions of one project.
+func (a *App) listSessionsRPC(ctx context.Context, projectID string) ([]agentsession.AgentSession, error) {
+	var out localSessionsResult
+	params := map[string]any{"project_id": projectID, "limit": 400}
+	if err := a.daemonCall(ctx, protocol.MethodSessionsList, params, &out); err != nil {
+		return nil, err
+	}
+	return out.Sessions, nil
+}
+
+// searchSessionsRPC runs a full-text session query against the daemon index.
+func (a *App) searchSessionsRPC(ctx context.Context, query string, limit int) ([]agentsession.AgentSession, error) {
+	var out localSessionsResult
+	params := map[string]any{"query": query, "limit": limit}
+	if err := a.daemonCall(ctx, protocol.MethodSessionsSearch, params, &out); err != nil {
+		return nil, err
+	}
+	return out.Sessions, nil
+}
+
+// archiveSessionRPC archives one indexed session.
+func (a *App) archiveSessionRPC(ctx context.Context, project projects.Project, session agentsession.AgentSession) error {
+	params := map[string]any{
+		"project_id":      project.ID,
+		"id":              session.ID,
+		"stable_identity": session.StableIdentity(),
+	}
+	return a.daemonCall(ctx, protocol.MethodSessionsArchive, params, nil)
 }

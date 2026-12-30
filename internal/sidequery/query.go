@@ -117,16 +117,35 @@ type Engine struct {
 	Requests, Degraded, Duplicates, Cancelled, TotalNanos atomic.Uint64
 }
 
+// New builds an engine that reads its AI settings straight from the local
+// settings store. It is meant for the daemon, which owns that file; clients
+// pass a settings loader instead via NewWithSettings.
 func New(store reader, runtime runtimeReader, prefs *settings.Store) *Engine {
 	if prefs == nil {
 		prefs = settings.Open(settings.DefaultPath())
 	}
+	return NewWithSettings(store, runtime, func() (map[string]any, error) {
+		d, err := prefs.Load()
+		if err != nil {
+			return nil, err
+		}
+		return d.Values, nil
+	})
+}
+
+// NewWithSettings builds an engine whose AI settings come from loadSettings.
+// A client that holds settings over RPC uses this so it never opens the
+// settings file behind the daemon's back.
+func NewWithSettings(store reader, runtime runtimeReader, loadSettings func() (map[string]any, error)) *Engine {
 	config := func() (ai.Settings, bool) {
-		d, e := prefs.Load()
+		if loadSettings == nil {
+			return ai.Settings{}, false
+		}
+		values, e := loadSettings()
 		if e != nil {
 			return ai.Settings{}, false
 		}
-		obj, _ := d.Values["ai"].(map[string]any)
+		obj, _ := values["ai"].(map[string]any)
 		on, _ := obj["sideQueryEnabled"].(bool)
 		raw, _ := json.Marshal(obj)
 		var cfg ai.Settings

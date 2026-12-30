@@ -87,7 +87,6 @@ func TestEditorChatPopup(tst *testing.T) {
 	root, pr := dockTestRepo(tst)
 	a := dockTestApp(tst, pr, root)
 	a.navigate(workspace.Code)
-	a.settingsStore = New().settingsStore
 	a.enableAgents([]string{"openCode", "codex", "claude"})
 	a.toggleAgent("openCode")
 	tab := a.runs.OpenAgent(pr.ID, root, "openCode", "OpenCode", "chat")

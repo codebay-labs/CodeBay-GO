@@ -111,8 +111,8 @@ func (a *App) channelThreadOriginCard(ch channels.Channel, threadTop channels.To
 				}
 			}
 		}
-		if text == "" && st.store != nil {
-			if m, err := st.store.GetMessage(threadTop.ParentMsgID); err == nil {
+		if text == "" {
+			if m, ok := a.channelGW().LookupMessage(threadTop.ParentMsgID); ok {
 				sender = m.SenderName
 				if sender == "" && m.SenderType == channels.SenderUser {
 					sender = t("你", "Me")

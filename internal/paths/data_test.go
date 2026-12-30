@@ -32,6 +32,16 @@ func TestRPCIdempotencyDBSitsInTheDataDir(t *testing.T) {
 	}
 }
 
+func TestRemoteCacheDBSitsInTheDataDir(t *testing.T) {
+	db := RemoteCacheDB()
+	if filepath.Dir(db) != DataDir() {
+		t.Fatalf("remote cache db %q not under data dir %q", db, DataDir())
+	}
+	if filepath.Base(db) != "remote-cache.sqlite" {
+		t.Fatalf("remote cache db name %q", filepath.Base(db))
+	}
+}
+
 func TestDataDirIsAbsolute(t *testing.T) {
 	if !filepath.IsAbs(DataDir()) {
 		t.Fatalf("data dir %q is relative", DataDir())

@@ -244,7 +244,7 @@ func (a *App) configuredPairingPort() int {
 
 func (a *App) savePairingPortSetting(port int) error {
 	patch := settingsPatch([]string{"pairing", "port"}, port)
-	if a.settingsStore == nil {
+	if !a.daemonAvailable() {
 		values := map[string]any{}
 		for k, v := range a.settingsValues {
 			values[k] = v
@@ -257,15 +257,16 @@ func (a *App) savePairingPortSetting(port int) error {
 		}
 		pairing["port"] = port
 		values["pairing"] = pairing
-		a.settingsValues = values
+		a.setSettingsValues(values)
 		return nil
 	}
-	doc, err := a.settingsStore.Patch(patch)
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	values, err := a.patchSettingsValues(ctx, patch)
+	cancel()
 	if err != nil {
 		return err
 	}
-	a.settingsValues = doc.Values
-	currentRemoteSettings = doc.Values
+	a.setSettingsValues(values)
 	return nil
 }
 

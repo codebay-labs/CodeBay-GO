@@ -2,7 +2,6 @@ package daemoncmd
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
+	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/quota"
 	"github.com/codebay-labs/codebay-go/internal/relay"
+	"github.com/codebay-labs/codebay-go/internal/remotecache"
 )
 
 type bridgeE2E struct {
@@ -112,7 +111,6 @@ func newBridgeE2E(t *testing.T) *bridgeE2E {
 	}
 
 	backend := chatbridge.NewInProcessBackend(h.dispatchBridgeRPC, chatbridge.DefaultUpstreamTimeout)
-	backend.CachePath = filepath.Join(t.TempDir(), "remote-cache.sqlite")
 	if backend.Socket != "" {
 		t.Fatalf("in-process backend must not set a socket, got %q", backend.Socket)
 	}
@@ -299,7 +297,7 @@ func TestInProcessBridgeDefaultMobilePermissions(t *testing.T) {
 	e.expect(http.MethodPost, "/v1/messages", `{"group_id":"`+e.channelID+`","topic_id":"`+e.topicID+`","text":"blocked"}`, nil, http.StatusForbidden, "forbidden_scope")
 
 	// Revoking quota:read must not fall back to a warmed non-empty cache.
-	seedQuotaCache(e.t, e.backend.CachePath)
+	seedQuotaCache(e.t, paths.RemoteCacheDB())
 	warm := e.expect(http.MethodGet, "/v1/quota?cached_only=1", "", nil, http.StatusOK, "")
 	var warmResp struct {
 		Cached    bool                     `json:"cached"`
@@ -442,20 +440,11 @@ func seedQuotaCache(t *testing.T, cachePath string) {
 	if strings.TrimSpace(cachePath) == "" {
 		t.Fatal("quota cache path is empty")
 	}
-	u := url.URL{Scheme: "file", Path: cachePath}
-	q := u.Query()
-	q.Add("_pragma", "busy_timeout(2000)")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	store, err := remotecache.Open(cachePath)
 	if err != nil {
 		t.Fatalf("open quota cache: %v", err)
 	}
-	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS kv (
-		tbl TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, at INTEGER NOT NULL,
-		PRIMARY KEY (tbl, k))`); err != nil {
-		t.Fatalf("create quota cache table: %v", err)
-	}
+	defer store.Close()
 	now := time.Now()
 	snap := quota.SnapshotResult{
 		UpdatedAt: now.Unix(),
@@ -471,11 +460,7 @@ func seedQuotaCache(t *testing.T, cachePath string) {
 	if err != nil {
 		t.Fatalf("encode quota cache: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO kv(tbl,k,v,at) VALUES(?,?,?,?)
-		ON CONFLICT(tbl,k) DO UPDATE SET v=excluded.v, at=excluded.at`,
-		"quota_snap_v4", "", string(raw), now.UnixMilli()); err != nil {
-		t.Fatalf("seed quota cache: %v", err)
-	}
+	store.Put("quota_snap_v4", "", string(raw))
 }
 
 func TestDispatchBridgeRPCAntiEscalation(t *testing.T) {

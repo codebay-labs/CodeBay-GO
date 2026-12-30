@@ -10,10 +10,11 @@ import (
 
 func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	a, ch, vm, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	ch.Description = "旧频道说明"
 	ch.Collaboration.Instructions = "先核实日志"
 	ch.IsolationMode = channels.IsolationMode("lease")
-	ch, err := a.channels.store.UpdateChannel(ch)
+	ch, err := h.store.UpdateChannel(ch)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -27,7 +28,7 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatal(a.channels.chModalErr)
 	}
 	a.channels.chModalOpen = false
-	updatedCh, err := a.channels.store.GetChannel(ch.ID)
+	updatedCh, err := h.store.GetChannel(ch.ID)
 	if err != nil || updatedCh.Description != "" || updatedCh.Collaboration.Instructions != "旧频道说明\n先核实日志" || updatedCh.IsolationMode != channels.IsolationShared {
 		tst.Fatalf("merged channel save wrong: %+v %v", updatedCh, err)
 	}
@@ -61,7 +62,7 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatal(a.channels.memModalErr)
 	}
 	a.channels.memModalOpen = false
-	savedVM, _ := a.channels.store.GetMember(vm.ID)
+	savedVM, _ := h.store.GetMember(vm.ID)
 	if !savedVM.AutoApprove || savedVM.PermissionMode != "" {
 		tst.Fatalf("saved member permission wrong: %+v", savedVM)
 	}
@@ -72,25 +73,25 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	a.dockWidth = dockMinWidth
 	a.dockSt().widthRestored = true
 	top := updatedCh.Topics[0]
-	if _, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), Text: "接口采用幂等键", Status: channels.MessageDone}); err != nil {
+	if _, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), Text: "接口采用幂等键", Status: channels.MessageDone}); err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
 	view := ui.NewTester(a.View, 1400, 1120)
 	view.Frame()
 	if err := view.Click("保存到群聊知识库"); err != nil {
 		tst.Fatal(err, view.Texts())
 	}
 	view.Frame()
-	items, err := a.channels.store.ListChannelKnowledge(ch.ID, true)
+	items, err := h.store.ListChannelKnowledge(ch.ID, true)
 	if err != nil || len(items) != 1 || items[0].Content != "接口采用幂等键" {
 		tst.Fatalf("knowledge not persisted: %+v %v", items, err)
 	}
-	other, err := a.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "后续话题"})
+	other, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "后续话题"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(ch.ID, other.ID)
+	h.selectTopic(ch.ID, other.ID)
 	view.Frame()
 	view.Frame()
 	if !view.HasText("1 条") {
@@ -104,11 +105,11 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatalf("dock knowledge list missing item: open=%v topic=%q active=%q texts=%v", a.channels.dock.knowledgeOpen, a.channels.dock.topicID, a.channels.activeTopicID, view.Texts())
 	}
 
-	empty, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "空知识库"})
+	empty, err := h.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "空知识库"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(empty.ID, empty.Topics[0].ID)
+	h.selectTopic(empty.ID, empty.Topics[0].ID)
 	view.Frame()
 	view.Frame()
 	if a.channels.dock.knowledgeOpen {

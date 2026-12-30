@@ -7,10 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"path/filepath"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -22,7 +19,7 @@ import (
 
 func TestFeishuDaemonInputMirror(t *testing.T) {
 	a := &App{settingsValues: map[string]any{"notifications": map[string]any{"isEnabled": false}}}
-	st := &channelsState{daemonBacked: true, hub: channels.NewHub(nil, nil, nil), sessions: map[string]*channelMemberSession{}}
+	st := &channelsState{sessions: map[string]*channelMemberSession{}}
 	a.channels = st
 	id := channels.SessionKey("c", "t", "m")
 	emit := func(kind string, data any) {
@@ -55,6 +52,75 @@ func TestFeishuDaemonInputMirror(t *testing.T) {
 	}
 }
 
+// TestFeishuCrossTurnInputClosed proves a new approval card advances the
+// mirrored attempt, so a late EventChannelInputClosed from an older turn can
+// never clear the live card (and the live turn's own close still does).
+func TestFeishuCrossTurnInputClosed(t *testing.T) {
+	a := &App{settingsValues: map[string]any{"notifications": map[string]any{"isEnabled": false}}}
+	st := &channelsState{sessions: map[string]*channelMemberSession{}}
+	a.channels = st
+	id := channels.SessionKey("c", "t", "m")
+	emit := func(kind string, data any) {
+		raw, e := json.Marshal(data)
+		if e != nil {
+			t.Fatal(e)
+		}
+		a.applyAgentEvent(protocol.Event{Type: kind, Payload: raw})
+	}
+	approval := func(attempt string, reqID int64) acpservice.RequestEvent {
+		return acpservice.RequestEvent{
+			ID: id, ChannelAttempt: attempt, RequestID: reqID,
+			Request: acp.PermissionRequest{ToolCall: acp.ToolCall{Title: "test"}},
+		}
+	}
+	elicit := func(attempt string, reqID int64) acpservice.ElicitEvent {
+		return acpservice.ElicitEvent{
+			ID: id, ChannelAttempt: attempt, RequestID: reqID,
+			Request: acp.ElicitationRequest{Message: "question"},
+		}
+	}
+
+	// Turn 1 is answered and closed.
+	emit(protocol.EventChannelApproval, approval("turn-1", 1))
+	if st.sessions[id] == nil || st.sessions[id].request == nil {
+		t.Fatal("turn-1 approval not mirrored")
+	}
+	emit(protocol.EventChannelInputClosed, approval("turn-1", 1))
+	if st.sessions[id].request != nil {
+		t.Fatal("turn-1 approval not cleared")
+	}
+
+	// Turn 2 arrives; a late close from turn 1 must not clear it.
+	emit(protocol.EventChannelApproval, approval("turn-2", 2))
+	if sess := st.sessions[id]; sess.attempt != "turn-2" || sess.request == nil {
+		t.Fatalf("turn-2 approval state: attempt=%q request=%v", sess.attempt, sess.request)
+	}
+	emit(protocol.EventChannelInputClosed, approval("turn-1", 2))
+	if st.sessions[id].request == nil {
+		t.Fatal("stale turn-1 close cleared the turn-2 approval")
+	}
+	emit(protocol.EventChannelInputClosed, approval("turn-2", 2))
+	if st.sessions[id].request != nil {
+		t.Fatal("turn-2 approval not cleared by its own close")
+	}
+
+	// The same cross-turn rule applies to elicitation cards.
+	emit(protocol.EventChannelApproval, approval("turn-3", 3))
+	emit(protocol.EventChannelInputClosed, approval("turn-3", 3))
+	emit(protocol.EventChannelApproval, elicit("turn-4", 4))
+	if sess := st.sessions[id]; sess.attempt != "turn-4" || sess.elicit == nil {
+		t.Fatalf("turn-4 elicitation state: attempt=%q elicit=%v", sess.attempt, sess.elicit)
+	}
+	emit(protocol.EventChannelInputClosed, approval("turn-3", 4))
+	if st.sessions[id].elicit == nil {
+		t.Fatal("stale turn-3 close cleared the turn-4 elicitation")
+	}
+	emit(protocol.EventChannelInputClosed, elicit("turn-4", 4))
+	if st.sessions[id].elicit != nil {
+		t.Fatal("turn-4 elicitation not cleared by its own close")
+	}
+}
+
 func TestFeishuLegacyDaemonDetection(t *testing.T) {
 	for _, tc := range []struct {
 		methods []string
@@ -84,67 +150,6 @@ func tinyQRPNG(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
-}
-
-func bindTestView(a *App, draw func()) func() {
-	return func() {
-		a.bindUIContext()
-		draw()
-	}
-}
-
-func waitForCondition(t *testing.T, tt *ui.Tester, cond func() bool, desc string) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		tt.Frame()
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s; texts=%v", desc, tt.Texts())
-}
-
-func newFakeFeishuApp(t *testing.T, view feishuViewState, hook func(op string, payload map[string]any, view *feishuViewState) any) (*App, *feishuViewState, *[]string) {
-	t.Helper()
-	settingsTestHome(t)
-	a := New()
-	a.initChannelsAt(filepath.Join(t.TempDir(), "channels.sqlite"))
-	t.Cleanup(func() {
-		a.stopFeishuTimers()
-		a.closeChannels()
-	})
-	var mu sync.Mutex
-	var ops []string
-	cur := view
-	if cur.Bindings == nil {
-		cur.Bindings = map[string]feishuBinding{}
-	}
-	f := a.feishuState()
-	f.view = cur
-	f.rpcFn = func(op string, payload map[string]any, out any) error {
-		mu.Lock()
-		defer mu.Unlock()
-		ops = append(ops, op)
-		var resp any
-		if op == "view" {
-			resp = cur
-		} else if hook != nil {
-			resp = hook(op, payload, &cur)
-		} else {
-			resp = map[string]any{"ok": true}
-		}
-		if out != nil && resp != nil {
-			raw, err := json.Marshal(resp)
-			if err != nil {
-				return err
-			}
-			return json.Unmarshal(raw, out)
-		}
-		return nil
-	}
-	return a, &cur, &ops
 }
 
 func TestFeishuNativeSettingsPage(t *testing.T) {
@@ -232,11 +237,12 @@ func TestFeishuNativeChannelDockSync(t *testing.T) {
 		}
 		return map[string]any{"ok": true}
 	})
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay", Name: "研发"})
+	h := daemonFor(t, a)
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay", Name: "研发"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.selectTopic(ch.ID, ch.Topics[0].ID)
+	h.selectTopic(ch.ID, ch.Topics[0].ID)
 	a.channels.dock.topicID = ch.Topics[0].ID
 	cur.Channels = []feishuChannelInfo{{ID: ch.ID, Name: ch.Name, Project: ch.ProjectKey}}
 	a.feishuState().view.Channels = cur.Channels
@@ -306,7 +312,8 @@ func TestFeishuNativeTopicModal(t *testing.T) {
 		}
 		return map[string]any{"ok": true}
 	})
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay", Name: "研发"})
+	h := daemonFor(t, a)
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay", Name: "研发"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,10 +341,12 @@ func TestFeishuNativeTopicModal(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.loaded = true
-	a.selectTopic(ch.ID, top.ID)
-	a.openFeishuTopicModal(ch.ID, top.ID)
-
+	h.selectTopic(ch.ID, top.ID)
+	// Mount the tester first so background refreshes posted while the modal
+	// opens are queued onto the UI context instead of racing the mount.
 	tt := ui.NewTester(bindTestView(a, func() { a.channelsModals() }), 900, 720)
+	tt.Frame()
+	a.openFeishuTopicModal(ch.ID, top.ID)
 	waitForCondition(t, tt, func() bool { return tt.HasText("暂停同步") }, "topic modal open")
 
 	if err := tt.Click("暂停同步"); err != nil {

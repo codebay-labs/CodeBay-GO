@@ -1113,7 +1113,7 @@ func (a *App) agentSendReviewNotes(projectID string, pathsFilter []string) bool 
 	}
 	a.agentSend(tab)
 	for _, p := range cleared {
-		_ = diffNoteClear(p)
+		_ = a.clearDiffNotes(p)
 	}
 	a.setActiveRun(tab.ID)
 	a.agentSetNote(tab, t("已将 ", "Sent ")+itoa(count)+t(" 条批注发送给 Agent", " review notes to agent"))

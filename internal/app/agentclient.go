@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+
 	"github.com/codebay-labs/codebay-go/internal/client"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -41,4 +43,27 @@ func newAgentClientForTest(call *ipc.Client) *agentClient {
 // callRPC sends one request and decodes its answer into out.
 func (c *agentClient) callRPC(method string, params any, out any) error {
 	return c.CallRPC(method, params, out)
+}
+
+// callRPCWithIdempotencyKey sends one mutating request carrying an explicit
+// idempotency key so a retry replays the daemon's recorded reply instead of
+// writing the same row twice.
+func (c *agentClient) callRPCWithIdempotencyKey(method string, params any, key string, out any) error {
+	return c.CallRPCWithIdempotencyKey(context.Background(), method, params, key, out)
+}
+
+// callRPCIdem sends one non-idempotent mutating request with a fresh
+// idempotency key.
+func (c *agentClient) callRPCIdem(method string, params any, out any) error {
+	return c.CallRPCWithIdempotencyKey(context.Background(), method, params, client.NewIdempotencyKey(), out)
+}
+
+// setOnResync runs fn when the control stream could not replay events
+// incrementally (daemon restart or buffer overflow), so the window can refetch
+// its snapshot instead of trusting a stale cache.
+func (c *agentClient) setOnResync(fn func()) {
+	if c == nil || c.ControlClient == nil || fn == nil {
+		return
+	}
+	c.ControlClient.SetOnResync(func(client.ResyncInfo) { fn() })
 }

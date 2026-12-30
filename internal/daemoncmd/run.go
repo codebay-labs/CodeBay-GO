@@ -28,6 +28,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/contextengine"
 	"github.com/codebay-labs/codebay-go/internal/cron"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
+	"github.com/codebay-labs/codebay-go/internal/diffnotes"
+	"github.com/codebay-labs/codebay-go/internal/diffnotesapi"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/filesapi"
 	"github.com/codebay-labs/codebay-go/internal/gitapi"
@@ -42,6 +44,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/quota"
+	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/remotessh"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/sessionapi"
@@ -54,6 +57,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/tabs"
 	"github.com/codebay-labs/codebay-go/internal/tabsapi"
 	"github.com/codebay-labs/codebay-go/internal/verifyapi"
+	"github.com/codebay-labs/codebay-go/internal/workspace"
+	"github.com/codebay-labs/codebay-go/internal/workspaceapi"
 )
 
 // Run serves the remote/standalone daemon on socket until SIGINT/SIGTERM and
@@ -107,9 +112,11 @@ func serve(socket string, localPairing bool) {
 
 	projectStore := projects.Open(paths.ProjectsFile())
 	tabStore := tabs.Open(paths.TerminalTabsFile())
+	workspaceStore := workspace.Open(paths.WorkspaceFile())
+	diffnotesStore := diffnotes.Open(paths.DiffNotesFile())
 
 	settingsStore := settings.Open(paths.SettingsFile())
-	daemonHandler := newHandler(reg, host, index, projectStore, tabStore, settingsStore)
+	daemonHandler := newHandler(reg, host, index, projectStore, tabStore, workspaceStore, diffnotesStore, settingsStore)
 	if daemonHandler.metaErr != nil {
 		fmt.Fprintln(os.Stderr, "daemon: rpc init:", daemonHandler.metaErr)
 		os.Exit(1)
@@ -120,7 +127,6 @@ func serve(socket string, localPairing bool) {
 	daemonHandler.agents.SetContextEngine(acpservice.NewBuiltinContextEngine(contextEng))
 	if localPairing {
 		backend := chatbridge.NewInProcessBackend(daemonHandler.dispatchBridgeRPC, chatbridge.DefaultUpstreamTimeout)
-		backend.CachePath = filepath.Join(paths.DataDir(), "remote-cache.sqlite")
 		backend.SelfAvatar = func() string {
 			doc, err := settingsStore.Load()
 			if err != nil {
@@ -228,6 +234,12 @@ func serve(socket string, localPairing bool) {
 	// Hanging up the PTYs before the socket lets clients still read the EXIT frame.
 	host.CloseAll()
 	srv.Close()
+	if daemonHandler.quota != nil {
+		_ = daemonHandler.quota.Close()
+	}
+	if daemonHandler.remoteCache != nil {
+		_ = daemonHandler.remoteCache.Close()
+	}
 }
 
 func tickLoop(reg *daemon.Registry, h *handler, stop <-chan struct{}) {
@@ -308,8 +320,14 @@ type handler struct {
 	rpc           *rpc.Registry
 	hub           *rpc.Hub
 	agents        *acpservice.Service
+	agentsAPI     *agentsapi.Service
 	channels      *channelsapi.Service
 	remoteBridge  *remotessh.Bridge
+	quota         *quotaCoordinator
+	remoteCache   *remotecache.Store
+	projectsStore *projects.Store
+	settingsStore *settings.Store
+	skillsAPI     *skillsapi.Service
 	cron          *cron.Scheduler
 	power         *power.Guard
 	pairing       *pairingController
@@ -339,6 +357,17 @@ type handler struct {
 	optional    map[string]bool
 	deviceConns map[string]deviceConn
 
+	// options seams let tests exercise refresh and host aggregation without
+	// launching real agent subprocesses; nil selects the production path.
+	optionsStart        func(ctx context.Context, params acpservice.StartParams) error
+	optionsClose        func(ctx context.Context, tempID string)
+	optionsListSessions func(ctx context.Context) ([]optionsSession, error)
+	optionsBiliStatusFn func(ctx context.Context) (bilicontext.Status, bool)
+	remoteStatusFn      func() any
+	subMu               sync.Mutex
+	internalSubs        map[int]*internalSub
+	internalSubSeq      int
+
 	metaErr error
 }
 
@@ -357,7 +386,7 @@ type connState struct {
 	attached map[string]string // session id → client id
 }
 
-func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, projectStore *projects.Store, tabStore *tabs.Store, settingsStore *settings.Store) *handler {
+func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, projectStore *projects.Store, tabStore *tabs.Store, workspaceStore *workspace.Store, diffnotesStore *diffnotes.Store, settingsStore *settings.Store) *handler {
 	h := &handler{reg: reg, host: host, conns: map[string]*connState{},
 		rpc: rpc.NewRegistry(), hub: rpc.NewHub(), power: power.NewGuard("CodeBay Go agent turn running"),
 		instanceID: protocol.NewInstanceID()}
@@ -386,6 +415,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		return map[string]bool{"ok": true}, nil
 	})
 	skillsAPI := skillsapi.New()
+	h.skillsAPI = skillsAPI
 	h.rpc.RegisterWithMeta(protocol.MethodSkillsList, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), skillsAPI.List)
 
 	verifyAPI := verifyapi.New()
@@ -437,6 +467,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.RegisterWithMeta("index.status", rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), sessions.Status)
 
 	projectAPI := projectsapi.New(projectStore, index)
+	projectAPI.SetBroadcast(h.broadcast)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsList, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), projectAPI.List)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsAdd, rpc.LocalOnlyMeta(true, false), projectAPI.Add)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsRemove, rpc.LocalOnlyMeta(true, false), projectAPI.Remove)
@@ -444,14 +475,31 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsRelocate, rpc.LocalOnlyMeta(true, false), projectAPI.Relocate)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsTouch, rpc.LocalOnlyMeta(true, true), projectAPI.Touch)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetGroup, rpc.LocalOnlyMeta(true, false), projectAPI.SetGroupPath)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetRemote, rpc.LocalOnlyMeta(true, false), projectAPI.SetRemote)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetSharing, rpc.LocalOnlyMeta(true, false), projectAPI.SetSharing)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetGitRepos, rpc.LocalOnlyMeta(true, false), projectAPI.SetGitRepos)
 
 	tabAPI := tabsapi.New(tabStore)
+	tabAPI.SetBroadcast(h.broadcast)
 	h.rpc.RegisterWithMeta(protocol.MethodTabsList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), tabAPI.List)
 	h.rpc.RegisterWithMeta(protocol.MethodTabsSave, rpc.LocalOnlyMeta(true, true), tabAPI.Save)
-	h.rpc.RegisterWithMeta("tabs.reorder", rpc.LocalOnlyMeta(true, true), tabAPI.Reorder)
+	h.rpc.RegisterWithMeta(protocol.MethodTabsReorder, rpc.LocalOnlyMeta(true, true), tabAPI.Reorder)
 	h.rpc.RegisterWithMeta(protocol.MethodTabsRemoveWorkspace, rpc.LocalOnlyMeta(true, true), tabAPI.RemoveWorkspace)
 
+	workspaceAPI := workspaceapi.New(workspaceStore)
+	workspaceAPI.SetBroadcast(h.broadcast)
+	h.rpc.RegisterWithMeta(protocol.MethodWorkspaceGet, rpc.LocalOnlyMeta(false, true), workspaceAPI.Get)
+	h.rpc.RegisterWithMeta(protocol.MethodWorkspaceSave, rpc.LocalOnlyMeta(true, true), workspaceAPI.Save)
+
+	diffnotesAPI := diffnotesapi.New(diffnotesStore)
+	diffnotesAPI.SetBroadcast(h.broadcast)
+	h.rpc.RegisterWithMeta(protocol.MethodDiffnotesList, rpc.LocalOnlyMeta(false, true), diffnotesAPI.List)
+	h.rpc.RegisterWithMeta(protocol.MethodDiffnotesAdd, rpc.LocalOnlyMeta(true, false), diffnotesAPI.Add)
+	h.rpc.RegisterWithMeta(protocol.MethodDiffnotesDelete, rpc.LocalOnlyMeta(true, false), diffnotesAPI.Delete)
+	h.rpc.RegisterWithMeta(protocol.MethodDiffnotesClear, rpc.LocalOnlyMeta(true, true), diffnotesAPI.Clear)
+
 	agents := agentsapi.New(index)
+	h.agentsAPI = agents
 	h.rpc.RegisterWithMeta(protocol.MethodAgentsList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agents.Kinds)
 	h.rpc.RegisterWithMeta(protocol.MethodAgentsScan, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agents.Scan)
 	h.rpc.RegisterWithMeta(protocol.MethodAgentsResolve, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agents.Resolve)
@@ -546,11 +594,13 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 	}
 	settingsAPI := settingsapi.New(settingsStore)
+	broadcastSettings := func() { h.broadcast(protocol.EventSettingsChanged, map[string]any{}) }
 	h.rpc.RegisterWithMeta(protocol.MethodSettingsGet, rpc.LocalOnlyMeta(false, true), settingsAPI.Get)
 	h.rpc.RegisterWithMeta(protocol.MethodSettingsPatch, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
 		res, err := settingsAPI.Patch(ctx, params)
 		if err == nil {
 			syncSettingsSideEffects()
+			broadcastSettings()
 		}
 		return res, err
 	})
@@ -558,18 +608,55 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		res, err := settingsAPI.Replace(ctx, params)
 		if err == nil {
 			syncSettingsSideEffects()
+			broadcastSettings()
 		}
 		return res, err
 	})
-	h.rpc.RegisterWithMeta(settingsapi.MethodMarkMigrated, rpc.LocalOnlyMeta(true, true), settingsAPI.MarkMigrated)
+	h.rpc.RegisterWithMeta(settingsapi.MethodMarkMigrated, rpc.LocalOnlyMeta(true, true), func(ctx context.Context, params json.RawMessage) (any, error) {
+		res, err := settingsAPI.MarkMigrated(ctx, params)
+		if err == nil {
+			broadcastSettings()
+		}
+		return res, err
+	})
 
 	aiService := aiapi.New()
 	h.rpc.RegisterWithMeta(protocol.MethodAIComplete, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
 		applyDaemonProxy(settingsStore)
 		return aiService.Complete(ctx, params)
 	})
+	h.rpc.RegisterWithMeta(protocol.MethodAIKeyStatus, rpc.LocalOnlyMeta(false, true), aiService.KeyStatus)
+	h.rpc.RegisterWithMeta(protocol.MethodAIKeySet, rpc.LocalOnlyMeta(true, true), aiService.KeySet)
+	h.rpc.RegisterWithMeta(protocol.MethodAICompletion, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
+		applyDaemonProxy(settingsStore)
+		return aiService.Completion(ctx, params)
+	})
+	h.rpc.RegisterWithMeta(protocol.MethodAIInlineEdit, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
+		applyDaemonProxy(settingsStore)
+		return aiService.InlineEdit(ctx, params)
+	})
 
-	h.registerQuotaRPCs(quota.NewService(), quota.NewStore(), settingsStore)
+	// One shared remote cache is opened for the whole daemon and reused by the
+	// quota coordinator, the catalog/options service and the transitional
+	// desktop cache RPCs. Opening failures degrade gracefully.
+	if cache, cacheErr := remotecache.Open(paths.RemoteCacheDB()); cacheErr != nil {
+		fmt.Fprintln(os.Stderr, "daemon: remote cache disabled:", cacheErr)
+	} else {
+		h.remoteCache = cache
+	}
+	h.projectsStore = projectStore
+	h.settingsStore = settingsStore
+	h.quota = newQuotaCoordinator(quota.NewService(), quota.NewStore(), h.remoteCache, settingsStore, projectStore,
+		func() quotaRemoteBridge {
+			if h.remoteBridge == nil {
+				return nil
+			}
+			return h.remoteBridge
+		}, h.broadcast, nil)
+	// The handler owns the shared cache and closes it once during shutdown.
+	h.quota.releaseCacheOwnership()
+	registerQuotaRPCs(h.rpc, h.quota)
+	registerAgentOptionsRPCs(h.rpc, h)
 
 	// Polling transport: one exec per call cannot hold a stream, so terminals
 	// pull output ranges and event subscribers pull what they missed.
@@ -750,6 +837,7 @@ func (h *handler) broadcast(kind string, payload any) {
 	if err != nil {
 		return
 	}
+	h.notifyInternalSubs(kind, raw)
 	h.evMu.Lock()
 	seq := h.rpc.NextSeq()
 	targets, body, err := h.hub.PublishRawAt(seq, h.instanceID, kind, raw)

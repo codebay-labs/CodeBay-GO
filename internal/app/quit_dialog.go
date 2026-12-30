@@ -204,12 +204,12 @@ func (a *App) answerQuit(choice quitChoice) {
 
 // rememberQuitChoice writes the answer the user asked to stop being asked for.
 func (a *App) rememberQuitChoice(choice quitChoice) {
-	_, _ = a.settingsStore.Patch(map[string]any{"quit": map[string]any{
+	values, err := a.patchSettingsNow(map[string]any{"quit": map[string]any{
 		"asks":   false,
 		"choice": choice.String(),
 	}})
-	if doc, err := a.settingsStore.Load(); err == nil {
-		a.settingsValues = doc.Values
+	if err == nil && values != nil {
+		a.setSettingsValues(values)
 	}
 }
 

@@ -2,18 +2,23 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/ai"
-	"github.com/codebay-labs/codebay-go/internal/aiapi"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // aiResult is what ai.complete answers, read back through JSON because the
-// service hands back its own type.
+// daemon hands back its own type.
 type aiResult struct {
 	Text      string `json:"text"`
 	Truncated bool   `json:"truncated"`
+}
+
+// aiKeyStatusResult is what ai.key.status and ai.key.set answer. It carries no
+// key material: the daemon owns the key and never returns it.
+type aiKeyStatusResult struct {
+	Configured bool `json:"configured"`
 }
 
 // aiSettings reads the AI block of settings.json: the server, the model and
@@ -37,24 +42,36 @@ func (a *App) aiSettings() ai.Settings {
 	return settings
 }
 
-// aiComplete runs one AI request and decodes its answer.
+// aiKeyConfigured reports whether the daemon holds an AI API key. It never sees
+// the key itself; a missing daemon link fails closed to "not configured".
+func (a *App) aiKeyConfigured() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var out aiKeyStatusResult
+	if err := a.daemonCall(ctx, protocol.MethodAIKeyStatus, map[string]any{}, &out); err != nil {
+		return false
+	}
+	return out.Configured
+}
+
+// setAIKey asks the daemon to store or remove (empty key) the AI API key and
+// returns the resulting configured state.
+func (a *App) setAIKey(key string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	defer cancel()
+	var out aiKeyStatusResult
+	if err := a.daemonCall(ctx, protocol.MethodAIKeySet, map[string]any{"key": key}, &out); err != nil {
+		return false, err
+	}
+	return out.Configured, nil
+}
+
+// aiComplete runs one AI request through the daemon and decodes its answer.
 func (a *App) aiComplete(params map[string]any, timeout time.Duration) (aiResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return aiResult{}, err
-	}
-	reply, err := aiapi.New().Complete(ctx, raw)
-	if err != nil {
-		return aiResult{}, err
-	}
-	encoded, err := json.Marshal(reply)
-	if err != nil {
-		return aiResult{}, err
-	}
 	var result aiResult
-	if err := json.Unmarshal(encoded, &result); err != nil {
+	if err := a.daemonCall(ctx, protocol.MethodAIComplete, params, &result); err != nil {
 		return aiResult{}, err
 	}
 	return result, nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -15,15 +14,9 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
-	"github.com/codebay-labs/codebay-go/internal/launch"
-	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/policy"
-	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/sidequery"
 	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -118,24 +111,18 @@ type channelStreamSignals struct {
 	postsSig string
 }
 
-// channelsState owns the Channels mode's hub, cached view state, and dialogs.
+// channelsState owns the Channels mode's cached view state and dialogs. All
+// channel data lives in the daemon; this struct never opens a local store or hub.
 type channelsState struct {
-	pendingByTopic    map[string]int
-	savedMessages     map[int64]bool
-	edit              *channelEdit
-	sideDialog        *channelSideDialog
-	sideEngine        *sidequery.Engine
-	sideDaemonRuntime *daemonSnapshotRuntime
-	sideDaemonEngine  *sidequery.Engine
-	updates           *ui.Signal[uint64]
-	settingsPushed    <-chan struct{}
-	store             *channels.Store
-	hub               *channels.Hub
-	daemonBacked      bool // true when local daemon owns channels Hub & SQLite lifecycle
-	daemonMethods     map[string]bool
-	daemonSideQuery   bool // true when connected daemon registers channels.side.* RPCs
-	daemonRuntime     channelRuntimeSnapshot
-	runtimeFetching   bool
+	pendingByTopic  map[string]int
+	savedMessages   map[int64]bool
+	edit            *channelEdit
+	sideDialog      *channelSideDialog
+	updates         *ui.Signal[uint64]
+	daemonMethods   map[string]bool
+	daemonSideQuery bool // true when connected daemon registers channels.side.* RPCs
+	daemonRuntime   channelRuntimeSnapshot
+	runtimeFetching bool
 
 	// Reactive timeline state keeps ui.List and streaming markdown views mounted.
 	shellSig       *ui.Signal[channelTimelineShellKey]
@@ -151,6 +138,15 @@ type channelsState struct {
 	activeTopicID        string
 	draftTopicChannelID  string
 	activeTopicByChannel map[string]string
+	profiles             []channels.MemberProfile
+	knowledgeByChannel   map[string][]channels.KnowledgeItem
+	artifactsByTopic     map[string][]channels.Artifact
+	quotedMsgs           map[string]map[int64]channels.Message
+	quotedFetching       map[string]bool
+	quotedMissing        map[string]bool
+	parentMsgs           map[int64]channels.Message
+	parentFetching       map[int64]bool
+	parentMissing        map[int64]bool
 	biliHistory          map[int64]biliHistoryItem
 	messages             map[string][]channels.Message // topicID -> messages
 	collapsedProjects    map[string]bool
@@ -363,18 +359,19 @@ type channelsState struct {
 	archiveConfirmDeleteID  string
 }
 
-// appChannelDriver bridges channels.Hub to CodeBay's local and remote ACP daemons.
-type appChannelDriver struct {
-	app *App
-}
-
+// initChannels prepares the Channels mode's in-memory UI caches. Channel data
+// itself is owned by the daemon and loaded through channels.* RPCs.
 func (a *App) initChannels() {
-	a.initChannelsAt(paths.ChannelsDB())
-}
-
-func (a *App) initChannelsAt(dbPath string) {
-	st := &channelsState{
+	a.channels = &channelsState{
 		activeTopicByChannel: map[string]string{},
+		knowledgeByChannel:   map[string][]channels.KnowledgeItem{},
+		artifactsByTopic:     map[string][]channels.Artifact{},
+		quotedMsgs:           map[string]map[int64]channels.Message{},
+		quotedFetching:       map[string]bool{},
+		quotedMissing:        map[string]bool{},
+		parentMsgs:           map[int64]channels.Message{},
+		parentFetching:       map[int64]bool{},
+		parentMissing:        map[int64]bool{},
 		messages:             map[string][]channels.Message{},
 		collapsedProjects:    map[string]bool{},
 		collapsedChannels:    map[string]bool{},
@@ -392,18 +389,6 @@ func (a *App) initChannelsAt(dbPath string) {
 		sessions:             map[string]*channelMemberSession{},
 		knownSessions:        map[string]bool{},
 	}
-	if store, err := channels.Open(dbPath); err == nil {
-		st.store = store
-		if ids, err := store.ListKnownSessionIDs(); err == nil {
-			st.knownSessions = ids
-		}
-		drv := &appChannelDriver{app: a}
-		st.hub = channels.NewHub(store, drv, nil)
-		st.hub.SetOnEvent(a.onChannelHubEvent)
-		st.hub.SetWorkspaceIsolator(drv)
-		st.hub.SetSkillNotes(a.fillSkillNotes)
-	}
-	a.channels = st
 }
 
 func (a *App) closeChannels() {
@@ -419,34 +404,13 @@ func (a *App) closeChannels() {
 	a.channels.pendingDeltas = nil
 	a.channels.streamMu.Unlock()
 	a.channels.memberOptions.stop()
-	// When the local daemon owns the channels Hub, closing the window must NOT
-	// terminate live member sessions or active multi-agent relays.
-	if !a.channels.daemonBacked {
-		a.channels.sessMu.Lock()
-		keys := make([]struct {
-			chID, topicID, memID string
-		}, 0, len(a.channels.sessions))
-		for _, s := range a.channels.sessions {
-			if s.started {
-				keys = append(keys, struct{ chID, topicID, memID string }{s.channelID, s.topicID, s.memberID})
-			}
-		}
-		a.channels.sessMu.Unlock()
-		drv := &appChannelDriver{app: a}
-		for _, k := range keys {
-			drv.CloseMember(k.chID, k.topicID, k.memID)
-		}
-	}
-	if a.channels.store != nil {
-		// Keep the closed handle in place: async callbacks race with shutdown
-		// and a closed *sql.DB fails queries safely, while a nil store panics.
-		_ = a.channels.store.Close()
-	}
+	// Closing the window only releases local UI caches; the daemon owns live
+	// member sessions and active multi-agent relays.
 }
 
-// probeDaemonChannels checks whether the connected local daemon hosts channels.*
-// RPCs; if so, the window switches to daemonBacked mode so closing the window
-// preserves running multi-agent relays.
+// probeDaemonChannels syncs channel capability flags and runtime status from
+// the connected daemon. Channels are only available through the daemon; when it
+// does not host channels.* RPCs the UI stays offline.
 func (a *App) probeDaemonChannels(client *agentClient) {
 	if client == nil {
 		return
@@ -473,10 +437,34 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 		if a.channels == nil {
 			a.initChannels()
 		}
-		a.channels.daemonBacked = true
 		a.channels.daemonMethods = methods
 		a.channels.daemonSideQuery = sideSupported
 		a.channels.daemonRuntime = snap
+		// A snapshot rebuild (e.g. daemon restart / resync_required) may drop
+		// pending approvals that the UI mirrored from an older daemon instance.
+		// Clear stale cards unless the snapshot still reports NeedsInput.
+		st := a.channels
+		st.sessMu.Lock()
+		for _, sess := range st.sessions {
+			if sess == nil {
+				continue
+			}
+			ts, topicOK := snap.Topics[sess.topicID]
+			rt, memberOK := ts.Members[sess.memberID]
+			needsInput := topicOK && memberOK && rt.State == channels.MemberNeedsInput
+			if needsInput {
+				continue
+			}
+			sess.request = nil
+			sess.requestPending = 0
+			sess.elicit = nil
+			sess.elicitPending = 0
+			sess.elicitDraft = nil
+			if !topicOK || !memberOK || rt.State == channels.MemberIdle {
+				sess.attempt = ""
+			}
+		}
+		st.sessMu.Unlock()
 		a.refreshChannelsCache("", "")
 		a.refreshCronJobs()
 	})
@@ -484,7 +472,7 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 
 func (a *App) refreshDaemonRuntime() {
 	st := a.channels
-	if st == nil || !st.daemonBacked || a.agentRPC == nil || st.runtimeFetching {
+	if st == nil || a.agentRPC == nil || st.runtimeFetching {
 		return
 	}
 	st.runtimeFetching = true
@@ -517,23 +505,17 @@ func (a *App) channelTopicRunningCount(channelID, topicID string) int {
 	if st == nil {
 		return 0
 	}
-	if st.daemonBacked {
-		ts, ok := st.daemonRuntime.Topics[topicID]
-		if !ok {
-			return 0
-		}
-		n := 0
-		for _, rt := range ts.Members {
-			if isChannelStateActive(rt.State) {
-				n++
-			}
-		}
-		return n
-	}
-	if st.hub == nil {
+	ts, ok := st.daemonRuntime.Topics[topicID]
+	if !ok {
 		return 0
 	}
-	return st.hub.TopicRunningCount(channelID, topicID)
+	n := 0
+	for _, rt := range ts.Members {
+		if isChannelStateActive(rt.State) {
+			n++
+		}
+	}
+	return n
 }
 
 func (a *App) channelChannelRunningCount(channelID string) int {
@@ -541,23 +523,17 @@ func (a *App) channelChannelRunningCount(channelID string) int {
 	if st == nil {
 		return 0
 	}
-	if st.daemonBacked {
-		n := 0
-		for _, ch := range st.list {
-			if ch.ID != channelID {
-				continue
-			}
-			for _, top := range ch.Topics {
-				n += a.channelTopicRunningCount(channelID, top.ID)
-			}
-			return n
+	n := 0
+	for _, ch := range st.list {
+		if ch.ID != channelID {
+			continue
 		}
-		return 0
+		for _, top := range ch.Topics {
+			n += a.channelTopicRunningCount(channelID, top.ID)
+		}
+		return n
 	}
-	if st.hub == nil {
-		return 0
-	}
-	return st.hub.ChannelRunningCount(channelID)
+	return 0
 }
 
 func (a *App) channelMemberRuntime(channelID, topicID, memberID string) channels.MemberRuntime {
@@ -565,18 +541,12 @@ func (a *App) channelMemberRuntime(channelID, topicID, memberID string) channels
 	if st == nil {
 		return channels.MemberRuntime{State: channels.MemberIdle}
 	}
-	if st.daemonBacked {
-		if ts, ok := st.daemonRuntime.Topics[topicID]; ok {
-			if rt, ok := ts.Members[memberID]; ok {
-				return rt
-			}
+	if ts, ok := st.daemonRuntime.Topics[topicID]; ok {
+		if rt, ok := ts.Members[memberID]; ok {
+			return rt
 		}
-		return channels.MemberRuntime{State: channels.MemberIdle}
 	}
-	if st.hub == nil {
-		return channels.MemberRuntime{State: channels.MemberIdle}
-	}
-	return st.hub.MemberStatus(channelID, topicID, memberID)
+	return channels.MemberRuntime{State: channels.MemberIdle}
 }
 
 func (a *App) channelTopicPaused(topicID string) bool {
@@ -584,13 +554,7 @@ func (a *App) channelTopicPaused(topicID string) bool {
 	if st == nil {
 		return false
 	}
-	if st.daemonBacked {
-		return st.daemonRuntime.Topics[topicID].Paused
-	}
-	if st.hub == nil {
-		return false
-	}
-	return st.hub.IsTopicPaused(topicID)
+	return st.daemonRuntime.Topics[topicID].Paused
 }
 
 func (a *App) recomputeDaemonRunningCount() {
@@ -614,38 +578,34 @@ func (a *App) channelCancelMember(channelID, topicID, memberID string) {
 	if st == nil {
 		return
 	}
-	if st.hub != nil && (!st.daemonBacked || st.hub.MemberStatus(channelID, topicID, memberID).State != channels.MemberIdle) {
-		st.hub.CancelMember(channelID, topicID, memberID)
-	}
-	if st.daemonBacked && a.agentRPC != nil {
-		if ts, ok := st.daemonRuntime.Topics[topicID]; ok {
-			if rt, ok := ts.Members[memberID]; ok {
-				rt.State = channels.MemberIdle
-				rt.ActiveMsgID = 0
-				rt.Queued = 0
-				rt.Queue = nil
-				ts.Members[memberID] = rt
-				st.daemonRuntime.Topics[topicID] = ts
-				a.recomputeDaemonRunningCount()
-			}
-		}
-		client := a.agentRPC
-		go func() {
-			_ = client.callRPC(protocol.MethodChannelsCancelMember, map[string]any{
-				"channel_id": channelID,
-				"topic_id":   topicID,
-				"member_id":  memberID,
-			}, nil)
-			a.post(func() {
-				a.refreshDaemonRuntime()
-				a.refreshChannelsCache(channelID, topicID)
-			})
-		}()
-		st.revision++
-		a.notifyChannelsUI()
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
 		return
 	}
-	a.refreshChannelsCache(channelID, topicID)
+	if ts, ok := st.daemonRuntime.Topics[topicID]; ok {
+		if rt, ok := ts.Members[memberID]; ok {
+			rt.State = channels.MemberIdle
+			rt.ActiveMsgID = 0
+			rt.Queued = 0
+			rt.Queue = nil
+			ts.Members[memberID] = rt
+			st.daemonRuntime.Topics[topicID] = ts
+			a.recomputeDaemonRunningCount()
+		}
+	}
+	go func() {
+		_ = client.callRPC(protocol.MethodChannelsCancelMember, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   topicID,
+			"member_id":  memberID,
+		}, nil)
+		a.post(func() {
+			a.refreshDaemonRuntime()
+			a.refreshChannelsCache(channelID, topicID)
+		})
+	}()
+	st.revision++
+	a.notifyChannelsUI()
 }
 
 func (a *App) channelCancelTopic(channelID, topicID string) {
@@ -653,40 +613,36 @@ func (a *App) channelCancelTopic(channelID, topicID string) {
 	if st == nil {
 		return
 	}
-	if st.hub != nil && (!st.daemonBacked || st.hub.TopicRunningCount(channelID, topicID) > 0) {
-		st.hub.CancelTopic(channelID, topicID)
-	}
-	if st.daemonBacked && a.agentRPC != nil {
-		if st.daemonRuntime.Topics == nil {
-			st.daemonRuntime.Topics = map[string]channelTopicRuntimeSnapshot{}
-		}
-		ts := st.daemonRuntime.Topics[topicID]
-		ts.Paused = true
-		for mid, rt := range ts.Members {
-			rt.State = channels.MemberIdle
-			rt.ActiveMsgID = 0
-			rt.Queued = 0
-			rt.Queue = nil
-			ts.Members[mid] = rt
-		}
-		st.daemonRuntime.Topics[topicID] = ts
-		a.recomputeDaemonRunningCount()
-		client := a.agentRPC
-		go func() {
-			_ = client.callRPC(protocol.MethodChannelsCancelTopic, map[string]any{
-				"channel_id": channelID,
-				"topic_id":   topicID,
-			}, nil)
-			a.post(func() {
-				a.refreshDaemonRuntime()
-				a.refreshChannelsCache(channelID, topicID)
-			})
-		}()
-		st.revision++
-		a.notifyChannelsUI()
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
 		return
 	}
-	a.refreshChannelsCache(channelID, topicID)
+	if st.daemonRuntime.Topics == nil {
+		st.daemonRuntime.Topics = map[string]channelTopicRuntimeSnapshot{}
+	}
+	ts := st.daemonRuntime.Topics[topicID]
+	ts.Paused = true
+	for mid, rt := range ts.Members {
+		rt.State = channels.MemberIdle
+		rt.ActiveMsgID = 0
+		rt.Queued = 0
+		rt.Queue = nil
+		ts.Members[mid] = rt
+	}
+	st.daemonRuntime.Topics[topicID] = ts
+	a.recomputeDaemonRunningCount()
+	go func() {
+		_ = client.callRPC(protocol.MethodChannelsCancelTopic, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   topicID,
+		}, nil)
+		a.post(func() {
+			a.refreshDaemonRuntime()
+			a.refreshChannelsCache(channelID, topicID)
+		})
+	}()
+	st.revision++
+	a.notifyChannelsUI()
 }
 
 func (a *App) channelSetTopicPaused(channelID, topicID string, paused bool) {
@@ -694,32 +650,29 @@ func (a *App) channelSetTopicPaused(channelID, topicID string, paused bool) {
 	if st == nil {
 		return
 	}
-	if st.daemonBacked && a.agentRPC != nil {
-		if st.daemonRuntime.Topics == nil {
-			st.daemonRuntime.Topics = map[string]channelTopicRuntimeSnapshot{}
-		}
-		ts := st.daemonRuntime.Topics[topicID]
-		ts.Paused = paused
-		st.daemonRuntime.Topics[topicID] = ts
-		client := a.agentRPC
-		go func() {
-			_ = client.callRPC(protocol.MethodChannelsPause, map[string]any{
-				"channel_id": channelID,
-				"topic_id":   topicID,
-				"paused":     paused,
-			}, nil)
-			a.post(func() {
-				a.refreshDaemonRuntime()
-				a.refreshChannelsCache(channelID, topicID)
-			})
-		}()
-		st.revision++
-		a.notifyChannelsUI()
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
 		return
 	}
-	if st.hub != nil {
-		st.hub.SetTopicPaused(channelID, topicID, paused)
+	if st.daemonRuntime.Topics == nil {
+		st.daemonRuntime.Topics = map[string]channelTopicRuntimeSnapshot{}
 	}
+	ts := st.daemonRuntime.Topics[topicID]
+	ts.Paused = paused
+	st.daemonRuntime.Topics[topicID] = ts
+	go func() {
+		_ = client.callRPC(protocol.MethodChannelsPause, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   topicID,
+			"paused":     paused,
+		}, nil)
+		a.post(func() {
+			a.refreshDaemonRuntime()
+			a.refreshChannelsCache(channelID, topicID)
+		})
+	}()
+	st.revision++
+	a.notifyChannelsUI()
 }
 
 func (a *App) channelResetTopicMember(channelID, topicID, memberID string) {
@@ -727,25 +680,21 @@ func (a *App) channelResetTopicMember(channelID, topicID, memberID string) {
 	if st == nil {
 		return
 	}
-	if st.daemonBacked && a.agentRPC != nil {
-		client := a.agentRPC
-		go func() {
-			_ = client.callRPC(protocol.MethodChannelsResetMember, map[string]any{
-				"channel_id": channelID,
-				"topic_id":   topicID,
-				"member_id":  memberID,
-			}, nil)
-			a.post(func() {
-				a.refreshDaemonRuntime()
-				a.refreshChannelsCache(channelID, topicID)
-			})
-		}()
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
 		return
 	}
-	if st.hub != nil {
-		_ = st.hub.ResetTopicMember(channelID, topicID, memberID)
-		a.refreshChannelsCache(channelID, topicID)
-	}
+	go func() {
+		_ = client.callRPC(protocol.MethodChannelsResetMember, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   topicID,
+			"member_id":  memberID,
+		}, nil)
+		a.post(func() {
+			a.refreshDaemonRuntime()
+			a.refreshChannelsCache(channelID, topicID)
+		})
+	}()
 }
 
 func (a *App) channelClearTopic(channelID, topicID string) {
@@ -753,23 +702,20 @@ func (a *App) channelClearTopic(channelID, topicID string) {
 	if st == nil {
 		return
 	}
-	if st.daemonBacked && a.agentRPC != nil {
-		client := a.agentRPC
-		go func() {
-			_ = client.callRPC(protocol.MethodChannelsTopicClear, map[string]any{
-				"channel_id": channelID,
-				"topic_id":   topicID,
-			}, nil)
-			a.post(func() {
-				a.refreshDaemonRuntime()
-				a.refreshChannelsCache(channelID, topicID)
-			})
-		}()
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
 		return
 	}
-	if st.hub != nil {
-		_ = st.hub.ClearTopic(channelID, topicID)
-	}
+	go func() {
+		_ = client.callRPC(protocol.MethodChannelsTopicClear, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   topicID,
+		}, nil)
+		a.post(func() {
+			a.refreshDaemonRuntime()
+			a.refreshChannelsCache(channelID, topicID)
+		})
+	}()
 }
 
 func (a *App) openConfirmArchiveClear(ch channels.Channel, top channels.Topic) {
@@ -809,40 +755,32 @@ func (a *App) channelArchiveAndClearTopic(channelID, topicID, title string) {
 		return
 	}
 	title = strings.TrimSpace(title)
-	if st.daemonBacked && a.agentRPC != nil {
-		client := a.agentRPC
-		go func() {
-			var out struct {
-				Archive channels.TopicArchive `json:"archive"`
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
+		a.archiveClearToast(channels.TopicArchive{}, errChannelDaemonUnavailable)
+		return
+	}
+	go func() {
+		var out struct {
+			Archive channels.TopicArchive `json:"archive"`
+		}
+		err := client.callRPC(protocol.MethodChannelsTopicClear, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   topicID,
+			"backup":     true,
+			"title":      title,
+		}, &out)
+		a.post(func() {
+			if a.channels != st {
+				return
 			}
-			err := client.callRPC(protocol.MethodChannelsTopicClear, map[string]any{
-				"channel_id": channelID,
-				"topic_id":   topicID,
-				"backup":     true,
-				"title":      title,
-			}, &out)
-			a.post(func() {
-				if a.channels != st {
-					return
-				}
-				if err == nil {
-					a.refreshDaemonRuntime()
-					a.refreshChannelsCache(channelID, topicID)
-				}
-				a.archiveClearToast(out.Archive, err)
-			})
-		}()
-		return
-	}
-	if st.hub == nil {
-		a.archiveClearToast(channels.TopicArchive{}, fmt.Errorf("channel store is not ready"))
-		return
-	}
-	arc, err := st.hub.ArchiveAndClearTopic(channelID, topicID, title)
-	if err == nil {
-		a.refreshChannelsCache(channelID, topicID)
-	}
-	a.archiveClearToast(arc, err)
+			if err == nil {
+				a.refreshDaemonRuntime()
+				a.refreshChannelsCache(channelID, topicID)
+			}
+			a.archiveClearToast(out.Archive, err)
+		})
+	}()
 }
 
 func (a *App) openChannelArchivesModal(ch channels.Channel) {
@@ -912,21 +850,14 @@ func (a *App) loadChannelArchiveList(channelID string, autoSelect bool) {
 			a.loadChannelArchiveDetail(st.archiveModalSelectedID)
 		}
 	}
-	if st.daemonBacked && a.agentRPC != nil {
-		client := a.agentRPC
-		go func() {
-			var list []channels.TopicArchive
-			err := client.callRPC(protocol.MethodChannelsArchivesList, map[string]any{"channel_id": channelID}, &list)
-			a.post(func() { apply(list, err) })
-		}()
+	if !a.channelStoreReady() {
+		apply(nil, errChannelDaemonUnavailable)
 		return
 	}
-	if st.store == nil {
-		apply(nil, fmt.Errorf("channel store is not ready"))
-		return
-	}
-	list, err := st.store.ListTopicArchives(channelID)
-	apply(list, err)
+	go func() {
+		list, err := a.channelGW().ListTopicArchives(channelID)
+		a.post(func() { apply(list, err) })
+	}()
 }
 
 func (a *App) loadChannelArchiveDetail(archiveID string) {
@@ -936,45 +867,29 @@ func (a *App) loadChannelArchiveDetail(archiveID string) {
 	}
 	channelID := st.archiveModalChannelID
 	st.archiveModalDetailLoad = true
-	if st.daemonBacked && a.agentRPC != nil {
+	apply := func(arc channels.TopicArchive, err error) {
+		if a.channels != st || st.archiveModalChannelID != channelID || st.archiveModalSelectedID != archiveID {
+			return
+		}
+		st.archiveModalDetailLoad = false
+		if err != nil {
+			st.archiveModalErr = err.Error()
+			st.archiveModalDetail = nil
+		} else {
+			st.archiveModalErr = ""
+			st.archiveModalDetail = &arc
+		}
 		a.notifyChannelsUI()
-		client := a.agentRPC
-		go func() {
-			var arc channels.TopicArchive
-			err := client.callRPC(protocol.MethodChannelsArchiveGet, map[string]any{"archive_id": archiveID}, &arc)
-			a.post(func() {
-				if a.channels != st || st.archiveModalChannelID != channelID || st.archiveModalSelectedID != archiveID {
-					return
-				}
-				st.archiveModalDetailLoad = false
-				if err != nil {
-					st.archiveModalErr = err.Error()
-					st.archiveModalDetail = nil
-				} else {
-					st.archiveModalErr = ""
-					st.archiveModalDetail = &arc
-				}
-				a.notifyChannelsUI()
-			})
-		}()
-		return
 	}
-	st.archiveModalDetailLoad = false
-	if st.store == nil {
-		st.archiveModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
-		st.archiveModalDetail = nil
-		a.notifyChannelsUI()
+	if !a.channelStoreReady() {
+		apply(channels.TopicArchive{}, errChannelDaemonUnavailable)
 		return
-	}
-	arc, err := st.store.GetTopicArchive(archiveID)
-	if err != nil {
-		st.archiveModalErr = err.Error()
-		st.archiveModalDetail = nil
-	} else {
-		st.archiveModalErr = ""
-		st.archiveModalDetail = &arc
 	}
 	a.notifyChannelsUI()
+	go func() {
+		arc, err := a.channelGW().GetTopicArchive(archiveID)
+		a.post(func() { apply(arc, err) })
+	}()
 }
 
 func (a *App) applyChannelArchiveDeleted(channelID, archiveID string) {
@@ -1012,64 +927,48 @@ func (a *App) deleteChannelArchive(archiveID string) {
 		return
 	}
 	channelID := st.archiveModalChannelID
-	if st.daemonBacked && a.agentRPC != nil {
-		client := a.agentRPC
-		go func() {
-			err := client.callRPC(protocol.MethodChannelsArchiveDelete, map[string]any{"archive_id": archiveID}, nil)
-			a.post(func() {
-				if a.channels != st {
-					return
-				}
-				if err != nil {
-					st.archiveModalErr = err.Error()
-					st.archiveConfirmDeleteID = ""
-					a.notifyChannelsUI()
-					return
-				}
-				a.applyChannelArchiveDeleted(channelID, archiveID)
-			})
-		}()
-		return
-	}
-	if st.store == nil {
-		st.archiveModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
+	if !a.channelStoreReady() {
+		st.archiveModalErr = errChannelDaemonUnavailable.Error()
 		st.archiveConfirmDeleteID = ""
 		a.notifyChannelsUI()
 		return
 	}
-	deletedChannelID, err := st.store.DeleteTopicArchive(archiveID)
-	if err != nil {
-		st.archiveModalErr = err.Error()
-		st.archiveConfirmDeleteID = ""
-		a.notifyChannelsUI()
-		return
-	}
-	if deletedChannelID != "" {
-		channelID = deletedChannelID
-	}
-	a.applyChannelArchiveDeleted(channelID, archiveID)
+	go func() {
+		deletedChannelID, err := a.channelGW().DeleteTopicArchive(archiveID)
+		a.post(func() {
+			if a.channels != st {
+				return
+			}
+			if err != nil {
+				st.archiveModalErr = err.Error()
+				st.archiveConfirmDeleteID = ""
+				a.notifyChannelsUI()
+				return
+			}
+			if deletedChannelID != "" {
+				channelID = deletedChannelID
+			}
+			a.applyChannelArchiveDeleted(channelID, archiveID)
+		})
+	}()
 }
 
 func (a *App) channelDeleteMessage(channelID, topicID string, msgID int64) error {
-	st := a.channels
-	if st == nil {
-		return nil
+	if a.channels == nil {
+		return errChannelDaemonUnavailable
 	}
-	if st.daemonBacked && a.agentRPC != nil {
-		err := a.agentRPC.callRPC(protocol.MethodChannelsDeleteMessage, map[string]any{
-			"channel_id": channelID,
-			"topic_id":   topicID,
-			"message_id": msgID,
-		}, nil)
-		if err == nil {
-			a.refreshDaemonRuntime()
-		}
-		return err
+	if a.agentRPC == nil || a.daemonUnavailable {
+		return errChannelDaemonUnavailable
 	}
-	if st.hub == nil {
-		return nil
+	err := a.agentRPC.callRPC(protocol.MethodChannelsDeleteMessage, map[string]any{
+		"channel_id": channelID,
+		"topic_id":   topicID,
+		"message_id": msgID,
+	}, nil)
+	if err == nil {
+		a.refreshDaemonRuntime()
 	}
-	return st.hub.DeleteMessage(channelID, topicID, msgID)
+	return err
 }
 
 func (a *App) channelQueuePromote(channelID, topicID, memberID, itemID string) {
@@ -1077,26 +976,22 @@ func (a *App) channelQueuePromote(channelID, topicID, memberID, itemID string) {
 	if st == nil {
 		return
 	}
-	if st.daemonBacked && a.agentRPC != nil {
-		client := a.agentRPC
-		go func() {
-			_ = client.callRPC(protocol.MethodChannelsQueuePromote, map[string]any{
-				"channel_id": channelID,
-				"topic_id":   topicID,
-				"member_id":  memberID,
-				"item_id":    itemID,
-			}, nil)
-			a.post(func() {
-				a.refreshDaemonRuntime()
-				a.refreshChannelsCache(channelID, topicID)
-			})
-		}()
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
 		return
 	}
-	if st.hub != nil {
-		st.hub.PromoteQueued(channelID, topicID, memberID, itemID)
-		a.refreshChannelsCache(channelID, topicID)
-	}
+	go func() {
+		_ = client.callRPC(protocol.MethodChannelsQueuePromote, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   topicID,
+			"member_id":  memberID,
+			"item_id":    itemID,
+		}, nil)
+		a.post(func() {
+			a.refreshDaemonRuntime()
+			a.refreshChannelsCache(channelID, topicID)
+		})
+	}()
 }
 
 func (a *App) channelQueueRemove(channelID, topicID, memberID, itemID string) {
@@ -1104,62 +999,49 @@ func (a *App) channelQueueRemove(channelID, topicID, memberID, itemID string) {
 	if st == nil {
 		return
 	}
-	if st.daemonBacked && a.agentRPC != nil {
-		client := a.agentRPC
-		go func() {
-			_ = client.callRPC(protocol.MethodChannelsQueueRemove, map[string]any{
-				"channel_id": channelID,
-				"topic_id":   topicID,
-				"member_id":  memberID,
-				"item_id":    itemID,
-			}, nil)
-			a.post(func() {
-				a.refreshDaemonRuntime()
-				a.refreshChannelsCache(channelID, topicID)
-			})
-		}()
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
 		return
 	}
-	if st.hub != nil {
-		st.hub.RemoveQueued(channelID, topicID, memberID, itemID)
-		a.refreshChannelsCache(channelID, topicID)
-	}
+	go func() {
+		_ = client.callRPC(protocol.MethodChannelsQueueRemove, map[string]any{
+			"channel_id": channelID,
+			"topic_id":   topicID,
+			"member_id":  memberID,
+			"item_id":    itemID,
+		}, nil)
+		a.post(func() {
+			a.refreshDaemonRuntime()
+			a.refreshChannelsCache(channelID, topicID)
+		})
+	}()
 }
 
 func (a *App) channelRemoveWorktree(topicID, memberID string, force bool) error {
-	st := a.channels
-	if st == nil {
-		return nil
+	if a.channels == nil {
+		return errChannelDaemonUnavailable
 	}
-	if st.daemonBacked && a.agentRPC != nil {
-		return a.agentRPC.callRPC(protocol.MethodChannelsRemoveWorktree, map[string]any{
-			"topic_id":  topicID,
-			"member_id": memberID,
-			"force":     force,
-		}, nil)
+	if a.agentRPC == nil || a.daemonUnavailable {
+		return errChannelDaemonUnavailable
 	}
-	if st.hub == nil {
-		return nil
-	}
-	return st.hub.RemoveTopicWorktree(context.Background(), topicID, memberID, force)
+	return a.agentRPC.callRPC(protocol.MethodChannelsRemoveWorktree, map[string]any{
+		"topic_id":  topicID,
+		"member_id": memberID,
+		"force":     force,
+	}, nil)
 }
 
 // recordChannelSessionID remembers a provider session ID owned by a channel
-// member both in memory and in channels.db so Agent views exclude it immediately.
+// member in the in-memory exclusion cache so Agent views hide it immediately.
+// The daemon owns the channels database and excludes these IDs on its side.
 func (a *App) recordChannelSessionID(sessionID string) {
 	id := strings.TrimSpace(sessionID)
 	if id == "" || a.channels == nil {
 		return
 	}
-	if !a.rememberChannelSessionID(id) {
-		return
-	}
-	if store := a.channels.store; store != nil {
-		_ = store.RecordKnownSessionID(id)
-	}
+	a.rememberChannelSessionID(id)
 }
 
-// rememberChannelSessionID updates only the in-memory exclusion cache.
 func (a *App) rememberChannelSessionID(sessionID string) bool {
 	id := strings.TrimSpace(sessionID)
 	if id == "" || a.channels == nil {
@@ -1257,18 +1139,19 @@ func (a *App) ensureChannelsLoaded() {
 
 func (a *App) refreshChannelsCache(channelID, topicID string) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
-	list, err := st.store.ListChannels()
+	gw := a.channelGW()
+	list, err := gw.ListChannels()
 	if err != nil {
 		return
 	}
 	st.list = list
-	if previews, pErr := st.store.ListChannelPreviews(); pErr == nil {
+	if previews, pErr := gw.ChannelPreviews(); pErr == nil {
 		st.channelPreviews = previews
 	}
-	if previews, tErr := st.store.TopicPreviews(context.Background()); tErr == nil {
+	if previews, tErr := gw.TopicPreviews(context.Background()); tErr == nil {
 		st.topicPreviews = previews
 	}
 	st.revision++
@@ -1276,7 +1159,7 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 	defer func() {
 		a.syncChannelTimeline()
 	}()
-	if ids, err := st.store.ListKnownSessionIDs(); err == nil {
+	if ids, err := gw.KnownSessionIDs(); err == nil {
 		st.sessMu.Lock()
 		if st.knownSessions == nil {
 			st.knownSessions = map[string]bool{}
@@ -1285,6 +1168,9 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 			st.knownSessions[id] = true
 		}
 		st.sessMu.Unlock()
+	}
+	if profiles, pErr := gw.ListMemberProfiles(); pErr == nil {
+		st.profiles = profiles
 	}
 
 	// Ensure activeID points to an existing channel.
@@ -1307,6 +1193,25 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 	// Only scan skills for the active channel, and never cold-boot a detached
 	// remote host just to refresh its folder skill catalog.
 	if activeCh != nil {
+		validTopics := make(map[string]bool, len(activeCh.Topics))
+		for _, top := range activeCh.Topics {
+			validTopics[top.ID] = true
+		}
+		for topicID := range st.quotedMsgs {
+			if !validTopics[topicID] {
+				delete(st.quotedMsgs, topicID)
+			}
+		}
+		for key := range st.quotedMissing {
+			if idx := strings.LastIndexByte(key, ':'); idx < 0 || !validTopics[key[:idx]] {
+				delete(st.quotedMissing, key)
+			}
+		}
+		for key := range st.quotedFetching {
+			if idx := strings.LastIndexByte(key, ':'); idx < 0 || !validTopics[key[:idx]] {
+				delete(st.quotedFetching, key)
+			}
+		}
 		for _, m := range activeCh.Members {
 			if !m.Enabled {
 				continue
@@ -1329,9 +1234,9 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 		if _, ok := activeCh.TopicByID(st.activeTopicID); !ok {
 			if len(activeCh.Topics) > 0 {
 				st.activeTopicID = activeCh.Topics[0].ID
-			} else if tid, err := st.store.DefaultTopicID(activeCh.ID); err == nil {
+			} else if tid, err := gw.DefaultTopicID(activeCh.ID); err == nil {
 				st.activeTopicID = tid
-				if refreshed, err := st.store.GetChannel(activeCh.ID); err == nil {
+				if refreshed, err := gw.GetChannel(activeCh.ID); err == nil {
 					for i := range st.list {
 						if st.list[i].ID == activeCh.ID {
 							st.list[i] = refreshed
@@ -1356,9 +1261,17 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 	st.savedMessages = nil
 	if activeCh != nil && !activeCh.IsDM() {
 		if activeCh.KnowledgeCount > 0 {
-			st.savedMessages, _ = st.store.SavedMessageIDs(activeCh.ID)
+			st.savedMessages, _ = gw.SavedMessageIDs(activeCh.ID)
+			if items, kErr := gw.ListChannelKnowledge(activeCh.ID, false); kErr == nil {
+				if st.knowledgeByChannel == nil {
+					st.knowledgeByChannel = map[string][]channels.KnowledgeItem{}
+				}
+				st.knowledgeByChannel[activeCh.ID] = items
+			}
+		} else {
+			delete(st.knowledgeByChannel, activeCh.ID)
 		}
-		if sums, sErr := st.store.ListThreadSummaries(activeCh.ID); sErr == nil {
+		if sums, sErr := gw.ListThreadSummaries(activeCh.ID); sErr == nil {
 			if st.threadSummaries == nil {
 				st.threadSummaries = map[string]map[int64]channels.ThreadSummary{}
 			}
@@ -1417,17 +1330,18 @@ func (a *App) onChannelHubEvent(ev channels.ChangeEvent) {
 				return
 			}
 			a.refreshTopicMessages(ev.TopicID)
-			if ev.Kind == channels.ChangeMessage && st.store != nil {
-				if previews, err := st.store.ListChannelPreviews(); err == nil {
+			if ev.Kind == channels.ChangeMessage && a.channelStoreReady() {
+				gw := a.channelGW()
+				if previews, err := gw.ChannelPreviews(); err == nil {
 					st.channelPreviews = previews
 				}
-				if topicPreviews, err := st.store.TopicPreviews(context.Background()); err == nil {
+				if topicPreviews, err := gw.TopicPreviews(context.Background()); err == nil {
 					st.topicPreviews = topicPreviews
 				}
 				if ev.ChannelID != "" {
 					for i := range st.list {
 						if st.list[i].ID == ev.ChannelID && st.list[i].HiddenInAll {
-							if updated, err := st.store.GetChannel(ev.ChannelID); err == nil {
+							if updated, err := gw.GetChannel(ev.ChannelID); err == nil {
 								st.list[i].HiddenInAll = updated.HiddenInAll
 							}
 							break
@@ -1632,53 +1546,74 @@ func (a *App) applyChannelStreamDeltas(batch []channels.ChangeEvent) {
 
 func (a *App) refreshTopicMessages(targetTopic string) {
 	st := a.channels
-	if st == nil || st.store == nil || targetTopic == "" || isDraftTopicID(targetTopic) {
+	if st == nil || !a.channelStoreReady() || targetTopic == "" || isDraftTopicID(targetTopic) {
 		return
 	}
 	if st.pendingByTopic == nil {
 		st.pendingByTopic = map[string]int{}
 	}
-	st.pendingByTopic[targetTopic], _ = st.store.PendingCount(targetTopic)
-	if syncMap, _, latestMsgID, err := st.store.ListTopicMemberSync(targetTopic); err == nil {
+	state, err := a.channelGW().TopicState(targetTopic, channelPageSize)
+	if err != nil {
+		return
+	}
+	st.pendingByTopic[targetTopic] = state.PendingCount
+	if state.Sync != nil || state.Latest != 0 {
 		if st.memberSync == nil {
 			st.memberSync = map[string]map[string]channels.TopicMemberSync{}
 		}
 		if st.topicPubLatest == nil {
 			st.topicPubLatest = map[string]int64{}
 		}
-		st.memberSync[targetTopic] = syncMap
-		st.topicPubLatest[targetTopic] = latestMsgID
+		st.memberSync[targetTopic] = state.Sync
+		st.topicPubLatest[targetTopic] = state.Latest
 	}
-	if msgs, err := st.store.ListTopicMessages(targetTopic, channelPageSize+1); err == nil {
-		if st.older == nil {
-			st.older = make(map[string]bool)
+	if st.older == nil {
+		st.older = make(map[string]bool)
+	}
+	st.older[targetTopic] = state.Older
+	msgs := state.Messages
+	if len(msgs) == 0 {
+		st.clearHistory(targetTopic)
+	}
+	old := st.messages[targetTopic]
+	changed := len(old) != len(msgs)
+	if !changed {
+		for i, m := range msgs {
+			if m.ID != old[i].ID || m.Status != old[i].Status {
+				changed = true
+				break
+			}
 		}
-		st.older[targetTopic] = len(msgs) > channelPageSize
-		if st.older[targetTopic] {
-			msgs = msgs[1:]
+	}
+	preheated := false
+	if targetTopic == st.activeTopicID {
+		if st.dock.topicID != targetTopic || changed {
+			a.loadTopicWork(targetTopic)
 		}
-		if len(msgs) == 0 {
-			st.clearHistory(targetTopic)
-		}
-
-		if targetTopic == st.activeTopicID {
-			old := st.messages[targetTopic]
-			changed := st.dock.topicID != targetTopic || len(old) != len(msgs)
-			if !changed {
-				for i, m := range msgs {
-					if m.ID != old[i].ID || m.Status != old[i].Status {
-						changed = true
-						break
-					}
+	} else if targetTopic == st.threadTopicID {
+		if changed || st.artifactsByTopic[targetTopic] == nil {
+			if arts, aErr := a.channelGW().Artifacts(targetTopic, false); aErr == nil {
+				if st.artifactsByTopic == nil {
+					st.artifactsByTopic = map[string][]channels.Artifact{}
 				}
-			}
-			if changed {
-				a.loadTopicWork(targetTopic)
+				st.artifactsByTopic[targetTopic] = arts
+				preheated = true
 			}
 		}
-		st.messages[targetTopic] = msgs
-		a.resolveBiliHistory(targetTopic, msgs)
 	}
+	// Negative message caches are stale once the message shows up in a page.
+	if len(st.quotedMissing) > 0 || len(st.parentMissing) > 0 {
+		for _, m := range msgs {
+			delete(st.quotedMissing, targetTopic+":"+itoa64(m.ID))
+			delete(st.parentMissing, m.ID)
+		}
+	}
+	st.messages[targetTopic] = msgs
+	if preheated {
+		st.revision++
+		a.notifyChannelsUI()
+	}
+	a.resolveBiliHistory(targetTopic, msgs)
 }
 
 func (a *App) activeChannelID() string {
@@ -1769,8 +1704,8 @@ func (a *App) selectChannel(channelID string) {
 		}
 		if main, ok := ch.MainTopic(); ok {
 			targetTopicID = main.ID
-		} else if !ch.IsDM() && st.store != nil {
-			if ensured, err := st.store.EnsureMainTopic(ch.ID); err == nil {
+		} else if !ch.IsDM() && a.channelStoreReady() {
+			if ensured, err := a.channelGW().EnsureMainTopic(ch.ID); err == nil {
 				targetTopicID = ensured.ID
 			}
 		} else if len(ch.Topics) > 0 {
@@ -1831,13 +1766,7 @@ func (a *App) channelRunningCount() int {
 	if a.channels == nil {
 		return 0
 	}
-	if a.channels.daemonBacked {
-		return a.channels.daemonRuntime.RunningCount
-	}
-	if a.channels.hub == nil {
-		return 0
-	}
-	return a.channels.hub.RunningCount()
+	return a.channels.daemonRuntime.RunningCount
 }
 
 func (a *App) channelPendingApprovals() []channelPendingApproval {
@@ -1989,24 +1918,6 @@ func (a *App) channelSession(channelID, topicID, memberID, remote string) *chann
 	return s
 }
 
-// clientSupportsContextEngine asks the executing daemon whether it understands
-// the built-in context engine capability before routing a session to it.
-func clientSupportsContextEngine(client *agentClient) bool {
-	if client == nil {
-		return false
-	}
-	var desc protocol.DescribeResult
-	if err := client.callRPC("describe", map[string]any{}, &desc); err != nil {
-		return false
-	}
-	for _, cap := range desc.Capabilities {
-		if cap == "context.engine" {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *App) channelClientForRemote(remote string) (*agentClient, *remoteBackend, error) {
 	remote = strings.TrimSpace(remote)
 	if remote == "" {
@@ -2029,423 +1940,15 @@ func (a *App) channelClientForRemote(remote string) (*agentClient, *remoteBacken
 	return b.agent, b, nil
 }
 
-// Keep start, cancel and close in dispatch order for each session key.
-// A slow SSH operation must not serialize unrelated members or block the UI.
-func (st *channelsState) queueMemberRPC(key string, run func()) {
-	st.sessMu.Lock()
-	if st.rpcTail == nil {
-		st.rpcTail = make(map[string]chan struct{})
-	}
-	prev := st.rpcTail[key]
-	done := make(chan struct{})
-	st.rpcTail[key] = done
-	st.sessMu.Unlock()
-	go func() {
-		if prev != nil {
-			<-prev
-		}
-		run()
-		st.sessMu.Lock()
-		if st.rpcTail[key] == done {
-			delete(st.rpcTail, key)
-		}
-		close(done)
-		st.sessMu.Unlock()
-	}()
-}
-
-func (d *appChannelDriver) NonGitDirectory(ctx context.Context, remote, dir string) bool {
-	client, _, err := d.app.channelClientForRemote(remote)
-	if err != nil || client == nil {
-		return false
-	}
-	var result struct{}
-	err = client.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": dir}, &result)
-	return channels.WorktreeListError(err) == channels.ErrNotGitRepo
-}
-
-// EnsureWorktree provisions an isolated git worktree on the executing host
-// using the daemon's existing workspaces.list / workspaces.create RPCs.
-func (d *appChannelDriver) EnsureWorktree(_ context.Context, remote, repoDir, topicID, memberHandle string) (string, string, string, error) {
-	a := d.app
-	client, _, err := a.channelClientForRemote(remote)
-	if err != nil {
-		return "", "", "", err
-	}
-	if client == nil {
-		return "", "", "", fmt.Errorf("channel client unavailable")
-	}
-	var wtList struct {
-		Worktrees []struct {
-			Path   string `json:"path"`
-			Branch string `json:"branch"`
-		} `json:"worktrees"`
-	}
-	if err := client.callRPC(protocol.MethodWorkspacesList, map[string]any{"directory": repoDir}, &wtList); err != nil {
-		return "", "", "", channels.WorktreeListError(err)
-	}
-	if len(wtList.Worktrees) == 0 {
-		return "", "", "", fmt.Errorf("empty worktree list")
-	}
-	repoRoot := wtList.Worktrees[0].Path
-	if strings.TrimSpace(repoRoot) == "" {
-		repoRoot = repoDir
-	}
-	shortTopic := channels.SanitizeWorktreeToken(topicID)
-	token := channels.SanitizeWorktreeToken(memberHandle)
-	wtPath := filepath.Join(repoRoot, ".codebay-worktrees", shortTopic+"-"+token)
-	branch := "cb/" + shortTopic + "/" + token
-	for _, existing := range wtList.Worktrees {
-		if filepath.Clean(existing.Path) == filepath.Clean(wtPath) {
-			if existing.Branch != branch {
-				return "", "", "", fmt.Errorf("%w: %s is checked out on %q, want %q", gitwrite.ErrPathExists, wtPath, existing.Branch, branch)
-			}
-			return repoRoot, wtPath, branch, nil
-		}
-	}
-	var added struct {
-		RepositoryRoot string `json:"RepositoryRoot"`
-		Path           string `json:"Path"`
-		Branch         string `json:"Branch"`
-	}
-	if err := client.callRPC("workspaces.create", map[string]any{
-		"repository_root": repoRoot,
-		"path":            wtPath,
-		"branch":          branch,
-	}, &added); err != nil {
-		return "", "", "", err
-	}
-	if added.Path != "" {
-		wtPath = added.Path
-	}
-	if added.Branch != "" {
-		branch = added.Branch
-	}
-	if added.RepositoryRoot != "" {
-		repoRoot = added.RepositoryRoot
-	}
-	return repoRoot, wtPath, branch, nil
-}
-
-// RemoveWorktree plans and applies a worktree removal via gitwriteapi RPCs.
-func (d *appChannelDriver) RemoveWorktree(_ context.Context, remote, repoRoot, worktreePath string, force bool) error {
-	client, _, err := d.app.channelClientForRemote(remote)
-	if err != nil || client == nil {
-		return err
-	}
-	var plan struct {
-		Token string `json:"token"`
-	}
-	if err := client.callRPC("workspaces.remove.plan", map[string]any{
-		"repository_root": repoRoot,
-		"path":            worktreePath,
-		"force":           force,
-	}, &plan); err != nil {
-		return err
-	}
-	if plan.Token == "" {
-		return fmt.Errorf("remove worktree plan returned empty token")
-	}
-	return client.callRPC("git.plan.apply", map[string]any{"token": plan.Token}, nil)
-}
-
-// SendTurn launches or reuses the member's topic-scoped ACP session on its
-// configured local or remote daemon and dispatches the formatted group prompt.
-func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest) error {
-	a := d.app
-	if req.ResumeSessionID != "" {
-		a.recordChannelSessionID(req.ResumeSessionID)
-	}
-	st := a.channels
-	hub := st.hub
-	effectiveCwd := strings.TrimSpace(req.EffectiveWorkDir)
-	if effectiveCwd == "" {
-		effectiveCwd = req.Member.WorkDir
-	}
-	current := func() bool { return hub.IsActiveAttempt(req.SessionKey, req.Attempt) }
-	fail := func(err error) {
-		hub.FailAttempt(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Attempt, err.Error())
-	}
-	sess := a.channelSession(req.Channel.ID, req.Topic.ID, req.Member.ID, req.Member.Remote)
-	st.sessMu.Lock()
-	cwdChanged := sess.started && sess.cwd != "" && filepath.Clean(sess.cwd) != filepath.Clean(effectiveCwd)
-	biliChanged := sess.started && sess.billionContext != req.Member.BillionContext
-	sess.attempt = req.Attempt
-	sess.agentKind = req.Member.AgentKind
-	sess.lastError = ""
-	st.sessMu.Unlock()
-
-	resetSession := req.ResetSession || cwdChanged || biliChanged
-	effectiveResume := req.ResumeSessionID
-	if resetSession {
-		effectiveResume = ""
-	}
-	var contextEngine string
-	if req.Member.BillionContext {
-		if effectiveResume != "" {
-			if req.ResumeContextEngine != "" && !acpservice.ValidContextEngine(req.ResumeContextEngine) {
-				fail(fmt.Errorf("%s", t("已有会话记录的上下文引擎无效，无法安全续接；请重置会话后重试。", "The recorded context engine for this session is invalid; reset the session and retry.")))
-				return nil
-			}
-			contextEngine = acpservice.ResolveChannelContextEngine(true, effectiveResume, req.ResumeContextEngine, "")
-		} else {
-			values := a.settingsValuesForHost(req.Member.Remote)
-			if values == nil {
-				fail(fmt.Errorf("%s", t("尚未读取到执行端设置，无法确定上下文引擎；请先刷新机器设置后重试。", "The executor settings are not loaded, so the context engine cannot be determined; refresh the machine settings and retry.")))
-				return nil
-			}
-			contextEngine = acpservice.ResolveChannelContextEngine(true, "", "", acpservice.ContextEngineFromValues(values))
-		}
-	}
-	compactPercent := req.Member.CompactPercent
-	if req.Member.BillionContext {
-		compactPercent = 0
-	}
-
-	// Inline base64 rides the RPC to local and remote daemons alike; the daemon
-	// falls back to a temp resource_link when the agent lacks image capability.
-	atts := make([]map[string]any, 0, len(req.Images))
-	for _, img := range req.Images {
-		atts = append(atts, map[string]any{"mime_type": img.MimeType, "data": img.Data})
-	}
-
-	st.queueMemberRPC(req.SessionKey, func() {
-		if !current() {
-			return
-		}
-		client, backend, err := a.channelClientForRemote(req.Member.Remote)
-		if err != nil {
-			fail(err)
-			return
-		}
-		if contextEngine == acpservice.ContextEngineBuiltin && !clientSupportsContextEngine(client) {
-			fail(fmt.Errorf("%s", t("执行端 CodeBay 后台服务版本过旧，不支持内置上下文引擎，请先升级。", "The CodeBay background service on the executing host is too old for the built-in context engine. Upgrade it first.")))
-			return
-		}
-
-		if !current() {
-			return
-		}
-		remote := req.Member.Remote
-		client.MCP.Bind(req.SessionKey, func(t channelmcp.Ticket, c channelmcp.Call) channelmcp.Result { return hub.ChannelTool(remote, t, c) })
-		if resetSession {
-			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
-		} else {
-			st.sessMu.Lock()
-			sess.turnBase = len(sess.entries)
-			sess.turnRunning = false
-			st.sessMu.Unlock()
-
-			var out map[string]any
-			promptParams := map[string]any{
-				"id":                  req.SessionKey,
-				"text":                req.Prompt,
-				"channel_attempt":     req.Attempt,
-				"channel_turn":        req.MessageID,
-				"compact_percent":     compactPercent,
-				"attachments":         atts,
-				"member_auto_approve": req.Member.AutoApprove,
-			}
-			if req.ReadOnly {
-				promptParams["turn_policies"] = channels.ReadOnlyTurnPolicies(req.Member.Remote)
-			}
-			if err := client.callRPC(protocol.MethodAgentPrompt, promptParams, &out); err == nil {
-				if !current() {
-					return
-				}
-				st.sessMu.Lock()
-				sess.started = true
-				sess.cwd = effectiveCwd
-				st.sessMu.Unlock()
-				return
-			} else if e, ok := err.(*protocol.Error); ok && e.Code == protocol.CodeBusy {
-				fail(err)
-				return
-			}
-			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
-		}
-
-		agent, err := launch.Builtin(launch.Kind(req.Member.AgentKind))
-		if err != nil {
-			fail(err)
-			return
-		}
-		synthProject := projects.Project{
-			ID:     "ch:" + req.Channel.ID,
-			Name:   req.Channel.ProjectKey,
-			Path:   effectiveCwd,
-			Remote: req.Member.Remote,
-		}
-		settingsVal := a.agentSettingsFor(synthProject, string(agent.Kind))
-		launchReq := a.launchRequest(agent, synthProject, effectiveCwd)
-
-		var argv []string
-		if req.Member.Remote != "" {
-			resolved, err := a.resolveRemoteACP(backend, launchReq)
-			if err != nil {
-				fail(err)
-				return
-			}
-			argv = resolved
-		} else {
-			argv, err = agent.ACPCommand(settingsVal)
-			if err != nil {
-				fail(err)
-				return
-			}
-		}
-
-		st.sessMu.Lock()
-		sess.entries = nil
-		sess.turnBase = 0
-		sess.started = true
-		sess.cwd = effectiveCwd
-		sess.billionContext = req.Member.BillionContext
-		sess.lastStatus = acpservice.StatusStarting
-		sess.usageUsed, sess.usageSize, sess.compactions = 0, 0, 0
-		sess.usageCost = nil
-		sess.lastError = ""
-		sess.turnRunning = false
-		sess.request = nil
-		sess.elicit = nil
-		st.sessMu.Unlock()
-
-		if !current() {
-			return
-		}
-		var initialPerm *acpservice.PendingPermission
-		if req.Member.PermissionMode != "" {
-			initialPerm = &acpservice.PendingPermission{Kind: "mode", Value: req.Member.PermissionMode}
-		} else if pref, ok := a.loadPermissionPref(req.Member.Remote, string(agent.Kind)); ok && pref.Kind != "auto_approve" && !req.Member.AutoApprove {
-			initialPerm = pref
-		}
-
-		params := map[string]any{
-			"id":              req.SessionKey,
-			"project_id":      synthProject.ID,
-			"agent":           string(agent.Kind),
-			"cwd":             effectiveCwd,
-			"argv":            argv,
-			"title":           fmt.Sprintf("#%s / %s · %s", req.Channel.Name, req.Topic.Title, req.Member.Label()),
-			"prompt":          req.Prompt,
-			"channel_attempt": req.Attempt,
-			"channel_turn":    req.MessageID,
-			"compact_percent": compactPercent,
-			"billion_context": req.Member.BillionContext,
-			"remote_channel":  req.Member.Remote != "",
-			"attachments":     atts,
-			"resume":          effectiveResume,
-			"restore":         false,
-			"auto_approve":    req.Member.AutoApprove,
-			"version":         "1",
-		}
-		if contextEngine != "" {
-			params["context_engine"] = contextEngine
-		}
-		if initialPerm != nil {
-			params["initial_permission"] = initialPerm
-		}
-		if req.Member.Remote == "" {
-			params["env"] = a.proxyEnvironment()
-		}
-		if req.Member.Model != "" {
-			params["model"] = req.Member.Model
-		}
-		if req.Member.ThoughtLevel != "" {
-			params["thought_level"] = req.Member.ThoughtLevel
-		}
-		// The daemon on the executing machine enforces the channel's rules; the
-		// window only sends the ones written for that machine.
-		if rules := memberPolicies(req.Channel, req.Member); len(rules) > 0 {
-			params["policies"] = rules
-			params["policy_host"] = req.Member.Remote
-		}
-		if req.ReadOnly {
-			params["turn_policies"] = channels.ReadOnlyTurnPolicies(req.Member.Remote)
-			if _, ok := params["policy_host"]; !ok {
-				params["policy_host"] = req.Member.Remote
-			}
-		}
-		var out map[string]any
-		if err := client.callRPC(protocol.MethodAgentStart, params, &out); err != nil {
-			st.sessMu.Lock()
-			sess.started = false
-			sess.lastStatus = acpservice.StatusFailed
-			sess.lastError = err.Error()
-			st.sessMu.Unlock()
-			fail(err)
-		}
-	})
-	return nil
-}
-
-func (d *appChannelDriver) CancelMember(channelID, topicID, memberID string) {
-	a := d.app
-	a.channels.queueMemberRPC(channels.SessionKey(channelID, topicID, memberID), func() { a.cancelChannelMemberRPC(channelID, topicID, memberID) })
-}
-
-// InterruptMember cancels the member's turn synchronously so a promoted
-// follow-up cannot race ahead of the cancel request.
-func (d *appChannelDriver) InterruptMember(channelID, topicID, memberID string) {
-	d.app.cancelChannelMemberRPC(channelID, topicID, memberID)
-}
-
-func (a *App) cancelChannelMemberRPC(channelID, topicID, memberID string) {
-	if a.channels == nil {
-		return
-	}
-	key := channels.SessionKey(channelID, topicID, memberID)
-	a.channels.sessMu.Lock()
-	sess := a.channels.sessions[key]
-	remote := ""
-	if sess != nil {
-		remote = sess.remote
-		sess.request = nil
-		sess.elicit = nil
-	}
-	a.channels.sessMu.Unlock()
-
-	client, _, err := a.channelClientForRemote(remote)
-	if err != nil || client == nil {
-		return
-	}
-	_ = client.callRPC(protocol.MethodAgentCancel, map[string]any{"id": key}, nil)
-}
-
-func (d *appChannelDriver) CloseMember(channelID, topicID, memberID string) {
-	a := d.app
-	if a.channels == nil {
-		return
-	}
-	key := channels.SessionKey(channelID, topicID, memberID)
-	resetKey := topicID + ":" + memberID
-	a.channels.sessMu.Lock()
-	sess := a.channels.sessions[key]
-	remote := ""
-	if sess != nil {
-		remote = sess.remote
-		delete(a.channels.sessions, key)
-		if a.channels.memberResets == nil {
-			a.channels.memberResets = map[string]int{}
-		}
-		a.channels.memberResets[resetKey]++
-	}
-	a.channels.sessMu.Unlock()
-
-	a.channels.queueMemberRPC(key, func() {
-		client, _, err := a.channelClientForRemote(remote)
-		if err != nil || client == nil {
-			return
-		}
-		client.MCP.Bind(key, nil)
-		_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": key}, nil)
-	})
-}
-
 // channelApprove answers a pending permission request for one channel member in a topic.
 func (a *App) channelApprove(channelID, topicID, memberID, optionID string) {
 	st := a.channels
 	if st == nil {
+		return
+	}
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
+		a.err = errChannelDaemonUnavailable.Error()
 		return
 	}
 	key := channels.SessionKey(channelID, topicID, memberID)
@@ -2456,27 +1959,13 @@ func (a *App) channelApprove(channelID, topicID, memberID, optionID string) {
 		return
 	}
 	reqID := sess.request.ID
-	remote := sess.remote
 	sess.request = nil
 	if sess.requestPending > 0 {
 		sess.requestPending--
 	}
 	st.sessMu.Unlock()
-
-	if st.hub != nil && sess.requestPending == 0 && sess.elicit == nil {
-		st.hub.OnMemberNeedsInput(channelID, topicID, memberID, false)
-	}
+	a.notifyChannelsUI()
 	go func() {
-		var client *agentClient
-		var err error
-		if st.daemonBacked && a.agentRPC != nil {
-			client = a.agentRPC
-		} else {
-			client, _, err = a.channelClientForRemote(remote)
-		}
-		if err != nil || client == nil {
-			return
-		}
 		_ = client.callRPC(protocol.MethodAgentApprove, map[string]any{
 			"id": key, "request_id": reqID, "option_id": optionID,
 		}, nil)
@@ -2489,6 +1978,11 @@ func (a *App) channelElicitAnswer(channelID, topicID, memberID, action string, c
 	if st == nil {
 		return
 	}
+	client := a.agentRPC
+	if client == nil || a.daemonUnavailable {
+		a.err = errChannelDaemonUnavailable.Error()
+		return
+	}
 	key := channels.SessionKey(channelID, topicID, memberID)
 	st.sessMu.Lock()
 	sess := st.sessions[key]
@@ -2497,28 +1991,14 @@ func (a *App) channelElicitAnswer(channelID, topicID, memberID, action string, c
 		return
 	}
 	reqID := sess.elicit.ID
-	remote := sess.remote
 	sess.elicit = nil
 	if sess.elicitPending > 0 {
 		sess.elicitPending--
 	}
 	sess.elicitDraft = nil
 	st.sessMu.Unlock()
-
-	if st.hub != nil && sess.elicitPending == 0 && sess.request == nil {
-		st.hub.OnMemberNeedsInput(channelID, topicID, memberID, false)
-	}
+	a.notifyChannelsUI()
 	go func() {
-		var client *agentClient
-		var err error
-		if st.daemonBacked && a.agentRPC != nil {
-			client = a.agentRPC
-		} else {
-			client, _, err = a.channelClientForRemote(remote)
-		}
-		if err != nil || client == nil {
-			return
-		}
 		_ = client.callRPC(protocol.MethodAgentElicit, map[string]any{
 			"id": key, "request_id": reqID, "action": action, "content": content,
 		}, nil)
@@ -2564,329 +2044,87 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		return true
 	}
 	st := a.channels
-	if st == nil || st.hub == nil {
+	if st == nil {
 		return true
 	}
-	// When the local daemon owns the Hub, "chan:" lifecycle callbacks for both
-	// local and remote members are processed inside the daemon; only mirror
-	// UI-facing approval events here.
-	hub := st.hub
-	mirroredInput := false
 	remoteHost := ""
-	if st.daemonBacked {
+	approvalEvent := false
+	switch ev.Type {
+	case protocol.EventChannelApproval:
+		// The daemon already checked the attempt against its live Hub; mirror
+		// the pending permission/elicitation so the UI can render the card.
+		approvalEvent = true
+		var input struct {
+			Request struct {
+				ToolCall json.RawMessage `json:"toolCall"`
+			} `json:"request"`
+		}
+		if json.Unmarshal(ev.Payload, &input) != nil {
+			return true
+		}
+		for _, ch := range st.list {
+			if ch.ID == chID {
+				if mem, ok := ch.MemberByID(memID); ok {
+					remoteHost = mem.Remote
+				}
+				break
+			}
+		}
+		ev.Type = protocol.EventAgentElicit
+		if len(input.Request.ToolCall) > 0 {
+			ev.Type = protocol.EventAgentRequest
+		}
+	case protocol.EventChannelInputClosed:
+		var closed struct {
+			RequestID int64 `json:"request_id"`
+		}
+		if json.Unmarshal(ev.Payload, &closed) != nil {
+			return true
+		}
 		st.sessMu.Lock()
 		existing := st.sessions[id]
+		if existing != nil && (head.Attempt == "" || existing.attempt == head.Attempt) {
+			if existing.request != nil && existing.request.ID == closed.RequestID {
+				existing.request = nil
+				existing.requestPending = 0
+			}
+			if existing.elicit != nil && existing.elicit.ID == closed.RequestID {
+				existing.elicit = nil
+				existing.elicitPending = 0
+				existing.elicitDraft = nil
+			}
+		}
 		st.sessMu.Unlock()
-		switch ev.Type {
-		case protocol.EventChannelApproval:
-			// The daemon already checked the attempt against its live Hub.
-			var input struct {
-				Request struct {
-					ToolCall json.RawMessage `json:"toolCall"`
-				} `json:"request"`
-			}
-			if json.Unmarshal(ev.Payload, &input) != nil {
-				return true
-			}
-			for _, ch := range st.list {
-				if ch.ID == chID {
-					if mem, ok := ch.MemberByID(memID); ok {
-						remoteHost = mem.Remote
-					}
-					break
-				}
-			}
-			ev.Type = protocol.EventAgentElicit
-			if len(input.Request.ToolCall) > 0 {
-				ev.Type = protocol.EventAgentRequest
-			}
-			mirroredInput = true
-		case protocol.EventChannelInputClosed:
-			var closed struct {
-				RequestID int64 `json:"request_id"`
-			}
-			if json.Unmarshal(ev.Payload, &closed) != nil {
-				return true
-			}
-			st.sessMu.Lock()
-			if existing != nil && existing.attempt == head.Attempt {
-				if existing.request != nil && existing.request.ID == closed.RequestID {
-					existing.request = nil
-					existing.requestPending = 0
-				}
-				if existing.elicit != nil && existing.elicit.ID == closed.RequestID {
-					existing.elicit = nil
-					existing.elicitPending = 0
-					existing.elicitDraft = nil
-				}
-			}
-			st.sessMu.Unlock()
-			a.notifyChannelsUI()
-			return true
-		case protocol.EventAgentSnapshot, protocol.EventAgentRequest, protocol.EventAgentElicit, protocol.EventAgentEntry, protocol.EventAgentAppend, protocol.EventAgentStatus, protocol.EventAgentExit:
-			return true
-		}
-	}
-	_ = hub
-	// Older daemons do not send an attempt. New ones tag each dispatch,
-	// including retries of the same chat message.
-	active := mirroredInput || head.Attempt == "" || st.hub.IsActiveAttempt(id, head.Attempt)
-	if !active {
-		// Idle processes can exit after their turn is committed. Never close a replacement.
-		if ev.Type == protocol.EventAgentExit {
-			var exit acpservice.ExitEvent
-			if json.Unmarshal(ev.Payload, &exit) == nil {
-				st.sessMu.Lock()
-				old := st.sessions[id]
-				matches := old != nil && old.attempt == head.Attempt
-				if matches {
-					old.markExited(exit)
-				}
-				st.sessMu.Unlock()
-				if matches {
-					a.notifyChannelsUI()
-				}
-			}
-		}
+		a.notifyChannelsUI()
 		return true
-	}
-	sess := a.channelSession(chID, topicID, memID, remoteHost)
-	if head.Attempt != "" {
-		st.sessMu.Lock()
-		sess.attempt = head.Attempt
-		st.sessMu.Unlock()
-	}
-
-	switch ev.Type {
-	case protocol.EventAgentSnapshot:
-		var e acpservice.SnapshotEvent
-		if json.Unmarshal(ev.Payload, &e) != nil {
-			return true
-		}
-		st.sessMu.Lock()
-		sess.entries = append([]acp.Entry(nil), e.Entries...)
-		sess.turnBase = len(sess.entries)
-		st.sessMu.Unlock()
-
-	case protocol.EventAgentEntry:
-		var e acpservice.EntryEvent
-		if json.Unmarshal(ev.Payload, &e) != nil {
-			return true
-		}
-		st.sessMu.Lock()
-		for len(sess.entries) <= e.Index {
-			sess.entries = append(sess.entries, acp.Entry{})
-		}
-		sess.entries[e.Index] = e.Entry
-		if e.Entry.Kind == acp.EntryUser {
-			sess.turnBase = e.Index + 1
-			sess.turnRunning = true
-		} else if e.Index >= sess.turnBase && (e.Entry.Kind == acp.EntryAgent || e.Entry.Kind == acp.EntryTool) {
-			sess.turnRunning = true
-		}
-		text := channels.ExtractTurnText(sess.entries, sess.turnBase, false)
-		var toolUpdate *channels.ToolSummary
-		var planUpdate []acp.PlanItem
-		var thoughtUpdate string
-		if e.Entry.Kind == acp.EntryPlan && len(e.Entry.Plan) > 0 {
-			planUpdate = append([]acp.PlanItem(nil), e.Entry.Plan...)
-		} else if e.Index >= sess.turnBase && e.Entry.Kind == acp.EntryThought {
-			thoughtUpdate = strings.TrimSpace(e.Entry.Text)
-		}
-		if e.Index >= sess.turnBase && e.Entry.Kind == acp.EntryTool && e.Entry.Tool != nil {
-			tool := e.Entry.Tool
-			cmd := strings.TrimSpace(tool.Command)
-			title := strings.TrimSpace(tool.Title)
-			// Some agents (e.g. OpenCode) put multi-line shell scripts in Title
-			// instead of Command: treat that as Command so the row shows a crisp
-			// single-line headline and the drawer holds the full script.
-			if cmd == "" && (tool.Kind == "execute" || strings.Contains(title, "\n")) {
-				cmd = title
-			}
-			detail := cmd
-			if detail == "" && len(tool.Locations) > 0 {
-				detail = tool.Locations[0]
-			}
-			name := title
-			if name == "" {
-				name = tool.Kind
-			}
-			output := tool.Output
-			if len(output) > 32*1024 {
-				output = output[len(output)-32*1024:]
-			}
-			phaseIdx, phaseText, saved := channels.ExtractToolPhaseDetails(sess.entries, sess.turnBase, e.Index)
-			toolUpdate = &channels.ToolSummary{
-				CallID:      tool.ID,
-				Name:        name,
-				Kind:        tool.Kind,
-				Status:      tool.Status,
-				Detail:      detail,
-				Command:     cmd,
-				Output:      output,
-				SavedTokens: saved, PhaseIdx: phaseIdx,
-				Phase:     phaseText,
-				StartedMs: tool.StartedMs,
-				EndedMs:   tool.EndedMs,
-			}
-		}
-		st.sessMu.Unlock()
-
-		if len(planUpdate) > 0 {
-			st.hub.OnPlanUpdate(chID, topicID, memID, planUpdate)
-		}
-		if thoughtUpdate != "" {
-			st.hub.OnThoughtUpdate(chID, topicID, memID, thoughtUpdate)
-		}
-		if toolUpdate != nil {
-			st.hub.OnToolUpdate(chID, topicID, memID, *toolUpdate)
-			st.hub.OnStreamText(chID, topicID, memID, text, true)
-		} else if e.Entry.Kind == acp.EntryAgent && text != "" {
-			st.hub.OnStreamText(chID, topicID, memID, text, true)
-		}
-
-	case protocol.EventAgentAppend:
-		var e acpservice.AppendEvent
-		if json.Unmarshal(ev.Payload, &e) != nil {
-			return true
-		}
-		st.sessMu.Lock()
-		if e.Index >= 0 && e.Index < len(sess.entries) {
-			sess.entries[e.Index].Text += e.Text
-		}
-		var text, thought string
-		isAgent := e.Index >= sess.turnBase && e.Index < len(sess.entries) && sess.entries[e.Index].Kind == acp.EntryAgent
-		isThought := e.Index >= sess.turnBase && e.Index < len(sess.entries) && sess.entries[e.Index].Kind == acp.EntryThought
-		if isAgent {
-			text = channels.ExtractTurnText(sess.entries, sess.turnBase, false)
-		}
-		if isThought {
-			thought = strings.TrimSpace(sess.entries[e.Index].Text)
-		}
-		st.sessMu.Unlock()
-
-		if isThought && thought != "" {
-			st.hub.OnThoughtUpdate(chID, topicID, memID, thought)
-		}
-		if isAgent {
-			st.hub.OnStreamText(chID, topicID, memID, text, true)
-		}
-
-	case protocol.EventAgentPolicy:
+	case protocol.EventChannelPolicy:
 		e, ok := policyEventFrom(ev.Payload)
 		if !ok {
 			return true
 		}
 		a.applyPolicyEvent(chID, topicID, memID, e)
 		return true
+	case protocol.EventAgentPolicy, protocol.EventAgentSnapshot, protocol.EventAgentRequest, protocol.EventAgentElicit, protocol.EventAgentEntry, protocol.EventAgentAppend, protocol.EventAgentStatus, protocol.EventAgentExit:
+		// The daemon owns the Hub state machine for channel members. Raw
+		// lifecycle events are mirrored only through channel.* / agent.meta so
+		// the UI never runs a second state machine or duplicates policy notes.
+		return true
+	}
 
-	case protocol.EventAgentStatus:
-		var e acpservice.StatusEvent
-		if json.Unmarshal(ev.Payload, &e) != nil {
-			return true
+	sess := a.channelSession(chID, topicID, memID, remoteHost)
+	if head.Attempt != "" {
+		st.sessMu.Lock()
+		if sess.attempt == "" || approvalEvent || ev.Type == protocol.EventAgentMeta {
+			sess.attempt = head.Attempt
 		}
-		if e.SessionID != "" {
-			if err := st.hub.OnSessionIDWithEngine(chID, topicID, memID, e.SessionID, e.ContextEngine); err != nil {
-				msg := t("保存会话上下文引擎失败，已停止续接：", "Failed to persist the session context engine; resume stopped: ") + err.Error()
-				st.sessMu.Lock()
-				attempt := sess.attempt
-				sess.lastError = msg
-				st.sessMu.Unlock()
-				st.hub.FailAttempt(chID, topicID, memID, attempt, msg)
-				return true
-			}
-			st.sessMu.Lock()
-			sess.sessionID = e.SessionID
-			st.sessMu.Unlock()
-			a.rememberChannelSessionID(e.SessionID)
-		}
-		switch e.Status {
-		case acpservice.StatusStarting:
-			st.sessMu.Lock()
-			sess.lastStatus = e.Status
-			sess.lastError = ""
-			st.sessMu.Unlock()
-		case acpservice.StatusRunning, acpservice.StatusNeedsInput:
-			st.sessMu.Lock()
-			answered := e.Status == acpservice.StatusRunning && (sess.request != nil || sess.lastStatus == acpservice.StatusNeedsInput)
-			sess.lastStatus = e.Status
-			sess.lastError = ""
-			sess.started = true
-			sess.turnRunning = true
-			if answered {
-				sess.request = nil
-				sess.requestPending = 0
-			}
-			waiting := sess.elicit != nil
-			st.sessMu.Unlock()
-			if answered && !waiting {
-				st.hub.OnMemberNeedsInput(chID, topicID, memID, false)
-			}
-		case acpservice.StatusReady:
-			st.sessMu.Lock()
-			prev := sess.lastStatus
-			sess.lastStatus = e.Status
-			sess.started = true
-			wasRunning := sess.turnRunning || prev == acpservice.StatusRunning || prev == acpservice.StatusNeedsInput
-			if !wasRunning {
-				st.sessMu.Unlock()
-				return true
-			}
-			sess.turnRunning = false
-			sess.request = nil
-			sess.requestPending = 0
-			sess.elicit = nil
-			sess.elicitPending = 0
-			finalText := channels.ExtractTurnText(sess.entries, sess.turnBase, true)
-			var tokens uint64
-			var cost *acp.Cost
-			for i := max(0, sess.turnBase); i < len(sess.entries); i++ {
-				if entry := sess.entries[i]; entry.Kind == acp.EntryAgent && (entry.Tokens > 0 || entry.Cost != nil) {
-					tokens, cost = entry.Tokens, entry.Cost
-				}
-			}
-			turnErr := strings.TrimSpace(e.Error)
-			if turnErr == "" {
-				turnErr = collectTurnErrorText(sess.entries, sess.turnBase)
-			}
-			sess.lastError = turnErr
-			st.sessMu.Unlock()
-			st.hub.RecordTurnContext(id, head.Attempt, e.Context)
-			if turnErr != "" {
-				st.hub.FailAttempt(chID, topicID, memID, head.Attempt, turnErr)
-			} else {
-				st.hub.CompleteAttempt(context.Background(), chID, topicID, memID, head.Attempt, finalText, tokens, cost)
-				// The claim is now testable: let the machine that owns the
-				// toolchain decide whether the topic is done.
-				if st.hub.MemberStatus(chID, topicID, memID).State != channels.MemberQuota {
-					a.maybeVerifyAfterTurn(chID, topicID, memID)
-				}
-			}
-		case acpservice.StatusFailed:
-			errMsg := e.Error
-			if errMsg == "" {
-				errMsg = t("成员会话异常终止", "Member session failed")
-			}
-			st.sessMu.Lock()
-			sess.started = false
-			sess.lastStatus = e.Status
-			sess.lastError = errMsg
-			sess.turnRunning = false
-			sess.request = nil
-			sess.requestPending = 0
-			sess.elicit = nil
-			sess.elicitPending = 0
-			st.sessMu.Unlock()
-			st.hub.FailAttempt(chID, topicID, memID, head.Attempt, errMsg)
-		}
+		st.sessMu.Unlock()
+	}
 
+	switch ev.Type {
 	case protocol.EventAgentMeta:
 		var e acpservice.MetaEvent
 		if json.Unmarshal(ev.Payload, &e) != nil {
 			return true
-		}
-		if e.MCPAttached != nil && st.hub != nil {
-			st.hub.SetMemberMCPAttached(chID, topicID, memID, *e.MCPAttached)
 		}
 		st.sessMu.Lock()
 		sess.started = true
@@ -2955,7 +2193,6 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		sess.request = &agentPendingRequest{ID: e.RequestID, Request: e.Request}
 		sess.requestPending = max(1, e.Pending)
 		st.sessMu.Unlock()
-		st.hub.OnMemberNeedsInput(chID, topicID, memID, true)
 		a.notifyChannelsUI()
 		a.notifyChannelApproval(chID, topicID, memID, e.RequestID, agentApprovalSummary(e.Request))
 
@@ -2969,24 +2206,8 @@ func (a *App) applyChannelAgentEvent(ev protocol.Event) bool {
 		sess.elicitPending = max(1, e.Pending)
 		sess.elicitDraft = map[string]string{}
 		st.sessMu.Unlock()
-		st.hub.OnMemberNeedsInput(chID, topicID, memID, true)
 		a.notifyChannelsUI()
 		a.notifyChannelApproval(chID, topicID, memID, e.RequestID, agentElicitSummary(e.Request))
-
-	case protocol.EventAgentExit:
-		var e acpservice.ExitEvent
-		if json.Unmarshal(ev.Payload, &e) != nil {
-			return true
-		}
-		st.sessMu.Lock()
-		sess.markExited(e)
-		exitErr := sess.lastError
-		st.sessMu.Unlock()
-		if exitErr == "" {
-			exitErr = t("进程已退出", "Process exited")
-		}
-		st.hub.FailAttempt(chID, topicID, memID, head.Attempt, exitErr)
-		a.notifyChannelsUI()
 	}
 	return true
 }
@@ -3060,11 +2281,11 @@ func (a *App) notifyChannelApproval(chID, topicID, memID string, reqID int64, bo
 // the change immediately to every live ACP session of that member across topics.
 func (a *App) channelSetMemberAutoApprove(chID string, m channels.Member, enabled bool) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return
 	}
 	cur := m
-	if fresh, err := st.store.GetMember(m.ID); err == nil {
+	if fresh, err := a.channelGW().GetMember(m.ID); err == nil {
 		cur = fresh
 	}
 	if cur.AutoApprove == enabled {
@@ -3082,12 +2303,12 @@ func (a *App) channelSetMemberAutoApprove(chID string, m channels.Member, enable
 // and records a local profile override when the member is linked to a profile.
 func (a *App) channelSetMemberCompactPercent(chID string, m channels.Member, percent int) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return
 	}
 	percent = channels.NormalizeCompactPercent(percent)
 	cur := m
-	if fresh, err := st.store.GetMember(m.ID); err == nil {
+	if fresh, err := a.channelGW().GetMember(m.ID); err == nil {
 		cur = fresh
 	}
 	if cur.BillionContext {
@@ -3109,11 +2330,11 @@ func (a *App) channelSetMemberCompactPercent(chID string, m channels.Member, per
 // active member sessions so the next turn launches with the updated proxy mode.
 func (a *App) channelSetMemberBillionContext(chID string, m channels.Member, enabled bool) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return
 	}
 	cur := m
-	if fresh, err := st.store.GetMember(m.ID); err == nil {
+	if fresh, err := a.channelGW().GetMember(m.ID); err == nil {
 		cur = fresh
 	}
 	if enabled {
@@ -3142,7 +2363,7 @@ func (a *App) channelSetMemberBillionContext(chID string, m channels.Member, ena
 // across topics and strips the member from pending draft @mentions.
 func (a *App) channelSetMemberEnabled(chID string, m channels.Member, enabled bool) {
 	st := a.channels
-	if st == nil || st.store == nil || m.Enabled == enabled {
+	if st == nil || !a.channelStoreReady() || m.Enabled == enabled {
 		return
 	}
 	if enabled && m.BillionContext {
@@ -3162,7 +2383,7 @@ func (a *App) channelSetMemberEnabled(chID string, m channels.Member, enabled bo
 // Cancel work without sending a second, lossy copy of the member to the daemon.
 func (a *App) channelMemberDisabled(chID, memberID string) {
 	st := a.channels
-	if st.daemonBacked && a.agentRPC != nil {
+	if st != nil && a.agentRPC != nil && !a.daemonUnavailable {
 		client := a.agentRPC
 		go func() {
 			err := client.callRPC(protocol.MethodChannelsCancelMember, map[string]any{"channel_id": chID, "member_id": memberID, "all_topics": true}, nil)
@@ -3177,8 +2398,6 @@ func (a *App) channelMemberDisabled(chID, memberID string) {
 				a.refreshChannelsCache(chID, st.activeTopicID)
 			})
 		}()
-	} else if st.hub != nil {
-		st.hub.CancelMemberAllTopics(chID, memberID)
 	}
 	a.removeMemberFromAllDraftMentions(memberID)
 }

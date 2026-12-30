@@ -10,7 +10,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
-	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 func (a *App) openCreateChannelModal(projectKey string) {
@@ -178,8 +177,8 @@ func (a *App) openEditMemberModal(m channels.Member) {
 // linked to a profile, falling back to the member editor otherwise.
 func (a *App) openEditBotFromMember(m channels.Member) {
 	a.ensureChannelsLoaded()
-	if m.ProfileID != "" && a.channels != nil && a.channels.store != nil {
-		if prof, err := a.channels.store.GetMemberProfile(m.ProfileID); err == nil {
+	if m.ProfileID != "" && a.channelStoreReady() {
+		if prof, ok := a.channelGW().RenderProfile(m.ProfileID); ok {
 			a.openEditProfileModal(botDirectoryEntry{profile: prof})
 			return
 		}
@@ -487,7 +486,7 @@ func (a *App) channelsModalContent() {
 					})
 
 					if st.topicModalEditID != "" {
-						if ch, err := st.store.GetChannel(st.topicModalChannelID); err == nil && len(ch.Members) > 0 {
+						if ch, ok := a.channelGW().RenderChannel(st.topicModalChannelID); ok && len(ch.Members) > 0 {
 							ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 								ui.Text(t("成员目录覆写（可选，留空使用成员默认目录）", "Member directory overrides (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 								if st.topicModalOverrides == nil {
@@ -623,7 +622,7 @@ func (a *App) channelsModalContent() {
 
 func (a *App) commitChannelModal() bool {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		st.chModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
 		return false
 	}
@@ -643,7 +642,7 @@ func (a *App) commitChannelModal() bool {
 	}
 
 	if st.chModalEditID == "" {
-		created, err := st.store.CreateChannel(channels.Channel{
+		created, err := a.channelGW().CreateChannel(channels.Channel{
 			ProjectKey:    projectKey,
 			Name:          name,
 			Avatar:        st.chModalAvatar,
@@ -665,7 +664,7 @@ func (a *App) commitChannelModal() bool {
 		return true
 	}
 
-	existing, err := st.store.GetChannel(st.chModalEditID)
+	existing, err := a.channelGW().GetChannel(st.chModalEditID)
 	if err != nil {
 		st.chModalErr = err.Error()
 		return false
@@ -675,7 +674,7 @@ func (a *App) commitChannelModal() bool {
 	existing.Avatar = st.chModalAvatar
 	existing.Description = ""
 	existing.Collaboration.Instructions = st.chModalCollab.Instructions
-	if _, err := st.store.UpdateChannel(existing); err != nil {
+	if _, err := a.channelGW().UpdateChannel(existing); err != nil {
 		st.chModalErr = err.Error()
 		return false
 	}
@@ -685,7 +684,7 @@ func (a *App) commitChannelModal() bool {
 
 func (a *App) commitTopicModal() bool {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		st.topicModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
 		return false
 	}
@@ -695,13 +694,13 @@ func (a *App) commitTopicModal() bool {
 		return false
 	}
 	if st.topicModalEditID == "" {
-		created, err := st.store.CreateTopic(channels.Topic{
+		created, err := a.channelGW().CreateTopic(channels.Topic{
 			ChannelID:   st.topicModalChannelID,
 			Title:       title,
 			Kind:        st.topicModalKind,
 			Status:      channels.TopicOpen,
 			Description: strings.TrimSpace(st.topicModalDesc),
-		})
+		}, false)
 		if err != nil {
 			st.topicModalErr = err.Error()
 			return false
@@ -711,7 +710,7 @@ func (a *App) commitTopicModal() bool {
 		return true
 	}
 
-	existing, err := st.store.GetTopic(st.topicModalEditID)
+	existing, err := a.channelGW().GetTopic(st.topicModalEditID)
 	if err != nil {
 		st.topicModalErr = err.Error()
 		return false
@@ -730,7 +729,7 @@ func (a *App) commitTopicModal() bool {
 	} else {
 		existing.WorkDirOverrides = nil
 	}
-	if _, err := st.store.UpdateTopic(existing); err != nil {
+	if _, err := a.channelGW().UpdateTopic(existing, false); err != nil {
 		st.topicModalErr = err.Error()
 		return false
 	}
@@ -868,7 +867,7 @@ func formatThoughtDisplay(raw string) string {
 
 func (a *App) commitMemberModal() bool {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		st.memModalErr = t("群聊存储尚未就绪。", "Group store is not ready.")
 		return false
 	}
@@ -923,7 +922,7 @@ func (a *App) commitMemberModal() bool {
 			}
 			saved, err = a.channelSaveProfile(prof)
 		} else {
-			old, _ := st.store.GetMemberProfile(prof.ID)
+			old, _ := a.channelGW().GetMemberProfile(prof.ID)
 			prof.Handle = old.Handle
 			firstEnable := prof.BillionContext && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(prof.Remote))
 			if firstEnable {
@@ -1010,7 +1009,7 @@ func (a *App) commitMemberModal() bool {
 		// New group members stay independent unless the user explicitly linked
 		// a global profile. When linked, reuse the profile's handle if unused.
 		if mem.ProfileID != "" {
-			if prof, perr := st.store.GetMemberProfile(mem.ProfileID); perr == nil {
+			if prof, perr := a.channelGW().GetMemberProfile(mem.ProfileID); perr == nil {
 				target := a.memberModalTargetChannel(st)
 				if h := channels.NormalizeHandle(prof.Handle); h != "" {
 					if _, taken := target.MemberByHandle(h); !taken {
@@ -1027,7 +1026,7 @@ func (a *App) commitMemberModal() bool {
 		return true
 	}
 
-	old, _ := st.store.GetMember(mem.ID)
+	old, _ := a.channelGW().GetMember(mem.ID)
 	mem.Handle = old.Handle
 	firstEnable := mem.BillionContext && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(mem.Remote))
 	if firstEnable {
@@ -1049,41 +1048,23 @@ func (a *App) commitMemberModal() bool {
 	return true
 }
 
-// Only the process owning the live sessions may delete their records.
-func (a *App) deleteViaChannelDaemon(method string, params map[string]string) bool {
-	if a.agentRPC == nil {
-		a.err = t("群聊服务未连接，删除失败", "Group service disconnected. Deletion failed.")
-		return false
-	}
-	if err := a.agentRPC.callRPC(method, params, nil); err != nil {
-		a.err = err.Error()
-		return false
-	}
-	return true
-}
-
 func (a *App) deleteChannel(channelID string) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil {
 		return
 	}
-	ch, err := st.store.GetChannel(channelID)
+	if !a.channelStoreReady() {
+		a.err = a.channelUnavailableError().Error()
+		return
+	}
+	ch, err := a.channelGW().GetChannel(channelID)
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
-	if st.daemonBacked {
-		if !a.deleteViaChannelDaemon(protocol.MethodChannelsDelete, map[string]string{"id": channelID}) {
-			return
-		}
-	} else {
-		if st.hub != nil {
-			st.hub.NotifyChannelDeleted(ch)
-		}
-		if err := st.store.DeleteChannel(channelID); err != nil {
-			a.err = err.Error()
-			return
-		}
+	if err := a.channelGW().DeleteChannel(channelID); err != nil {
+		a.err = err.Error()
+		return
 	}
 	for _, top := range ch.Topics {
 		st.clearHistory(top.ID)
@@ -1102,30 +1083,17 @@ func (a *App) deleteChannel(channelID string) {
 
 func (a *App) deleteTopic(topicID string) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil {
 		return
 	}
-	var chID string
-	if st.daemonBacked {
-		top, err := st.store.GetTopic(topicID)
-		if err != nil {
-			a.err = err.Error()
-			return
-		}
-		chID = top.ChannelID
-		if !a.deleteViaChannelDaemon(protocol.MethodChannelsTopicDelete, map[string]string{"topic_id": topicID}) {
-			return
-		}
-	} else {
-		var err error
-		chID, err = st.store.DeleteTopic(topicID)
-		if err != nil {
-			a.err = err.Error()
-			return
-		}
-		if st.hub != nil {
-			st.hub.NotifyTopicDeleted(chID, topicID)
-		}
+	if !a.channelStoreReady() {
+		a.err = a.channelUnavailableError().Error()
+		return
+	}
+	chID, err := a.channelGW().DeleteTopic(topicID)
+	if err != nil {
+		a.err = err.Error()
+		return
 	}
 	st.clearHistory(topicID)
 	delete(st.messages, topicID)

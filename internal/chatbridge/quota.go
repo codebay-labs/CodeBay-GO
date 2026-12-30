@@ -2,12 +2,8 @@ package chatbridge
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"math"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -19,10 +15,7 @@ import (
 
 const (
 	quotaUpstreamTimeout  = 18 * time.Second
-	quotaRefreshCooldown  = 5 * time.Second
-	quotaCacheTable       = "quota_snap_v4"
 	maxQuotaResponseBytes = 960 << 10
-	maxQuotaErrorBytes    = 512
 	maxQuotaHostBytes     = 200
 	maxQuotaNameBytes     = 120
 	maxQuotaURLBytes      = 1024
@@ -92,307 +85,29 @@ type quotaBackend interface {
 	testQuotaSource(ctx context.Context, req quotaSourceTestRequest) (quota.ProviderSnapshot, error)
 }
 
-func (b *IPCBackend) quotaNowTime() time.Time {
-	if b.quotaNow != nil {
-		return b.quotaNow()
-	}
-	return time.Now()
-}
-
-func (b *IPCBackend) quotaCooldownLeft(host string, now time.Time) int {
-	if b.quotaMu == nil {
-		return 0
-	}
-	b.quotaMu.Lock()
-	defer b.quotaMu.Unlock()
-	if b.quotaLastManual == nil {
-		return 0
-	}
-	last, ok := b.quotaLastManual[host]
-	if !ok {
-		return 0
-	}
-	rem := quotaRefreshCooldown - now.Sub(last)
-	if rem <= 0 {
-		return 0
-	}
-	sec := int(math.Ceil(rem.Seconds()))
-	if sec < 1 {
-		return 1
-	}
-	return sec
-}
-
-func (b *IPCBackend) markQuotaManual(host string, now time.Time) {
-	if b.quotaMu == nil {
-		return
-	}
-	b.quotaMu.Lock()
-	defer b.quotaMu.Unlock()
-	if b.quotaLastManual == nil {
-		b.quotaLastManual = map[string]time.Time{}
-	}
-	b.quotaLastManual[host] = now
-}
-
-func (b *IPCBackend) clearQuotaManual(host string, all bool) {
-	if b.quotaMu == nil {
-		return
-	}
-	b.quotaMu.Lock()
-	defer b.quotaMu.Unlock()
-	if b.quotaLastManual == nil {
-		return
-	}
-	if all {
-		clear(b.quotaLastManual)
-		return
-	}
-	delete(b.quotaLastManual, host)
-}
-
-func (b *IPCBackend) quotaHostsAndSources(ctx context.Context) ([]string, []quotaSourceView) {
-	hostSet := map[string]struct{}{}
-	addHost := func(raw string) {
-		h := strings.TrimSpace(raw)
-		if h != "" {
-			hostSet[h] = struct{}{}
-		}
-	}
-
-	var projRes struct {
-		Projects []struct {
-			Remote string `json:"remote"`
-		} `json:"projects"`
-	}
-	if err := b.call(ctx, protocol.MethodProjectsList, struct{}{}, &projRes); err == nil {
-		for _, pr := range projRes.Projects {
-			addHost(pr.Remote)
-		}
-	}
-
-	var remoteStatus map[string]HostOption
-	if err := b.call(ctx, protocol.MethodChannelsRemoteStatus, struct{}{}, &remoteStatus); err == nil {
-		for host, st := range remoteStatus {
-			if strings.TrimSpace(st.Host) != "" {
-				addHost(st.Host)
-			} else {
-				addHost(host)
-			}
-		}
-	}
-
-	sources := []quotaSourceView{}
-	var srcRes struct {
-		Sources []quotaSourceView `json:"sources"`
-	}
-	if err := b.call(ctx, protocol.MethodQuotaSourcesList, struct{}{}, &srcRes); err == nil {
-		for _, s := range srcRes.Sources {
-			s.RemoteHost = strings.TrimSpace(s.RemoteHost)
-			addHost(s.RemoteHost)
-			sources = append(sources, s)
-		}
-	}
-
-	extras := make([]string, 0, len(hostSet))
-	for h := range hostSet {
-		extras = append(extras, h)
-	}
-	sort.Strings(extras)
-	hosts := make([]string, 0, len(extras)+1)
-	hosts = append(hosts, "")
-	hosts = append(hosts, extras...)
-	return hosts, sources
-}
-
-func loadQuotaCache(cachePath, host string) (quota.SnapshotResult, bool) {
-	if strings.TrimSpace(cachePath) == "" {
-		return quota.SnapshotResult{}, false
-	}
-	raw, ok := readCacheValue(cachePath, quotaCacheTable, host)
-	if !ok {
-		return quota.SnapshotResult{}, false
-	}
-	var snap quota.SnapshotResult
-	if json.Unmarshal([]byte(raw), &snap) != nil {
-		return quota.SnapshotResult{}, false
-	}
-	if len(snap.Providers) == 0 {
-		return quota.SnapshotResult{}, false
-	}
-	snap.Host = host
-	return snap, true
-}
-
-func saveQuotaCache(cachePath, host string, snap quota.SnapshotResult) {
-	if strings.TrimSpace(cachePath) == "" {
-		return
-	}
-	snap.Host = host
-	if raw, err := json.Marshal(snap); err == nil {
-		writeCacheValue(cachePath, quotaCacheTable, host, string(raw))
-	}
-}
-
-func listQuotaCacheKeys(cachePath string) []string {
-	if strings.TrimSpace(cachePath) == "" {
-		return nil
-	}
-	db, err := openCacheSQLite(cachePath, true)
-	if err != nil {
-		return nil
-	}
-	defer db.Close()
-	rows, err := db.Query(`SELECT k FROM kv WHERE tbl=?`, quotaCacheTable)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var keys []string
-	for rows.Next() {
-		var k string
-		if rows.Scan(&k) == nil {
-			keys = append(keys, k)
-		}
-	}
-	return keys
-}
-
-func deleteCustomSourceFromCaches(cachePath, id string) {
-	if strings.TrimSpace(cachePath) == "" || strings.TrimSpace(id) == "" {
-		return
-	}
-	for _, host := range listQuotaCacheKeys(cachePath) {
-		snap, ok := loadQuotaCache(cachePath, host)
-		if !ok {
-			continue
-		}
-		filtered := make([]quota.ProviderSnapshot, 0, len(snap.Providers))
-		changed := false
-		for _, prov := range snap.Providers {
-			if prov.CustomID == id {
-				changed = true
-				continue
-			}
-			filtered = append(filtered, prov)
-		}
-		if changed {
-			snap.Providers = filtered
-			saveQuotaCache(cachePath, host, snap)
-		}
-	}
-}
-
-func quotaPeakOf(snap quota.SnapshotResult) (float64, bool) {
-	for _, prov := range snap.Providers {
-		if prov.Status != quota.StatusOK && !prov.Stale {
-			continue
-		}
-		b := prov.Balance
-		if len(prov.Windows) > 0 || (b != nil && b.Total > 0 && !b.Unlimited) {
-			return quota.HighWaterPercent(snap.Providers), true
-		}
-	}
-	return 0, false
-}
-
-func buildQuotaResponse(host string, hosts []string, sources []quotaSourceView, snap quota.SnapshotResult, cached, fresh bool, cooldown int, fetchErr string) quotaResponse {
-	providers := snap.Providers
-	if providers == nil {
-		providers = []quota.ProviderSnapshot{}
-	}
-	if sources == nil {
-		sources = []quotaSourceView{}
-	}
-	if hosts == nil {
-		hosts = []string{""}
-	}
-	peak, known := quotaPeakOf(snap)
-	return quotaResponse{
-		Host:            host,
-		Hosts:           hosts,
-		UpdatedAt:       snap.UpdatedAt,
-		Providers:       providers,
-		Sources:         sources,
-		PeakPercent:     peak,
-		PeakKnown:       known,
-		Cached:          cached,
-		Fresh:           fresh,
-		CooldownSeconds: cooldown,
-		FetchError:      clipChatText(strings.TrimSpace(fetchErr), maxQuotaErrorBytes, false),
-	}
-}
-
 func (b *IPCBackend) getQuota(ctx context.Context, host string, force, cachedOnly bool) (quotaResponse, error) {
 	host = strings.TrimSpace(host)
-	// In-process dispatch must still pass through the daemon AuthMiddleware
-	// before any cache read, so a revoked device or quota:read grant cannot
-	// keep serving stale cache data.
-	if b.Dispatch != nil {
-		var desc protocol.DescribeResult
-		if err := b.call(ctx, protocol.MethodDaemonDescribe, struct{}{}, &desc); err != nil {
-			return quotaResponse{}, err
-		}
-		if caller, ok := protocol.CallerFromContext(ctx); ok && caller != nil && caller.Kind == protocol.CallerPairedDevice {
-			if !scopeSliceContains(desc.GrantedScopes, protocol.ScopeQuotaRead) {
-				return quotaResponse{}, ErrForbiddenScope
-			}
-		}
-	}
-	now := b.quotaNowTime()
-	hosts, sources := b.quotaHostsAndSources(ctx)
-	prev, hasCache := loadQuotaCache(b.CachePath, host)
-	current := prev.Current(now)
-	fresh := hasCache && prev.Fresh(now)
-
-	if cachedOnly {
-		return buildQuotaResponse(host, hosts, sources, current, hasCache, fresh, 0, ""), nil
-	}
-	if !force && fresh {
-		return buildQuotaResponse(host, hosts, sources, current, true, true, 0, ""), nil
-	}
-	if force {
-		if rem := b.quotaCooldownLeft(host, now); rem > 0 {
-			if hasCache {
-				return buildQuotaResponse(host, hosts, sources, current, true, fresh, rem, ""), nil
-			}
-			return buildQuotaResponse(host, hosts, sources, quota.SnapshotResult{Host: host}, false, false, rem, ""), nil
-		}
-		b.markQuotaManual(host, now)
-	}
-
-	var fetched quota.SnapshotResult
-	err := b.call(ctx, protocol.MethodQuotaSnapshot, map[string]any{
+	// The daemon owns caching, cooldown, stale fallback, aggregation and
+	// quota:read authorization; the bridge is a pure single-RPC proxy.
+	var resp quotaResponse
+	if err := b.call(ctx, protocol.MethodQuotaSnapshot, map[string]any{
 		"host":              host,
 		"force":             force,
+		"cached_only":       cachedOnly,
 		"use_stored_custom": true,
-	}, &fetched)
-	if err != nil {
-		if force {
-			b.clearQuotaManual(host, false)
-		}
-		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbiddenScope) || errors.Is(err, ErrLocalOnly) {
-			return quotaResponse{}, err
-		}
-		if hasCache {
-			return buildQuotaResponse(host, hosts, sources, current, true, false, 0, err.Error()), nil
-		}
+	}, &resp); err != nil {
 		return quotaResponse{}, err
 	}
-	fetched.Host = host
-	merged := quota.MergeStaleFallback(prev, fetched)
-	merged.Host = host
-	saveQuotaCache(b.CachePath, host, merged)
-	return buildQuotaResponse(host, hosts, sources, merged.Current(now), false, true, 0, ""), nil
-}
-
-func scopeSliceContains(scopes []string, required string) bool {
-	for _, scope := range scopes {
-		if scope == required {
-			return true
-		}
+	if resp.Hosts == nil {
+		resp.Hosts = []string{""}
 	}
-	return false
+	if resp.Providers == nil {
+		resp.Providers = []quota.ProviderSnapshot{}
+	}
+	if resp.Sources == nil {
+		resp.Sources = []quotaSourceView{}
+	}
+	return resp, nil
 }
 
 func (b *IPCBackend) saveQuotaSource(ctx context.Context, req quotaSourceSaveRequest) (quotaSourceView, error) {
@@ -416,7 +131,6 @@ func (b *IPCBackend) saveQuotaSource(ctx context.Context, req quotaSourceSaveReq
 	}, &res); err != nil {
 		return quotaSourceView{}, err
 	}
-	b.clearQuotaManual(src.RemoteHost, true)
 	return res.Source, nil
 }
 
@@ -425,8 +139,6 @@ func (b *IPCBackend) deleteQuotaSource(ctx context.Context, id string) error {
 	if err := b.call(ctx, protocol.MethodQuotaSourcesDelete, map[string]any{"id": id}, nil); err != nil {
 		return err
 	}
-	b.clearQuotaManual("", true)
-	deleteCustomSourceFromCaches(b.CachePath, id)
 	return nil
 }
 

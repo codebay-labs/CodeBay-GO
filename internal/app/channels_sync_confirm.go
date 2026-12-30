@@ -39,7 +39,7 @@ type syncConfirmPreview struct {
 // memberModalProfileDraft builds the profile that "Overwrite linked" would save
 // from the current profile modal draft, with the same validation as saving.
 func (a *App) memberModalProfileDraft(st *channelsState) (channels.MemberProfile, error) {
-	if st == nil || st.store == nil || st.memModalProfileID == "" {
+	if st == nil || !a.channelStoreReady() || st.memModalProfileID == "" {
 		return channels.MemberProfile{}, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
 	}
 	name := strings.TrimSpace(st.memModalDisplay)
@@ -52,7 +52,7 @@ func (a *App) memberModalProfileDraft(st *channelsState) (channels.MemberProfile
 		agentKind = string(launch.Claude)
 	}
 	remote := strings.TrimSpace(st.memModalRemote)
-	old, _ := st.store.GetMemberProfile(st.memModalProfileID)
+	old, _ := a.channelGW().RenderProfile(st.memModalProfileID)
 	if st.memModalBillionContext && !a.biliHostReady(remote) && (!old.BillionContext || strings.TrimSpace(old.Remote) != remote) {
 		return channels.MemberProfile{}, errors.New(t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first"))
 	}
@@ -221,7 +221,7 @@ func (a *App) syncMemberLabel(m channels.Member) string {
 
 func (a *App) buildSyncConfirmPreview(st *channelsState, action string) (syncConfirmPreview, error) {
 	preview := syncConfirmPreview{action: action}
-	if st == nil || st.store == nil || st.memModalProfileID == "" {
+	if st == nil || !a.channelStoreReady() || st.memModalProfileID == "" {
 		return preview, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
 	}
 	switch action {
@@ -250,9 +250,9 @@ func (a *App) buildSyncConfirmPreview(st *channelsState, action string) (syncCon
 		}
 		preview.changedFields = profileSyncFieldLabels(changedKeys)
 	case syncConfirmPushProfile:
-		prof, err := st.store.GetMemberProfile(st.memModalProfileID)
-		if err != nil {
-			return preview, err
+		prof, ok := a.channelGW().RenderProfile(st.memModalProfileID)
+		if !ok {
+			return preview, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
 		}
 		draft := pushMemberDraftFromModal(st, prof)
 		preview.profileName = prof.Name
@@ -274,9 +274,9 @@ func (a *App) buildSyncConfirmPreview(st *channelsState, action string) (syncCon
 			}
 		}
 	case syncConfirmFollowProfile:
-		prof, err := st.store.GetMemberProfile(st.memModalProfileID)
-		if err != nil {
-			return preview, err
+		prof, ok := a.channelGW().RenderProfile(st.memModalProfileID)
+		if !ok {
+			return preview, errors.New(t("群聊存储尚未就绪。", "Group store is not ready."))
 		}
 		preview.profileName = prof.Name
 		keys := overrideFieldKeys(st.memModalOverrides)

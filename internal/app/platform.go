@@ -163,7 +163,6 @@ func (a *App) SetupPlatform() {
 	a.initDaemon()
 	a.setupSettings()
 	a.installTray()
-	go a.restoreTabs()
 	go a.watchSessions()
 	go a.watchAgentPulse()
 	go a.watchRemotePulse()
@@ -820,9 +819,8 @@ func (a *App) openLink(raw string) {
 			return
 		}
 	}
-	index := a.index
 	projects := a.projectList
-	if index == nil || len(projects) == 0 {
+	if !a.daemonAvailable() || len(projects) == 0 {
 		a.err = t("没有找到会话 ", "Session not found: ") + id
 		return
 	}
@@ -832,7 +830,7 @@ func (a *App) openLink(raw string) {
 		// ponytail: newest 400 sessions per project; add an id lookup if
 		// links must reach older ones.
 		for _, project := range projects {
-			list, err := index.Load(ctx, project.ID, nil, 400)
+			list, err := a.listSessionsRPC(ctx, project.ID)
 			if err != nil {
 				continue
 			}

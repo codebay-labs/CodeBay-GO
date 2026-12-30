@@ -75,6 +75,12 @@ var Events = []string{
 	protocol.EventCronRun,
 	protocol.EventCronChanged,
 	protocol.EventAuthScopeRevoked,
+	protocol.EventQuotaChanged,
+	protocol.EventSettingsChanged,
+	protocol.EventProjectsChanged,
+	protocol.EventWorkspaceChanged,
+	protocol.EventTabsChanged,
+	protocol.EventDiffnotesChanged,
 	channelmcp.Event,
 }
 

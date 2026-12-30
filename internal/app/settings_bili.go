@@ -66,21 +66,16 @@ func (a *App) biliBuiltinSelected(host string) bool {
 // hostHasEnabledBiliMember reports whether any channel already has an enabled
 // member with long-context enabled on host.
 func (a *App) hostHasEnabledBiliMember(host string) (bool, error) {
-	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return false, fmt.Errorf("%s", t("频道数据尚未加载，无法确认已有超长上下文成员", "Channels data is not loaded, so existing long-context members cannot be checked"))
 	}
-	chans, err := st.store.ListChannels()
+	chans, err := a.channelGW().ListChannels()
 	if err != nil {
 		return false, err
 	}
 	host = strings.TrimSpace(host)
 	for _, ch := range chans {
-		members, err := st.store.ListMembers(ch.ID)
-		if err != nil {
-			return false, err
-		}
-		for _, m := range members {
+		for _, m := range ch.Members {
 			if m.Enabled && m.BillionContext && strings.TrimSpace(m.Remote) == host {
 				return true, nil
 			}
@@ -120,15 +115,16 @@ func (a *App) ensureContextEngineDefault(host string) error {
 		}
 		return nil
 	}
-	if a.settingsStore == nil {
+	if !a.daemonAvailable() {
 		return fmt.Errorf("%s", t("本机设置存储不可用，无法确定上下文引擎", "Local settings storage is unavailable, so the context engine cannot be determined"))
 	}
-	doc, err := a.settingsStore.Patch(patch)
+	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+	updated, err := a.patchSettingsValues(ctx, patch)
+	cancel()
 	if err != nil {
 		return fmt.Errorf("%s: %w", t("写入本机设置失败，未启用超长上下文", "Failed to write local settings; long context was not enabled"), err)
 	}
-	a.settingsValues = doc.Values
-	currentRemoteSettings = doc.Values
+	a.setSettingsValues(updated)
 	if a.settingsWin != nil {
 		a.settingsWin.Invalidate()
 	}

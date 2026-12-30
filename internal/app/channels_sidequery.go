@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -39,64 +38,6 @@ type channelSideDialog struct {
 	cancel                 context.CancelFunc
 	requestID              string
 	last                   sidequery.Request
-}
-
-// daemonSnapshotRuntime adapts the daemon's channels.runtime.snapshot payload
-// to sidequery's read-only runtime interface when connected to an older daemon
-// that does not yet expose channels.side.* RPCs.
-type daemonSnapshotRuntime struct {
-	mu   sync.RWMutex
-	snap channelRuntimeSnapshot
-}
-
-func (r *daemonSnapshotRuntime) Update(snap channelRuntimeSnapshot) {
-	r.mu.Lock()
-	r.snap = snap
-	r.mu.Unlock()
-}
-
-func (r *daemonSnapshotRuntime) SideRuntime(_, topicID, memberID string) channels.SideRuntime {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := channels.SideRuntime{State: channels.MemberIdle}
-	if ts, ok := r.snap.Topics[topicID]; ok {
-		if m, ok := ts.Members[memberID]; ok {
-			out.State = m.State
-			out.MessageID = m.ActiveMsgID
-			out.StartedAt = m.StartedAt
-			out.Queued = m.Queued
-			out.ToolCount = m.ToolCount
-			out.Activity = sideActivityFromTool(m.ActiveTool)
-			out.Task = m.ActiveTask
-			out.ActiveToolName = m.ActiveTool
-			if (out.State == channels.MemberIdle || out.State == channels.MemberError) && !m.UnavailableUntil.IsZero() && time.Now().Before(m.UnavailableUntil) {
-				out.State = channels.MemberQuota
-			}
-		}
-	}
-	return out
-}
-
-func (r *daemonSnapshotRuntime) IsTopicPaused(topicID string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if ts, ok := r.snap.Topics[topicID]; ok {
-		return ts.Paused
-	}
-	return false
-}
-
-func sideActivityFromTool(activeTool string) string {
-	s := strings.ToLower(strings.TrimSpace(activeTool))
-	if s == "" {
-		return ""
-	}
-	switch s {
-	case "read", "search", "edit", "execute", "think", "fetch":
-		return s
-	default:
-		return "tool"
-	}
 }
 
 func isMethodNotFound(err error) bool {
@@ -177,7 +118,7 @@ func (a *App) runChannelSideQuery(d *channelSideDialog, r sidequery.Request) {
 	if r.Target != "" {
 		r.MemberID = ""
 	} else if r.MemberID == "" && d.member != "" {
-		if ch, err := st.store.GetChannel(d.channel); err == nil {
+		if ch, err := a.channelGW().GetChannel(d.channel); err == nil {
 			if m, ok := ch.MemberByID(d.member); ok && m.Enabled {
 				r.MemberID = d.member
 			} else {
@@ -222,54 +163,23 @@ func (a *App) runChannelSideQuery(d *channelSideDialog, r sidequery.Request) {
 	d.busy = true
 	d.result = ""
 
-	daemon, daemonSide, rpc := st.daemonBacked, st.daemonSideQuery, a.agentRPC
-	cachedSnap := st.daemonRuntime
-	if !daemon && st.sideEngine == nil && st.store != nil && st.hub != nil {
-		st.sideEngine = sidequery.New(st.store, st.hub, a.settingsStore)
-	}
-	if daemon && st.sideDaemonEngine == nil && st.store != nil {
-		st.sideDaemonRuntime = &daemonSnapshotRuntime{snap: cachedSnap}
-		st.sideDaemonEngine = sidequery.New(st.store, st.sideDaemonRuntime, a.settingsStore)
-	}
-	localEngine := st.sideEngine
-	daemonRuntime := st.sideDaemonRuntime
-	daemonFallbackEngine := st.sideDaemonEngine
-
+	daemonSide, rpc, offline := st.daemonSideQuery, a.agentRPC, a.daemonUnavailable
 	go func() {
 		var res sidequery.Result
 		var err error
 		markDaemonSideUnsupported := false
 
-		if daemon && daemonSide && rpc != nil {
+		switch {
+		case rpc == nil || offline:
+			err = errors.New(t("后台服务未连接", "Daemon disconnected"))
+		case daemonSide:
 			res, err = desktopSideRPC(ctx, rpc, r)
 			if errors.Is(err, errSideRPCUnsupported) {
 				markDaemonSideUnsupported = true
-				daemonSide = false
-				err = nil
-			}
-		}
-		if daemon && !daemonSide {
-			if daemonFallbackEngine == nil || daemonRuntime == nil {
 				err = errors.New(t("旁路查询不可用，请检查或升级后台服务", "Side queries unavailable; check or upgrade the daemon"))
-			} else {
-				snap := cachedSnap
-				if rpc != nil {
-					var fresh channelRuntimeSnapshot
-					if rpc.callRPC(protocol.MethodChannelsRuntimeSnapshot, map[string]any{}, &fresh) == nil {
-						snap = fresh
-					}
-				}
-				daemonRuntime.Update(snap)
-				res, err = daemonFallbackEngine.Query(ctx, sidequery.Principal{Key: "desktop"}, r)
 			}
-		} else if !daemon {
-			if localEngine == nil {
-				err = errors.New(t("查询服务不可用", "Query service unavailable"))
-			} else {
-				res, err = localEngine.Query(ctx, sidequery.Principal{Key: "desktop"}, r)
-			}
-		} else if rpc == nil {
-			err = errors.New(t("后台服务未连接", "Daemon disconnected"))
+		default:
+			err = errors.New(t("旁路查询不可用，请检查或升级后台服务", "Side queries unavailable; check or upgrade the daemon"))
 		}
 		cancel()
 		a.post(func() {

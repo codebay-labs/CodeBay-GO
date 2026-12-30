@@ -13,7 +13,8 @@ import (
 
 func TestBotDirectoryRightPaneAndMutualExclusion(tst *testing.T) {
 	a, ch, _, member := policyTestApp(tst, nil)
-	if _, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	h := daemonFor(tst, a)
+	if _, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "Architect",
 		AgentKind: "claude",
 		WorkDir:   member.WorkDir,
@@ -21,7 +22,7 @@ func TestBotDirectoryRightPaneAndMutualExclusion(tst *testing.T) {
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	h.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
 	a.switchMode(workspace.Channels)
 	a.railCollapsed = false
 	a.dockCollapsed = false
@@ -62,14 +63,15 @@ func TestBotDirectoryRightPaneAndMutualExclusion(tst *testing.T) {
 
 func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	a, ch, _, member := policyTestApp(tst, nil)
-	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	h := daemonFor(tst, a)
+	h.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
 	a.switchMode(workspace.Channels)
 	a.openProfilesDMModal()
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 
 	// Create a new global profile via the unified member editor modal.
-	beforeProfs, _ := a.channels.store.ListMemberProfiles()
+	beforeProfs, _ := h.store.ListMemberProfiles()
 	a.openCreateProfileModal()
 	tt.Frame()
 	if !a.channels.memModalOpen || !a.channels.memModalProfileOnly {
@@ -88,7 +90,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	a.channels.memModalOpen = false
 	tt.Frame()
 
-	profs, err := a.channels.store.ListMemberProfiles()
+	profs, err := h.store.ListMemberProfiles()
 	if err != nil || len(profs) != len(beforeProfs)+1 {
 		tst.Fatalf("expected %d profiles after create, got %+v err=%v", len(beforeProfs)+1, profs, err)
 	}
@@ -152,7 +154,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 		tst.Fatalf("commitMemberModal update failed: %s", a.channels.memModalErr)
 	}
 	a.channels.memModalOpen = false
-	updated, err := a.channels.store.GetMemberProfile(createdProf.ID)
+	updated, err := h.store.GetMemberProfile(createdProf.ID)
 	if err != nil || updated.Role != "Strict code review" || updated.ThoughtLevel != "high" || updated.Handle != createdProf.Handle {
 		tst.Fatalf("expected updated profile, got %+v err=%v", updated, err)
 	}
@@ -177,7 +179,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	if !a.commitMemberModal() {
 		tst.Fatalf("commitMemberModal add group member failed: %s", a.channels.memModalErr)
 	}
-	chAfter, _ := a.channels.store.GetChannel(ch.ID)
+	chAfter, _ := h.store.GetChannel(ch.ID)
 	var addedMem channels.Member
 	for _, m := range chAfter.Members {
 		if m.DisplayName == "LocalOnlyMember" {
@@ -190,10 +192,10 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	}
 
 	// Duplicate profile.
-	dupsBefore, _ := a.channels.store.ListMemberProfiles()
+	dupsBefore, _ := h.store.ListMemberProfiles()
 	entry, _ = a.botDirEntryByKey("prof:" + createdProf.ID)
 	a.botDirDuplicate(entry)
-	if profs2, _ := a.channels.store.ListMemberProfiles(); len(profs2) != len(dupsBefore)+1 {
+	if profs2, _ := h.store.ListMemberProfiles(); len(profs2) != len(dupsBefore)+1 {
 		tst.Fatalf("expected %d profiles after duplicate, got %d", len(dupsBefore)+1, len(profs2))
 	}
 
@@ -210,16 +212,16 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 		tst.Fatalf("expected sync bar actions when linked; texts=%v", tt.Texts())
 	}
 	// Override linked member locally, then sync from profile to clear override and propagate role.
-	linkedMem, err := a.channels.store.GetMember(groups[0].memberID)
+	linkedMem, err := h.store.GetMember(groups[0].memberID)
 	if err != nil {
 		tst.Fatal(err)
 	}
 	linkedMem.Role = "Local override role"
 	linkedMem.ProfileOverrides = map[string]bool{"role": true}
-	if _, _, err := a.channels.store.UpdateMember(linkedMem); err != nil {
+	if _, _, err := h.store.UpdateMember(linkedMem); err != nil {
 		tst.Fatal(err)
 	}
-	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	h.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
 	a.openEditProfileModal(entry)
 	tt.Frame()
 	foundStatus, foundSummary := false, false
@@ -238,7 +240,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	if count, err := a.syncProfileToAllLinked(a.channels); err != nil || count != 1 {
 		tst.Fatalf("syncProfileToAllLinked count=%d err=%v", count, err)
 	}
-	syncedMem, err := a.channels.store.GetMember(groups[0].memberID)
+	syncedMem, err := h.store.GetMember(groups[0].memberID)
 	if err != nil || syncedMem.Role != "Synced global role" || len(syncedMem.ProfileOverrides) != 0 {
 		tst.Fatalf("expected override cleared and role synced, got role=%q ov=%+v err=%v", syncedMem.Role, syncedMem.ProfileOverrides, err)
 	}
@@ -246,7 +248,7 @@ func TestBotDirectoryCreateEditJoinGroupAndDelete(tst *testing.T) {
 	if count, err := a.unlinkAllProfileMembers(a.channels); err != nil || count != 1 {
 		tst.Fatalf("unlinkAllProfileMembers count=%d err=%v", count, err)
 	}
-	unlinkedMem, err := a.channels.store.GetMember(groups[0].memberID)
+	unlinkedMem, err := h.store.GetMember(groups[0].memberID)
 	if err != nil || unlinkedMem.ProfileID != "" || unlinkedMem.Role != "Synced global role" {
 		tst.Fatalf("expected unlinked member to retain role, got profileID=%q role=%q err=%v", unlinkedMem.ProfileID, unlinkedMem.Role, err)
 	}
@@ -292,7 +294,8 @@ func TestFormatModelAndThoughtDisplay(tst *testing.T) {
 	}
 
 	a, ch, _, member := policyTestApp(tst, nil)
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	h := daemonFor(tst, a)
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:         "DisplayBot",
 		AgentKind:    "antigravity",
 		Model:        `"gemini-pro-orchestrator-neon"`,
@@ -302,7 +305,7 @@ func TestFormatModelAndThoughtDisplay(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	h.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
 	a.openProfilesDMModal()
 	a.channels.botDir.selectedKey = "prof:" + prof.ID
 	tt := ui.NewTester(a.botDirectoryView, 900, 700)
@@ -317,16 +320,18 @@ func TestFormatModelAndThoughtDisplay(tst *testing.T) {
 
 func TestCopyProfileSwitchesModalAndCrossGroupCopyDecouples(tst *testing.T) {
 	a, ch1, _, member := policyTestApp(tst, nil)
-	ch2, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "my-app", Name: "group-2"})
+	h := daemonFor(tst, a)
+	ch2, err := h.store.CreateChannel(channels.Channel{ProjectKey: "my-app", Name: "group-2"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name: "OriginalBot", AgentKind: "claude", WorkDir: member.WorkDir, Role: "original",
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
+	h.refreshChannelsCache(ch1.ID, ch1.Topics[0].ID)
 	linkedMem, err := a.copyProfileToChannel(prof.ID, ch1.ID)
 	if err != nil || linkedMem.ProfileID != prof.ID {
 		tst.Fatalf("copyProfileToChannel failed: %+v err=%v", linkedMem, err)
@@ -341,7 +346,7 @@ func TestCopyProfileSwitchesModalAndCrossGroupCopyDecouples(tst *testing.T) {
 	}
 
 	// Duplicating from the profile modal switches the modal to the new copy.
-	a.refreshChannelsCache(ch1.ID, ch1.Topics[0].ID)
+	h.refreshChannelsCache(ch1.ID, ch1.Topics[0].ID)
 	a.switchMode(workspace.Channels)
 	a.openEditProfileModal(botDirectoryEntry{profile: prof})
 	tt := ui.NewTester(a.View, 1400, 900)
@@ -362,11 +367,11 @@ func TestCopyProfileSwitchesModalAndCrossGroupCopyDecouples(tst *testing.T) {
 	if !a.commitMemberModal() {
 		tst.Fatalf("commit duplicate failed: %s", a.channels.memModalErr)
 	}
-	origAfter, _ := a.channels.store.GetMemberProfile(prof.ID)
+	origAfter, _ := h.store.GetMemberProfile(prof.ID)
 	if origAfter.Name != "OriginalBot" || origAfter.Role != "original" {
 		tst.Fatalf("editing duplicate mutated original profile: %+v", origAfter)
 	}
-	copyAfter, _ := a.channels.store.GetMemberProfile(a.channels.memModalProfileID)
+	copyAfter, _ := h.store.GetMemberProfile(a.channels.memModalProfileID)
 	if copyAfter.Name != "CopyEdited" || copyAfter.Role != "copy role" || copyAfter.Handle == prof.Handle {
 		tst.Fatalf("duplicate did not save cleanly: %+v", copyAfter)
 	}

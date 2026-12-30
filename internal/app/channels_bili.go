@@ -43,7 +43,7 @@ func applyBiliReading(msg *channels.Message, item biliHistoryItem) bool {
 
 func (a *App) resolveBiliHistory(topic string, msgs []channels.Message) {
 	st := a.channels
-	if a.win == nil || st == nil || st.store == nil {
+	if a.win == nil || st == nil || !a.channelStoreReady() {
 		return
 	}
 	var ch channels.Channel
@@ -75,7 +75,7 @@ func (a *App) resolveBiliHistory(topic string, msgs []channels.Message) {
 		if !known {
 			session = st.memberSync[topic][m.SenderID].SessionID
 			if session == "" {
-				session, _, _ = st.store.GetTopicMemberState(topic, m.SenderID)
+				session, _, _ = a.channelGW().GetTopicMemberState(topic, m.SenderID)
 			}
 			sessions[m.SenderID] = session
 		}

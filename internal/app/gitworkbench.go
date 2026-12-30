@@ -297,15 +297,15 @@ func (a *App) wbSaveWidths() {
 }
 
 func (a *App) persistGitSettings(values map[string]any) {
-	if a.settingsStore == nil {
+	if !a.daemonAvailable() {
 		return
 	}
-	doc, err := a.settingsStore.Patch(settingsPatch([]string{"git"}, values))
+	latest, err := a.patchSettingsNow(settingsPatch([]string{"git"}, values))
 	if err != nil {
 		a.err = err.Error()
 		return
 	}
-	a.settingsValues = doc.Values
+	a.setSettingsValues(latest)
 }
 
 func (a *App) wbLogPageSize() int {

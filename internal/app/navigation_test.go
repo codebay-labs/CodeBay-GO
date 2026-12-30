@@ -15,7 +15,7 @@ import (
 func TestNavigationHomeAndRail(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	a := dockTestApp(tst, project, root)
-	a.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	mountChannelsDaemon(tst, a, &stubChannelDriver{})
 	tst.Cleanup(a.closeChannels)
 	a.openHome()
 	if a.mode() != workspace.Channels || !a.channels.loaded {
@@ -100,25 +100,32 @@ func TestNavigationEditorAgent(tst *testing.T) {
 func TestNavigationResumeTopicAndFiles(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	a := dockTestApp(tst, project, root)
-	a.initChannelsAt(filepath.Join(tst.TempDir(), "channels.sqlite"))
+	h := mountChannelsDaemon(tst, a, &stubChannelDriver{})
 	tst.Cleanup(a.closeChannels)
-	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "Team"})
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: project.Name, Name: "Team"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	topic, err := a.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "Review", Kind: channels.TopicFeature})
+	topic, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "Review", Kind: channels.TopicFeature})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err = a.channels.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "Other", Kind: channels.TopicFeature}); err != nil {
+	if _, err = h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "Other", Kind: channels.TopicFeature}); err != nil {
 		tst.Fatal(err)
 	}
 	a.workspaces = map[string]workspace.State{project.ID: {Mode: workspace.Git, ChannelID: ch.ID, TopicID: topic.ID, File: "README.md", Open: []string{"README.md"}}}
 	a.openHome()
+	h.settle()
 	if a.mode() != workspace.Channels || a.channels.activeID != ch.ID || a.channels.activeTopicID != topic.ID {
 		tst.Fatal("did not restore channel and topic")
 	}
 	a.jumpFromChannel(project.ID, workspace.Code)
+	dockWait(tst, "saved editor file load", func() bool {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
+		tab := a.findReaderTab(project.ID, "README.md", false)
+		return tab != nil && tab.loaded && !tab.loading
+	})
 	if a.readerActive == nil || a.readerActive.path != "README.md" {
 		tst.Fatal("saved editor file not restored")
 	}

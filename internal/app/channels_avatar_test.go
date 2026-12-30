@@ -13,13 +13,13 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/settings"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestMemberAvatarPicker(tst *testing.T) {
 	a, ch, _, m := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	a.biliHosts = map[string]*biliHostState{
 		"": {loaded: true, status: bilicontext.Status{Ready: false}},
 	}
@@ -45,7 +45,7 @@ func TestMemberAvatarPicker(tst *testing.T) {
 		tst.Fatalf("unexpected draft %q %v", st.memModalAvatar, tt.Texts())
 	}
 	click("取消")
-	saved, err := st.store.GetMember(m.ID)
+	saved, err := h.store.GetMember(m.ID)
 	if err != nil || saved.Avatar != "" {
 		tst.Fatal("cancel changed avatar", err)
 	}
@@ -54,7 +54,7 @@ func TestMemberAvatarPicker(tst *testing.T) {
 	click("更换头像")
 	click("头像 3")
 	click("保存更新")
-	fresh, err := st.store.GetChannel(ch.ID)
+	fresh, err := h.store.GetChannel(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestMemberAvatarPicker(tst *testing.T) {
 	click("更换头像")
 	click("使用默认")
 	click("保存更新")
-	saved, err = st.store.GetMember(m.ID)
+	saved, err = h.store.GetMember(m.ID)
 	if err != nil || saved.Avatar != "" {
 		tst.Fatal("reset failed", err)
 	}
@@ -124,17 +124,21 @@ func TestMemberAvatarSource(t *testing.T) {
 }
 
 func TestPersonalChannelAvatar(tst *testing.T) {
+	settingsTestHome(tst)
 	a, ch, _, _ := policyTestApp(tst, nil)
-	a.settingsStore = settings.Open(filepath.Join(tst.TempDir(), "settings.json"))
+	h := daemonFor(tst, a)
+	// Avatar changes persist through the daemon's settings.patch RPC, which the
+	// channels-only fixture does not mount; bind the full in-process daemon too.
+	wireTestRPC(tst, a)
 	a.settingsLoadOnce()
 	a.switchMode(workspace.Channels)
 	id := ch.Topics[0].ID
 	for _, sender := range []channels.SenderType{channels.SenderUser, channels.SenderExternal} {
-		if _, err := a.channels.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: id, SenderType: sender, Text: "进度怎么样了？", Status: channels.MessageDone, CreatedAt: time.Now()}); err != nil {
+		if _, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: id, SenderType: sender, Text: "进度怎么样了？", Status: channels.MessageDone, CreatedAt: time.Now()}); err != nil {
 			tst.Fatal(err)
 		}
 	}
-	a.selectTopic(ch.ID, id)
+	h.selectTopic(ch.ID, id)
 	tt := ui.NewTester(a.View, 1400, 860)
 	tt.Frame()
 	click := func(label string) {
@@ -149,9 +153,9 @@ func TestPersonalChannelAvatar(tst *testing.T) {
 	}
 	click("更换我的头像")
 	click("头像 6")
-	doc, err := a.settingsStore.Load()
-	if err != nil || settingsString(doc.Values, "ui", "channelAvatar") != "portrait:6" || a.myChannelAvatar() != "portrait:6" || !tt.HasText("IM") {
-		tst.Fatal("avatar persistence or external sender failed", err)
+	values := loadTestSettings(tst)
+	if settingsString(values, "ui", "channelAvatar") != "portrait:6" || a.myChannelAvatar() != "portrait:6" || !tt.HasText("IM") {
+		tst.Fatal("avatar persistence or external sender failed")
 	}
 	a.OpenSettingsPageForRender(settingsPageIndex("general"))
 	tt = ui.NewTester(a.SettingsViewForRender(), 1060, 720)

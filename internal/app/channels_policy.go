@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -62,44 +61,14 @@ func executingPeer(ch channels.Channel, self channels.Member) string {
 	return ""
 }
 
-// pushMemberPolicies hands the current rules to every live session of a member.
-// A rule edit must reach the next turn without costing the conversation.
-func (a *App) pushMemberPolicies(ch channels.Channel, m channels.Member) {
-	st := a.channels
-	if st == nil {
-		return
-	}
-	rules := memberPolicies(ch, m)
-	type target struct{ key, remote string }
-	var targets []target
-	st.sessMu.Lock()
-	for key, s := range st.sessions {
-		if s.channelID == ch.ID && s.memberID == m.ID && s.started {
-			targets = append(targets, target{key: key, remote: s.remote})
-		}
-	}
-	st.sessMu.Unlock()
-	for _, tg := range targets {
-		go func(tg target) {
-			client, _, err := a.channelClientForRemote(tg.remote)
-			if err != nil || client == nil {
-				return
-			}
-			_ = client.callRPC(protocol.MethodAgentSetPolicies, map[string]any{
-				"id": tg.key, "policies": rules, "policy_host": m.Remote,
-			}, nil)
-		}(tg)
-	}
-}
-
 // applyPolicyEvent turns a daemon refusal into something the owner can act on:
 // the topic says what was refused and why, and a one-click reroute appears.
 func (a *App) applyPolicyEvent(chID, topicID, memID string, e acpservice.PolicyEvent) {
 	st := a.channels
-	if st == nil || st.hub == nil {
+	if st == nil {
 		return
 	}
-	ch, err := st.store.GetChannel(chID)
+	ch, err := a.channelGW().GetChannel(chID)
 	if err != nil {
 		return
 	}
@@ -122,7 +91,7 @@ func (a *App) applyPolicyEvent(chID, topicID, memID string, e acpservice.PolicyE
 	if e.Stopped {
 		b.WriteString("\n该成员未申请权限就直接执行，已中止本轮。")
 	}
-	st.hub.PostSystemNote(chID, topicID, b.String())
+	a.channelPostSystemNote(chID, topicID, b.String())
 
 	route, decided := channels.RerouteFor(ch, from, e.Rule, channels.RouteInput{
 		Channel:      ch,
@@ -156,7 +125,7 @@ func (a *App) applyPolicyEvent(chID, topicID, memID string, e acpservice.PolicyE
 // the receiving member is woken by a request rather than by a status note.
 func (a *App) acceptTopicAction(chID, topicID string) {
 	st := a.channels
-	if st == nil || st.hub == nil {
+	if st == nil {
 		return
 	}
 	st.actMu.Lock()
@@ -166,7 +135,7 @@ func (a *App) acceptTopicAction(chID, topicID string) {
 	if !ok || act.ToMember == "" {
 		return
 	}
-	ch, err := st.store.GetChannel(chID)
+	ch, err := a.channelGW().GetChannel(chID)
 	if err != nil {
 		return
 	}
@@ -180,7 +149,7 @@ func (a *App) acceptTopicAction(chID, topicID string) {
 	} else {
 		text = fmt.Sprintf("@%s 这部分交给你：%s\n（%s）", to.Handle, act.Detail, act.Why)
 	}
-	if _, err := st.hub.SendUserMessage(context.Background(), chID, topicID, text); err != nil {
+	if err := a.channelGW().SendUserReply(chID, topicID, text, nil, nil, false, 0); err != nil {
 		a.err = err.Error()
 	}
 	a.refreshChannelsCache(chID, topicID)
@@ -212,16 +181,15 @@ func (a *App) topicAction(topicID string) (pendingAction, bool) {
 // last thing arbitration consults.
 func (a *App) channelBusyMembers(chID, topicID string) map[string]bool {
 	out := map[string]bool{}
-	st := a.channels
-	if st == nil || st.hub == nil {
+	if a.channels == nil {
 		return out
 	}
-	ch, err := st.store.GetChannel(chID)
+	ch, err := a.channelGW().GetChannel(chID)
 	if err != nil {
 		return out
 	}
 	for _, m := range ch.Members {
-		if st.hub.MemberStatus(chID, topicID, m.ID).State == channels.MemberRunning {
+		if a.channelMemberRuntime(chID, topicID, m.ID).State == channels.MemberRunning {
 			out[m.ID] = true
 		}
 	}
@@ -275,10 +243,10 @@ func (a *App) topicWorkDir(ch channels.Channel, top channels.Topic) string {
 // verdict. The member that did the work never grades itself.
 func (a *App) runTopicVerify(chID, topicID string) {
 	st := a.channels
-	if st == nil || st.store == nil || st.hub == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
-	ch, err := st.store.GetChannel(chID)
+	ch, err := a.channelGW().GetChannel(chID)
 	if err != nil {
 		return
 	}
@@ -288,7 +256,7 @@ func (a *App) runTopicVerify(chID, topicID string) {
 	}
 	member, why, ok := a.verifyExecutor(ch, top)
 	if !ok {
-		st.hub.PostSystemNote(chID, topicID, "验收无法执行："+why)
+		a.channelPostSystemNote(chID, topicID, "验收无法执行："+why)
 		return
 	}
 	dir := strings.TrimSpace(top.VerifyWorkDir)
@@ -297,9 +265,12 @@ func (a *App) runTopicVerify(chID, topicID string) {
 	}
 	command := strings.TrimSpace(top.VerifyCommand)
 	started := time.Now()
-	_, _ = st.store.SetTopicVerify(topicID, channels.Verify{
+	if _, err := a.channelGW().SetTopicVerify(topicID, chID, channels.Verify{
 		State: channels.VerifyRunning, Remote: member.Remote, Command: command, At: started,
-	})
+	}, ""); err != nil {
+		a.err = err.Error()
+		return
+	}
 	a.refreshChannelsCache(chID, topicID)
 
 	go func() {
@@ -328,13 +299,13 @@ func (a *App) runTopicVerify(chID, topicID string) {
 				verdict.ExitCode, verdict.Output = out.ExitCode, out.Output
 			}
 		}
+		current, curErr := a.channelGW().GetTopic(topicID)
 		a.post(func() {
 			// A rewind or a newer check invalidates this result.
 			if a.channels != st {
 				return
 			}
-			current, err := st.store.GetTopic(topicID)
-			if err != nil || current.Verify.State != channels.VerifyRunning || !current.Verify.At.Equal(started) {
+			if curErr != nil || current.Verify.State != channels.VerifyRunning || !current.Verify.At.Equal(started) {
 				return
 			}
 			a.finishTopicVerify(chID, topicID, member, why, verdict)
@@ -347,10 +318,10 @@ func (a *App) runTopicVerify(chID, topicID string) {
 // wake anyone by itself.
 func (a *App) finishTopicVerify(chID, topicID string, member channels.Member, why string, v channels.Verify) {
 	st := a.channels
-	if st == nil || st.store == nil || st.hub == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
-	top, err := st.store.SetTopicVerify(topicID, v)
+	top, err := a.channelGW().SetTopicVerify(topicID, chID, v, "")
 	if err != nil {
 		a.err = err.Error()
 		return
@@ -373,7 +344,7 @@ func (a *App) finishTopicVerify(chID, topicID string, member channels.Member, wh
 	if out := tailText(v.Output, 1200); out != "" {
 		b.WriteString("\n```\n" + out + "\n```")
 	}
-	st.hub.PostSystemNote(chID, topicID, b.String())
+	a.channelPostSystemNote(chID, topicID, b.String())
 
 	if v.State == channels.VerifyFail {
 		st.actMu.Lock()
@@ -389,14 +360,21 @@ func (a *App) finishTopicVerify(chID, topicID string, member channels.Member, wh
 	a.refreshChannelsCache(chID, topicID)
 }
 
+// channelPostSystemNote posts a system note through the daemon.
+func (a *App) channelPostSystemNote(chID, topicID, text string) {
+	if err := a.channelGW().PostSystemNote(chID, topicID, text); err != nil {
+		a.err = err.Error()
+	}
+}
+
 // maybeVerifyAfterTurn runs the check once a working member settles, which is the
 // moment its claim of "done" becomes testable.
 func (a *App) maybeVerifyAfterTurn(chID, topicID, memID string) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if st == nil || !a.channelStoreReady() {
 		return
 	}
-	ch, err := st.store.GetChannel(chID)
+	ch, err := a.channelGW().GetChannel(chID)
 	if err != nil {
 		return
 	}
@@ -414,7 +392,7 @@ func (a *App) maybeVerifyAfterTurn(chID, topicID, memID string) {
 	}
 	// Do not start a build for a read-only investigation, a lookup or
 	// a pending decision. Wait until parallel work has settled.
-	w, err := st.store.Workspace(topicID)
+	w, err := a.channelGW().Workspace(topicID)
 	if err != nil || w.Running > 0 {
 		return
 	}
@@ -457,4 +435,30 @@ func policyEventFrom(raw json.RawMessage) (acpservice.PolicyEvent, bool) {
 		return e, false
 	}
 	return e, true
+}
+
+// ---- Policy gateway ---------------------------------------------------------
+
+func (g *channelGateway) ListPolicies(channelID string) ([]policy.Rule, error) {
+	ch, err := g.GetChannel(channelID)
+	if err != nil {
+		return nil, err
+	}
+	return ch.Policies, nil
+}
+
+func (g *channelGateway) AddPolicy(r policy.Rule) (policy.Rule, error) {
+	var out policy.Rule
+	err := g.rpcIdem(protocol.MethodChannelsPolicyAdd, r, &out)
+	return out, err
+}
+
+func (g *channelGateway) UpdatePolicy(r policy.Rule) (policy.Rule, error) {
+	var out policy.Rule
+	err := g.rpc(protocol.MethodChannelsPolicyUpdate, r, &out)
+	return out, err
+}
+
+func (g *channelGateway) RemovePolicy(channelID, id string) error {
+	return g.rpc(protocol.MethodChannelsPolicyRemove, map[string]any{"channel_id": channelID, "id": id}, nil)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/app"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/localdaemon"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -52,6 +53,9 @@ func main() {
 	sessions := seedChannels(projectDir)
 
 	state := app.New()
+	daemon := localdaemon.New()
+	defer daemon.Close()
+	state.SetLocalRPC(daemon.Call)
 	state.Reload()
 	state.ForceLightForRender()
 	state.ForceLanguageForRender("zh-Hans")

@@ -15,7 +15,8 @@ import (
 
 func TestChannelIMSidebarFilterAndDMFromProfile(tst *testing.T) {
 	a, ch, _, member := policyTestApp(tst, nil)
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	h := daemonFor(tst, a)
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "SoloBot",
 		AgentKind: "claude",
 		WorkDir:   member.WorkDir,
@@ -119,10 +120,11 @@ func TestChannelIMFeishuQuickGridPinnedAndTimeFormat(tst *testing.T) {
 
 func TestChannelSidebarReflectsDMProfileRename(tst *testing.T) {
 	a, _, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	a.switchMode(workspace.Channels)
 	a.railCollapsed = false
 	a.dockCollapsed = false
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "OldBotName",
 		AgentKind: "claude",
 		WorkDir:   tst.TempDir(),
@@ -130,11 +132,11 @@ func TestChannelSidebarReflectsDMProfileRename(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	dm, err := h.store.FindOrCreateDMByProfile(prof)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if err := a.channels.store.SetChannelPinned(dm.ID, true); err != nil {
+	if err := h.store.SetChannelPinned(dm.ID, true); err != nil {
 		tst.Fatal(err)
 	}
 	a.refreshChannelsCache(dm.ID, "")
@@ -145,7 +147,7 @@ func TestChannelSidebarReflectsDMProfileRename(tst *testing.T) {
 	}
 
 	prof.Name = "NewBotName"
-	if _, err := a.channels.store.UpdateMemberProfile(prof); err != nil {
+	if _, err := h.store.UpdateMemberProfile(prof); err != nil {
 		tst.Fatal(err)
 	}
 	a.refreshChannelsCache(dm.ID, a.channels.activeTopicID)
@@ -160,7 +162,8 @@ func TestChannelSidebarReflectsDMProfileRename(tst *testing.T) {
 
 func TestPushMemberToProfileClearsOverridesAndRenamesDM(tst *testing.T) {
 	a, _, _, _ := policyTestApp(tst, nil)
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	h := daemonFor(tst, a)
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "ArchiveBot",
 		AgentKind: "claude",
 		WorkDir:   tst.TempDir(),
@@ -169,11 +172,11 @@ func TestPushMemberToProfileClearsOverridesAndRenamesDM(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	dm, err := h.store.FindOrCreateDMByProfile(prof)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dmCh, err := a.channels.store.GetChannel(dm.ID)
+	dmCh, err := h.store.GetChannel(dm.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -184,10 +187,10 @@ func TestPushMemberToProfileClearsOverridesAndRenamesDM(tst *testing.T) {
 	dmMem.DisplayName = "LocalName"
 	dmMem.Role = "Local role"
 	dmMem.ProfileOverrides = map[string]bool{"display_name": true, "role": true}
-	if _, _, err := a.channels.store.UpdateMember(dmMem); err != nil {
+	if _, _, err := h.store.UpdateMember(dmMem); err != nil {
 		tst.Fatal(err)
 	}
-	current, err := a.channels.store.GetMember(dmMem.ID)
+	current, err := h.store.GetMember(dmMem.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -202,14 +205,14 @@ func TestPushMemberToProfileClearsOverridesAndRenamesDM(tst *testing.T) {
 	if saved.Name != "PushedName" || saved.Role != "Pushed role" {
 		tst.Fatalf("saved profile = %+v, want pushed values", saved)
 	}
-	got, err := a.channels.store.GetChannel(dm.ID)
+	got, err := h.store.GetChannel(dm.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
 	if got.Name != "PushedName" {
 		tst.Fatalf("DM name after push = %q, want PushedName", got.Name)
 	}
-	mem, err := a.channels.store.GetMember(dmMem.ID)
+	mem, err := h.store.GetMember(dmMem.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -220,7 +223,8 @@ func TestPushMemberToProfileClearsOverridesAndRenamesDM(tst *testing.T) {
 
 func TestMemberModalExplainsSyncStateAndRestoresFollow(tst *testing.T) {
 	a, _, _, _ := policyTestApp(tst, nil)
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	h := daemonFor(tst, a)
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "GlobalBot",
 		AgentKind: "claude",
 		WorkDir:   tst.TempDir(),
@@ -229,11 +233,11 @@ func TestMemberModalExplainsSyncStateAndRestoresFollow(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	dm, err := h.store.FindOrCreateDMByProfile(prof)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dmCh, err := a.channels.store.GetChannel(dm.ID)
+	dmCh, err := h.store.GetChannel(dm.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -244,12 +248,12 @@ func TestMemberModalExplainsSyncStateAndRestoresFollow(tst *testing.T) {
 	dmMem.DisplayName = "LocalBot"
 	dmMem.Role = "Local role"
 	dmMem.ProfileOverrides = map[string]bool{"display_name": true, "role": true}
-	if _, _, err := a.channels.store.UpdateMember(dmMem); err != nil {
+	if _, _, err := h.store.UpdateMember(dmMem); err != nil {
 		tst.Fatal(err)
 	}
 	a.refreshChannelsCache(dm.ID, "")
 	a.switchMode(workspace.Channels)
-	cur, err := a.channels.store.GetMember(dmMem.ID)
+	cur, err := h.store.GetMember(dmMem.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -290,10 +294,10 @@ func TestMemberModalExplainsSyncStateAndRestoresFollow(tst *testing.T) {
 		tst.Fatalf("confirm follow-profile: %v; texts=%v", err, tt.Texts())
 	}
 	waitUntil(tst, tt, func() bool {
-		got, err := a.channels.store.GetMember(dmMem.ID)
+		got, err := h.store.GetMember(dmMem.ID)
 		return err == nil && len(got.ProfileOverrides) == 0 && got.Label() == "GlobalBot" && got.Role == "Global role"
 	}, "member restored to profile")
-	got, err := a.channels.store.GetMember(dmMem.ID)
+	got, err := h.store.GetMember(dmMem.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -304,7 +308,8 @@ func TestMemberModalExplainsSyncStateAndRestoresFollow(tst *testing.T) {
 
 func TestSyncConfirmOverwriteLinkedPreviewsAndApplies(tst *testing.T) {
 	a, _, _, _ := policyTestApp(tst, nil)
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	h := daemonFor(tst, a)
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "GlobalBot",
 		AgentKind: "claude",
 		WorkDir:   tst.TempDir(),
@@ -314,11 +319,11 @@ func TestSyncConfirmOverwriteLinkedPreviewsAndApplies(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	dm, err := h.store.FindOrCreateDMByProfile(prof)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dmCh, err := a.channels.store.GetChannel(dm.ID)
+	dmCh, err := h.store.GetChannel(dm.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -329,12 +334,12 @@ func TestSyncConfirmOverwriteLinkedPreviewsAndApplies(tst *testing.T) {
 	dmMem.DisplayName = "LocalBot"
 	dmMem.Role = "Local role"
 	dmMem.ProfileOverrides = map[string]bool{"display_name": true, "role": true}
-	if _, _, err := a.channels.store.UpdateMember(dmMem); err != nil {
+	if _, _, err := h.store.UpdateMember(dmMem); err != nil {
 		tst.Fatal(err)
 	}
 	a.refreshChannelsCache(dm.ID, "")
 	a.switchMode(workspace.Channels)
-	prof, err = a.channels.store.GetMemberProfile(prof.ID)
+	prof, err = h.store.GetMemberProfile(prof.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -362,15 +367,16 @@ func TestSyncConfirmOverwriteLinkedPreviewsAndApplies(tst *testing.T) {
 		tst.Fatalf("confirm overwrite-linked: %v; texts=%v", err, tt.Texts())
 	}
 	waitUntil(tst, tt, func() bool {
-		saved, err := a.channels.store.GetMemberProfile(prof.ID)
-		got, merr := a.channels.store.GetMember(dmMem.ID)
+		saved, err := h.store.GetMemberProfile(prof.ID)
+		got, merr := h.store.GetMember(dmMem.ID)
 		return err == nil && merr == nil && saved.Role == "New role" && got.Role == "New role" && got.Label() == "GlobalBot" && len(got.ProfileOverrides) == 0
 	}, "overwrite linked member applied")
 }
 
 func TestSyncConfirmPushMemberPreviewsAndApplies(tst *testing.T) {
 	a, _, _, _ := policyTestApp(tst, nil)
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	h := daemonFor(tst, a)
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "GlobalBot",
 		AgentKind: "claude",
 		WorkDir:   tst.TempDir(),
@@ -379,11 +385,11 @@ func TestSyncConfirmPushMemberPreviewsAndApplies(tst *testing.T) {
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dm, err := a.channels.store.FindOrCreateDMByProfile(prof)
+	dm, err := h.store.FindOrCreateDMByProfile(prof)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	dmCh, err := a.channels.store.GetChannel(dm.ID)
+	dmCh, err := h.store.GetChannel(dm.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -394,12 +400,12 @@ func TestSyncConfirmPushMemberPreviewsAndApplies(tst *testing.T) {
 	dmMem.DisplayName = "LocalBot"
 	dmMem.Role = "Local role"
 	dmMem.ProfileOverrides = map[string]bool{"display_name": true, "role": true}
-	if _, _, err := a.channels.store.UpdateMember(dmMem); err != nil {
+	if _, _, err := h.store.UpdateMember(dmMem); err != nil {
 		tst.Fatal(err)
 	}
 	a.refreshChannelsCache(dm.ID, "")
 	a.switchMode(workspace.Channels)
-	cur, err := a.channels.store.GetMember(dmMem.ID)
+	cur, err := h.store.GetMember(dmMem.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -424,11 +430,11 @@ func TestSyncConfirmPushMemberPreviewsAndApplies(tst *testing.T) {
 		tst.Fatalf("cancel push-profile: %v; texts=%v", err, tt.Texts())
 	}
 	waitUntil(tst, tt, func() bool {
-		_, err := a.channels.store.GetMemberProfile(prof.ID)
-		m, merr := a.channels.store.GetMember(dmMem.ID)
+		_, err := h.store.GetMemberProfile(prof.ID)
+		m, merr := h.store.GetMember(dmMem.ID)
 		return err == nil && merr == nil && len(m.ProfileOverrides) == 2 && !tt.HasText(t("将写入档案的字段", "Fields to write to the profile"))
 	}, "push-profile cancel")
-	savedBefore, _ := a.channels.store.GetMemberProfile(prof.ID)
+	savedBefore, _ := h.store.GetMemberProfile(prof.ID)
 	if savedBefore.Name != "GlobalBot" || savedBefore.Role != "Global role" {
 		tst.Fatalf("profile changed after cancel: %+v", savedBefore)
 	}
@@ -441,14 +447,15 @@ func TestSyncConfirmPushMemberPreviewsAndApplies(tst *testing.T) {
 		tst.Fatalf("confirm push-profile: %v; texts=%v", err, tt.Texts())
 	}
 	waitUntil(tst, tt, func() bool {
-		saved, err := a.channels.store.GetMemberProfile(prof.ID)
-		m, merr := a.channels.store.GetMember(dmMem.ID)
+		saved, err := h.store.GetMemberProfile(prof.ID)
+		m, merr := h.store.GetMember(dmMem.ID)
 		return err == nil && merr == nil && saved.Name == "LocalBot" && saved.Role == "Local role" && len(m.ProfileOverrides) == 0 && m.Role == "Local role"
 	}, "push-profile applied")
 }
 
 func TestChannelIMGroupAvatarPickerAndNameGenerate(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	a.openEditChannelModalTab(ch, 0)
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 900)
@@ -476,7 +483,7 @@ func TestChannelIMGroupAvatarPickerAndNameGenerate(tst *testing.T) {
 		tst.Fatalf("click generate name avatar: %v", err)
 	}
 	tt.Frame()
-	gotCh, err := a.channels.store.GetChannel(ch.ID)
+	gotCh, err := h.store.GetChannel(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -489,7 +496,7 @@ func TestChannelIMGroupAvatarPickerAndNameGenerate(tst *testing.T) {
 		tst.Fatalf("click preset avatar 3: %v", err)
 	}
 	tt.Frame()
-	gotCh, err = a.channels.store.GetChannel(ch.ID)
+	gotCh, err = h.store.GetChannel(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -500,11 +507,12 @@ func TestChannelIMGroupAvatarPickerAndNameGenerate(tst *testing.T) {
 
 func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 	a, ch, _, member := policyTestApp(tst, nil)
-	mainTop, err := a.channels.store.EnsureMainTopic(ch.ID)
+	h := daemonFor(tst, a)
+	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	msg, err := a.channels.store.AppendMessage(channels.Message{
+	msg, err := h.store.AppendMessage(channels.Message{
 		ChannelID:  ch.ID,
 		TopicID:    mainTop.ID,
 		SenderType: channels.SenderUser,
@@ -543,7 +551,7 @@ func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 
 	// Append a reply inside the thread and verify the chip updates on the main feed.
 	thID := a.channels.threadTopicID
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID:  ch.ID,
 		TopicID:    thID,
 		SenderType: channels.SenderMember,
@@ -589,7 +597,7 @@ func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 	if tt.HasText(t("话题 (1)", "Topics (1)")) {
 		tst.Fatalf("expected mutual group/topics switcher removed; texts=%v", tt.Texts())
 	}
-	thTop, err := a.channels.store.GetTopic(thID)
+	thTop, err := h.store.GetTopic(thID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -605,7 +613,7 @@ func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 	// Mark the topic resolved: it must disappear from All (leaving only the main
 	// feed bubble) and remain visible under the Topics tab.
 	thTop.Status = channels.TopicResolved
-	if _, err := a.channels.store.UpdateTopic(thTop); err != nil {
+	if _, err := h.store.UpdateTopic(thTop); err != nil {
 		tst.Fatal(err)
 	}
 	a.refreshChannelsCache(ch.ID, mainTop.ID)
@@ -631,11 +639,12 @@ func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 
 func TestChannelIMTopicRowHoverQuickResolve(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
-	mainTop, err := a.channels.store.EnsureMainTopic(ch.ID)
+	h := daemonFor(tst, a)
+	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	top, err := a.channels.store.CreateTopic(channels.Topic{
+	top, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: ch.ID,
 		Title:     "排查 hover 快捷完成",
 		Kind:      channels.TopicInvestigate,
@@ -675,7 +684,7 @@ func TestChannelIMTopicRowHoverQuickResolve(tst *testing.T) {
 	}
 	tt.Frame()
 
-	got, err := a.channels.store.GetTopic(top.ID)
+	got, err := h.store.GetTopic(top.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -709,7 +718,7 @@ func TestChannelIMTopicRowHoverQuickResolve(tst *testing.T) {
 	}
 	tt.Frame()
 
-	got, err = a.channels.store.GetTopic(top.ID)
+	got, err = h.store.GetTopic(top.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -723,7 +732,8 @@ func TestChannelIMTopicRowHoverQuickResolve(tst *testing.T) {
 
 func TestBotDirectorySearchKeepsFocusWhileTyping(tst *testing.T) {
 	a, ch, _, member := policyTestApp(tst, nil)
-	if _, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	h := daemonFor(tst, a)
+	if _, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:      "SoloBot",
 		AgentKind: "claude",
 		WorkDir:   member.WorkDir,
@@ -753,9 +763,10 @@ func TestBotDirectorySearchKeepsFocusWhileTyping(tst *testing.T) {
 
 func TestQuickTogglesRecordOverridesAndStayUnlinkedAfterRestart(tst *testing.T) {
 	a, ch, _, member := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
 	a.setBiliHostStatus("", bilicontext.Status{Ready: true})
 	a.settingsValues = map[string]any{"contextEngine": "builtin"}
-	prof, err := a.channels.store.CreateMemberProfile(channels.MemberProfile{
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:           "SyncedBot",
 		AgentKind:      "claudeCode",
 		WorkDir:        member.WorkDir,
@@ -767,42 +778,60 @@ func TestQuickTogglesRecordOverridesAndStayUnlinkedAfterRestart(tst *testing.T) 
 	if err != nil {
 		tst.Fatal(err)
 	}
-	linked, err := a.copyProfileToChannel(prof.ID, ch.ID)
+	h.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	var linked channels.Member
+	withAppState(a, func() { linked, err = a.copyProfileToChannel(prof.ID, ch.ID) })
+	h.settle()
 	if err != nil {
 		tst.Fatal(err)
 	}
-	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	h.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
 
 	// Quick toggles must write ProfileOverrides and survive profile reads.
-	a.channelSetMemberAutoApprove(ch.ID, linked, true)
-	got, _ := a.channels.store.GetMember(linked.ID)
+	withAppState(a, func() { a.channelSetMemberAutoApprove(ch.ID, linked, true) })
+	h.settle()
+	got, _ := h.store.GetMember(linked.ID)
 	if !got.AutoApprove || !got.ProfileOverrides["auto_approve"] {
 		tst.Fatalf("auto_approve toggle lost override: %+v", got)
 	}
-	a.channelSetMemberCompactPercent(ch.ID, got, 75)
-	got, _ = a.channels.store.GetMember(linked.ID)
+	withAppState(a, func() { a.channelSetMemberCompactPercent(ch.ID, got, 75) })
+	h.settle()
+	got, _ = h.store.GetMember(linked.ID)
 	if got.CompactPercent != 75 || !got.ProfileOverrides["compact_percent"] {
 		tst.Fatalf("compact_percent toggle lost override: %+v", got)
 	}
-	a.adoptSkill(ch.ID, got, "lint")
-	got, _ = a.channels.store.GetMember(linked.ID)
+	withAppState(a, func() { a.adoptSkill(ch.ID, got, "lint") })
+	h.settle()
+	got, _ = h.store.GetMember(linked.ID)
 	if got.SkillMode != channels.SkillManual || len(got.Skills) != 1 || !got.ProfileOverrides["skill_mode"] || !got.ProfileOverrides["skills"] {
 		tst.Fatalf("adoptSkill lost override: %+v", got)
 	}
-	a.channelSetMemberBillionContext(ch.ID, got, true)
-	got, _ = a.channels.store.GetMember(linked.ID)
+	withAppState(a, func() { a.channelSetMemberBillionContext(ch.ID, got, true) })
+	h.settle()
+	got, _ = h.store.GetMember(linked.ID)
 	if !got.BillionContext || !got.ProfileOverrides["billion_context"] {
 		tst.Fatalf("billion_context toggle lost override: %+v", got)
 	}
 
 	// Unlinking and simulating restart (loaded=false -> ensureChannelsLoaded) must not rebind.
-	if _, err := a.channels.store.UnlinkAllProfileMembers(prof.ID); err != nil {
+	if _, err := h.store.UnlinkAllProfileMembers(prof.ID); err != nil {
 		tst.Fatal(err)
 	}
-	a.channels.loaded = false
-	a.ensureChannelsLoaded()
-	afterRestart, _ := a.channels.store.GetMember(linked.ID)
+	withAppState(a, func() {
+		a.channels.loaded = false
+		a.ensureChannelsLoaded()
+	})
+	h.settle()
+	afterRestart, _ := h.store.GetMember(linked.ID)
 	if afterRestart.ProfileID != "" {
 		tst.Fatalf("unlinked member was rebound on restart: %+v", afterRestart)
 	}
+}
+
+// withAppState serializes direct test-thread app mutations with daemon
+// broadcasts delivered by the headless channels test pump.
+func withAppState(a *App, fn func()) {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	fn()
 }

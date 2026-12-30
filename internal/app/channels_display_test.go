@@ -1,28 +1,21 @@
 package app
 
 import (
-	"context"
-	"encoding/json"
 	"math"
-	"net"
-	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/channelsapi"
-	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 func TestChannelIMSidebarOrderTimeAndHideInAll(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
-	mainTop, err := a.channels.store.EnsureMainTopic(ch.ID)
+	h := daemonFor(tst, a)
+	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -33,48 +26,48 @@ func TestChannelIMSidebarOrderTimeAndHideInAll(tst *testing.T) {
 
 	// A newer resolved sub-topic message must not change the channel row's
 	// displayed time or its sort position.
-	resolvedTop, err := a.channels.store.CreateTopic(channels.Topic{
+	resolvedTop, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: ch.ID, Title: "已完成旧话题", Kind: channels.TopicBug, Status: channels.TopicOpen,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: resolvedTop.ID, SenderType: channels.SenderUser,
 
 		Text: "子话题新消息", CreatedAt: now.Add(-time.Hour),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	if err := a.channels.store.SetTopicStatus(resolvedTop.ID, channels.TopicResolved); err != nil {
+	if err := h.store.SetTopicStatus(resolvedTop.ID, channels.TopicResolved); err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: mainTop.ID, SenderType: channels.SenderUser,
 		Text: "主会话消息", CreatedAt: aMainTime,
 	}); err != nil {
 		tst.Fatal(err)
 	}
 
-	bCh, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "排序测试群"})
+	bCh, err := h.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "排序测试群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
 	bMain := bCh.Topics[0].ID
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: bCh.ID, TopicID: bMain, SenderType: channels.SenderUser, SenderName: "Dev",
 		Text: "排序测试群消息", CreatedAt: bMainTime,
 	}); err != nil {
 		tst.Fatal(err)
 	}
 
-	dm, err := a.channels.store.CreateDMChannel(channels.Member{
+	dm, err := h.store.CreateDMChannel(channels.Member{
 		Handle: "helper", DisplayName: "私聊助手", AgentKind: "claudeCode", WorkDir: tst.TempDir(), Enabled: true,
 	}, "")
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: dm.ID, TopicID: dm.Topics[0].ID, SenderType: channels.SenderUser,
 		Text: "私聊消息", CreatedAt: dmTime,
 	}); err != nil {
@@ -82,11 +75,11 @@ func TestChannelIMSidebarOrderTimeAndHideInAll(tst *testing.T) {
 	}
 
 	a.channels.sidebarFilter = ""
-	a.selectTopic(ch.ID, mainTop.ID)
+	h.selectTopic(ch.ID, mainTop.ID)
 	a.switchMode(workspace.Channels)
 	a.railCollapsed = false
 	a.dockCollapsed = false
-	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	h.refreshChannelsCache(ch.ID, mainTop.ID)
 
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
@@ -135,7 +128,7 @@ func TestChannelIMSidebarOrderTimeAndHideInAll(tst *testing.T) {
 		tst.Fatalf("click hide button: %v", err)
 	}
 	tt.Frame()
-	gotB, err := a.channels.store.GetChannel(bCh.ID)
+	gotB, err := h.store.GetChannel(bCh.ID)
 	if err != nil || !gotB.HiddenInAll {
 		tst.Fatalf("group B hidden_in_all = %v err=%v", gotB.HiddenInAll, err)
 	}
@@ -169,15 +162,15 @@ func TestChannelIMSidebarOrderTimeAndHideInAll(tst *testing.T) {
 	if _, ok := tt.Find(bPreview); ok {
 		tst.Fatalf("hidden group B reappeared without a message; texts=%v", tt.Texts())
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: bCh.ID, TopicID: bMain, SenderType: channels.SenderUser, SenderName: "Dev",
 		Text: "排序测试群新消息", CreatedAt: now,
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	h.refreshChannelsCache(ch.ID, mainTop.ID)
 	tt.Frame()
-	if gotB, _ := a.channels.store.GetChannel(bCh.ID); gotB.HiddenInAll {
+	if gotB, _ := h.store.GetChannel(bCh.ID); gotB.HiddenInAll {
 		tst.Fatal("fresh message did not clear hidden_in_all")
 	}
 	if _, ok := tt.Find("Dev: 排序测试群新消息"); !ok {
@@ -187,40 +180,41 @@ func TestChannelIMSidebarOrderTimeAndHideInAll(tst *testing.T) {
 
 func TestChannelSidebarTopicOrderUsesPreviewTime(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
-	mainTop, err := a.channels.store.EnsureMainTopic(ch.ID)
+	h := daemonFor(tst, a)
+	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Minute)
-	olderTop, err := a.channels.store.CreateTopic(channels.Topic{
+	olderTop, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: ch.ID, Title: "较早创建但最新消息更新", Kind: channels.TopicBug, Status: channels.TopicOpen,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	newerTop, err := a.channels.store.CreateTopic(channels.Topic{
+	newerTop, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: ch.ID, Title: "较晚创建但最新消息更旧", Kind: channels.TopicBug, Status: channels.TopicOpen,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: olderTop.ID, SenderType: channels.SenderUser,
 		Text: "最新话题消息", CreatedAt: now.Add(-time.Hour),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: newerTop.ID, SenderType: channels.SenderUser,
 		Text: "较旧话题消息", CreatedAt: now.Add(-4 * time.Hour),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	a.selectTopic(ch.ID, mainTop.ID)
+	h.selectTopic(ch.ID, mainTop.ID)
 	a.switchMode(workspace.Channels)
 	a.railCollapsed = false
 	a.dockCollapsed = false
-	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	h.refreshChannelsCache(ch.ID, mainTop.ID)
 
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
@@ -236,14 +230,14 @@ func TestChannelSidebarTopicOrderUsesPreviewTime(tst *testing.T) {
 		tst.Fatalf("topics not ordered by preview time: newer-message=%.0f newer-created=%.0f", oldRect.Y, newRect.Y)
 	}
 	// Status changes must not reorder or rewrite the activity timestamp.
-	before, err := a.channels.store.GetTopic(newerTop.ID)
+	before, err := h.store.GetTopic(newerTop.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
 	if err := a.channelSetTopicStatus(ch.ID, newerTop.ID, channels.TopicResolved); err != nil {
 		tst.Fatalf("resolve topic: %v", err)
 	}
-	after, err := a.channels.store.GetTopic(newerTop.ID)
+	after, err := h.store.GetTopic(newerTop.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
@@ -257,23 +251,24 @@ func TestChannelSidebarTopicOrderUsesPreviewTime(tst *testing.T) {
 
 func TestChannelIMHubMessageRestoresHiddenChannelAndReorders(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
-	mainTop, err := a.channels.store.EnsureMainTopic(ch.ID)
+	h := daemonFor(tst, a)
+	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Minute)
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: mainTop.ID, SenderType: channels.SenderUser, SenderName: "Alice",
 		Text: "主群较早消息", CreatedAt: now.Add(-2 * time.Hour),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	bCh, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "事件排序群"})
+	bCh, err := h.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "事件排序群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
 	bMain := bCh.Topics[0].ID
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: bCh.ID, TopicID: bMain, SenderType: channels.SenderUser, SenderName: "Dev",
 		Text: "事件群旧消息", CreatedAt: now.Add(-3 * time.Hour),
 	}); err != nil {
@@ -281,11 +276,11 @@ func TestChannelIMHubMessageRestoresHiddenChannelAndReorders(tst *testing.T) {
 	}
 
 	a.channels.sidebarFilter = ""
-	a.selectTopic(ch.ID, mainTop.ID)
+	h.selectTopic(ch.ID, mainTop.ID)
 	a.switchMode(workspace.Channels)
 	a.railCollapsed = false
 	a.dockCollapsed = false
-	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	h.refreshChannelsCache(ch.ID, mainTop.ID)
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 
@@ -299,7 +294,7 @@ func TestChannelIMHubMessageRestoresHiddenChannelAndReorders(tst *testing.T) {
 
 	// A fresh main-topic message clears hidden_in_all in storage; the hub event
 	// must refresh previews, hidden state and row order without a full reload.
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: bCh.ID, TopicID: bMain, SenderType: channels.SenderUser, SenderName: "Dev",
 		Text: "事件群新消息", CreatedAt: now,
 	}); err != nil {
@@ -309,7 +304,7 @@ func TestChannelIMHubMessageRestoresHiddenChannelAndReorders(tst *testing.T) {
 		Kind: channels.ChangeMessage, ChannelID: bCh.ID, TopicID: bMain,
 	})
 	waitForCondition(tst, tt, func() bool { return tt.HasText("Dev: 事件群新消息") }, "restored hidden group")
-	if gotB, _ := a.channels.store.GetChannel(bCh.ID); gotB.HiddenInAll {
+	if gotB, _ := h.store.GetChannel(bCh.ID); gotB.HiddenInAll {
 		tst.Fatal("fresh message did not clear hidden_in_all")
 	}
 	if a.channels.activeID != ch.ID || a.channels.activeTopicID != mainTop.ID {
@@ -330,35 +325,36 @@ func TestChannelIMHubMessageRestoresHiddenChannelAndReorders(tst *testing.T) {
 
 func TestChannelIMHiddenGroupKeepsOpenSubtopicsAndSearchUnhide(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
-	mainTop, err := a.channels.store.EnsureMainTopic(ch.ID)
+	h := daemonFor(tst, a)
+	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Minute)
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: mainTop.ID, SenderType: channels.SenderUser,
 		Text: "主群消息", CreatedAt: now.Add(-4 * time.Hour),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	bCh, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "隐藏测试群"})
+	bCh, err := h.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "隐藏测试群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
 	bMain := bCh.Topics[0].ID
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: bCh.ID, TopicID: bMain, SenderType: channels.SenderUser, SenderName: "Dev",
 		Text: "隐藏群主消息", CreatedAt: now.Add(-2 * time.Hour),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	subTop, err := a.channels.store.CreateTopic(channels.Topic{
+	subTop, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: bCh.ID, Title: "隐藏群进行中话题", Kind: channels.TopicBug, Status: channels.TopicOpen,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: bCh.ID, TopicID: subTop.ID, SenderType: channels.SenderUser,
 		Text: "子话题消息", CreatedAt: now.Add(-time.Hour),
 	}); err != nil {
@@ -366,11 +362,11 @@ func TestChannelIMHiddenGroupKeepsOpenSubtopicsAndSearchUnhide(tst *testing.T) {
 	}
 
 	a.channels.sidebarFilter = ""
-	a.selectTopic(ch.ID, mainTop.ID)
+	h.selectTopic(ch.ID, mainTop.ID)
 	a.switchMode(workspace.Channels)
 	a.railCollapsed = false
 	a.dockCollapsed = false
-	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	h.refreshChannelsCache(ch.ID, mainTop.ID)
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 	if err := a.channelSetHiddenInAll(bCh.ID, true); err != nil {
@@ -409,7 +405,7 @@ func TestChannelIMHiddenGroupKeepsOpenSubtopicsAndSearchUnhide(tst *testing.T) {
 		tst.Fatalf("click show in all: %v", err)
 	}
 	waitForCondition(tst, tt, func() bool {
-		got, err := a.channels.store.GetChannel(bCh.ID)
+		got, err := h.store.GetChannel(bCh.ID)
 		return err == nil && !got.HiddenInAll
 	}, "group shown in All")
 	if a.channels.activeID != ch.ID || a.channels.activeTopicID != mainTop.ID {
@@ -419,41 +415,42 @@ func TestChannelIMHiddenGroupKeepsOpenSubtopicsAndSearchUnhide(tst *testing.T) {
 
 func TestChannelIMQuickTilesUseConversationTime(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
-	mainTop, err := a.channels.store.EnsureMainTopic(ch.ID)
+	h := daemonFor(tst, a)
+	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
 		tst.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Minute)
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: ch.ID, TopicID: mainTop.ID, SenderType: channels.SenderUser,
 		Text: "主话题较新消息", CreatedAt: now.Add(-time.Hour),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	bCh, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "子话题热闹群"})
+	bCh, err := h.store.CreateChannel(channels.Channel{ProjectKey: ch.ProjectKey, Name: "子话题热闹群"})
 	if err != nil {
 		tst.Fatal(err)
 	}
 	bMain := bCh.Topics[0].ID
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: bCh.ID, TopicID: bMain, SenderType: channels.SenderUser,
 		Text: "主话题较旧消息", CreatedAt: now.Add(-5 * time.Hour),
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	subTop, err := a.channels.store.CreateTopic(channels.Topic{
+	subTop, err := h.store.CreateTopic(channels.Topic{
 		ChannelID: bCh.ID, Title: "子话题", Kind: channels.TopicBug, Status: channels.TopicOpen,
 	})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	if _, err := a.channels.store.AppendMessage(channels.Message{
+	if _, err := h.store.AppendMessage(channels.Message{
 		ChannelID: bCh.ID, TopicID: subTop.ID, SenderType: channels.SenderUser,
 		Text: "子话题最新消息", CreatedAt: now,
 	}); err != nil {
 		tst.Fatal(err)
 	}
-	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	h.refreshChannelsCache(ch.ID, mainTop.ID)
 	tiles, _ := a.buildFeishuQuickTiles()
 	if len(tiles) < 2 || tiles[0].name != ch.Name {
 		names := make([]string, 0, len(tiles))
@@ -465,100 +462,37 @@ func TestChannelIMQuickTilesUseConversationTime(tst *testing.T) {
 }
 
 func TestDaemonBackedChannelDisplayWritesUseRPC(tst *testing.T) {
-	settingsTestHome(tst)
-	db := filepath.Join(tst.TempDir(), "channels.sqlite")
-	svc, err := channelsapi.New(channelsapi.Options{DBPath: db})
+	a, _, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	ch, err := h.store.CreateChannel(channels.Channel{ProjectKey: "my-app", Name: "daemon-group"})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	defer svc.Close()
-
-	a := New()
-	a.initChannelsAt(db)
-	defer a.closeChannels()
-
-	registry := rpc.NewRegistry()
-	svc.Register(registry)
-	var mu sync.Mutex
-	seenMethods := map[string]int{}
-	client, server := net.Pipe()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer server.Close()
-		for {
-			f, err := ipc.ReadFrame(server)
-			if err != nil {
-				return
-			}
-			var head struct {
-				Method string `json:"method"`
-			}
-			if json.Unmarshal(f.Payload, &head) == nil && head.Method != "" {
-				mu.Lock()
-				seenMethods[head.Method]++
-				mu.Unlock()
-			}
-			if err := ipc.WriteFrame(server, ipc.Frame{Type: ipc.TypeRPC, Payload: registry.Handle(context.Background(), f.Payload)}); err != nil {
-				return
-			}
-		}
-	}()
-	defer func() { client.Close(); <-done }()
-
-	a.agentRPC = newAgentClientForTest(ipc.NewClient(client))
-	a.channels.daemonBacked = true
-	a.channels.daemonMethods = map[string]bool{
-		protocol.MethodChannelsSetHiddenInAll: true,
-		protocol.MethodChannelsTopicSetStatus: true,
-	}
-	ch, err := svc.Store().CreateChannel(channels.Channel{ProjectKey: "my-app", Name: "daemon-group"})
+	top, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "daemon-topic", Kind: channels.TopicBug, Status: channels.TopicOpen})
 	if err != nil {
 		tst.Fatal(err)
 	}
-	top, err := svc.Store().CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "daemon-topic", Kind: channels.TopicBug, Status: channels.TopicOpen})
-	if err != nil {
-		tst.Fatal(err)
-	}
-	a.channels.activeID = ch.ID
-	a.channels.activeTopicID = top.ID
+	h.selectTopic(ch.ID, top.ID)
+	h.resetCounts()
 
 	if err := a.channelSetHiddenInAll(ch.ID, true); err != nil {
 		tst.Fatalf("channelSetHiddenInAll via RPC: %v", err)
 	}
-	gotCh, err := svc.Store().GetChannel(ch.ID)
+	gotCh, err := h.store.GetChannel(ch.ID)
 	if err != nil || !gotCh.HiddenInAll {
 		tst.Fatalf("channel hidden_in_all after RPC = %v err=%v", gotCh.HiddenInAll, err)
 	}
 	if err := a.channelSetTopicStatus(ch.ID, top.ID, channels.TopicResolved); err != nil {
 		tst.Fatalf("channelSetTopicStatus via RPC: %v", err)
 	}
-	gotTop, err := svc.Store().GetTopic(top.ID)
+	gotTop, err := h.store.GetTopic(top.ID)
 	if err != nil || gotTop.Status != channels.TopicResolved {
 		tst.Fatalf("topic status after RPC = %+v err=%v", gotTop, err)
 	}
 	if a.channels.activeID != ch.ID || a.channels.activeTopicID != top.ID {
 		tst.Fatalf("RPC writes switched active conversation: %q/%q", a.channels.activeID, a.channels.activeTopicID)
 	}
-
-	// An older daemon that lacks these methods falls back to the local store.
-	a.channels.daemonMethods = map[string]bool{}
-	if err := a.channelSetHiddenInAll(ch.ID, false); err != nil {
-		tst.Fatalf("channelSetHiddenInAll fallback: %v", err)
-	}
-	if err := a.channelSetTopicStatus(ch.ID, top.ID, channels.TopicOpen); err != nil {
-		tst.Fatalf("channelSetTopicStatus fallback: %v", err)
-	}
-	if gotCh, _ := svc.Store().GetChannel(ch.ID); gotCh.HiddenInAll {
-		tst.Fatal("fallback hide did not update local store")
-	}
-	if gotTop, _ := svc.Store().GetTopic(top.ID); gotTop.Status != channels.TopicOpen {
-		tst.Fatalf("fallback topic status = %q", gotTop.Status)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if seenMethods[protocol.MethodChannelsSetHiddenInAll] != 1 || seenMethods[protocol.MethodChannelsTopicSetStatus] != 1 {
-		tst.Fatalf("expected one RPC per write, saw=%+v", seenMethods)
+	if h.count(protocol.MethodChannelsSetHiddenInAll) != 1 || h.count(protocol.MethodChannelsTopicSetStatus) != 1 {
+		tst.Fatalf("expected one RPC per write, saw=%+v", h.callCounts())
 	}
 }

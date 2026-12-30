@@ -16,14 +16,16 @@ import (
 // It parses every non-test Go source with go/parser so the same rules hold on
 // macOS, Linux and Windows regardless of GOOS build tags.
 //
-// Phase 1 will move the daemon-side data/execution paths out of chatbridge.
-// Until then the legacy dependencies below are capped at their current file
-// counts and may only go down.
+// Phase 1 moved the daemon-side data/execution paths out of chatbridge. The
+// retired bridge-side cache/ACP/launch dependencies are banned below, and the
+// remaining legacy dependencies are capped at their current file counts and may
+// only go down.
 
 const chatbridgeGuardModulePrefix = "github.com/codebay-labs/codebay-go/"
 
 // chatbridgeGuardBannedImports must never be imported by chatbridge: they would
-// create cycles or bypass the daemon RPC boundary.
+// create cycles, bypass the daemon RPC boundary, or reintroduce bridge-side
+// cache/ACP/launch paths retired in Phase 1.
 var chatbridgeGuardBannedImports = map[string]bool{
 	"internal/app":         true,
 	"internal/daemoncmd":   true,
@@ -31,31 +33,33 @@ var chatbridgeGuardBannedImports = map[string]bool{
 	"internal/settingsapi": true,
 	"internal/rpc":         true,
 	"internal/daemon":      true,
+	"modernc.org/sqlite":   true,
+	"database/sql":         true,
+	"internal/acp":         true,
+	"internal/acpservice":  true,
+	"internal/bilicontext": true,
+	"internal/launch":      true,
+	"internal/skillsapi":   true,
 }
 
 // chatbridgeGuardAllowedImports are contract/transport packages that chatbridge
 // may keep using while its remaining legacy dependencies are migrated.
 var chatbridgeGuardAllowedImports = map[string]bool{
-	"internal/ipc":      true,
-	"internal/protocol": true,
+	"internal/agentopts": true,
+	"internal/ipc":       true,
+	"internal/protocol":  true,
 }
 
 // chatbridgeGuardLegacyImportCaps records the current file count of every
-// legacy dependency chatbridge still owns. The four Phase 1 closure targets
-// called out in the architecture plan (sqlite, acpservice, bilicontext, launch,
-// skillsapi, channels) and the remaining cross-layer imports are all pinned.
+// legacy dependency chatbridge still owns. The retired Phase 1 closure targets
+// (sqlite, database/sql, acp, acpservice, bilicontext, launch, skillsapi) are
+// banned above; the remaining cross-layer imports are pinned and may only go
+// down.
 var chatbridgeGuardLegacyImportCaps = map[string]int{
-	"modernc.org/sqlite":   1,
-	"database/sql":         1,
-	"internal/acp":         1,
-	"internal/acpservice":  1,
-	"internal/bilicontext": 1,
-	"internal/launch":      1,
-	"internal/skillsapi":   1,
-	"internal/channels":    4,
-	"internal/relay":       1,
-	"internal/quota":       1,
-	"internal/verifyapi":   1,
+	"internal/channels":  4,
+	"internal/relay":     1,
+	"internal/quota":     1,
+	"internal/verifyapi": 1,
 }
 
 const (
@@ -230,6 +234,214 @@ func TestArchGuard(t *testing.T) {
 	if execCalls > chatbridgeGuardMaxExecCommands {
 		t.Errorf("internal/chatbridge direct exec.Command/CommandContext calls = %d, cap is %d. Call sites:\n%s",
 			execCalls, chatbridgeGuardMaxExecCommands, formatChatbridgeGuardSites(execSites))
+	}
+}
+
+// chatbridgeGuardQuotaBannedDirectCalls are chatbridge-local helpers that read
+// or write the legacy bridge-side quota cache. quota.go must stay a pure
+// single-RPC proxy and leave caching, cooldown and stale fallback to the daemon.
+var chatbridgeGuardQuotaBannedDirectCalls = map[string]bool{
+	"readCacheValue":  true,
+	"writeCacheValue": true,
+	"openCacheSQLite": true,
+}
+
+const chatbridgeGuardQuotaImportPath = "github.com/codebay-labs/codebay-go/internal/quota"
+
+func TestArchGuardQuotaSingleRPCProxy(t *testing.T) {
+	dir := chatbridgeGuardSourceDir(t)
+	path := filepath.Join(dir, "quota.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+
+	quotaAlias := ""
+	for _, imp := range file.Imports {
+		if strings.Trim(imp.Path.Value, `"`) != chatbridgeGuardQuotaImportPath {
+			continue
+		}
+		quotaAlias = "quota"
+		if imp.Name != nil {
+			quotaAlias = imp.Name.Name
+		}
+	}
+
+	var violations []string
+	record := func(pos token.Position, what string) {
+		violations = append(violations, pos.String()+" "+what)
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fun := call.Fun.(type) {
+		case *ast.Ident:
+			if chatbridgeGuardQuotaBannedDirectCalls[fun.Name] {
+				record(fset.Position(call.Pos()), fun.Name+"()")
+			}
+			if quotaAlias == "." && fun.Name == "MergeStaleFallback" {
+				record(fset.Position(call.Pos()), "quota.MergeStaleFallback()")
+			}
+		case *ast.SelectorExpr:
+			ident, ok := fun.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if quotaAlias != "" && quotaAlias != "." && ident.Name == quotaAlias && fun.Sel.Name == "MergeStaleFallback" {
+				record(fset.Position(call.Pos()), quotaAlias+".MergeStaleFallback()")
+			}
+			if chatbridgeGuardQuotaBannedDirectCalls[fun.Sel.Name] {
+				record(fset.Position(call.Pos()), ident.Name+"."+fun.Sel.Name+"()")
+			}
+		}
+		return true
+	})
+	sort.Strings(violations)
+	for _, v := range violations {
+		t.Errorf("quota.go must not call bridge-side cache/fallback helpers: %s", v)
+	}
+}
+
+// chatbridgeGuardMemberOptionsBannedRefs lists the bridge-local aggregation and
+// cache helpers member_options.go owned before the daemon took over agent
+// options. The bridge file must stay a pure single-RPC proxy.
+var chatbridgeGuardMemberOptionsBannedRefs = map[string]bool{
+	"readCacheValue":            true,
+	"writeCacheValue":           true,
+	"openCacheSQLite":           true,
+	"loadCachedCatalog":         true,
+	"saveCachedCatalog":         true,
+	"refreshLocalMemberOptions": true,
+	"mergeCachedCatalog":        true,
+}
+
+const (
+	chatbridgeGuardProtocolImportPath  = "github.com/codebay-labs/codebay-go/internal/protocol"
+	chatbridgeGuardAgentOptsImportPath = "github.com/codebay-labs/codebay-go/internal/agentopts"
+)
+
+// chatbridgeGuardExprReferencesSelector reports whether expr references
+// pkgAlias.name (or bare name for a dot import).
+func chatbridgeGuardExprReferencesSelector(expr ast.Expr, pkgAlias, name string) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.SelectorExpr:
+			ident, ok := node.X.(*ast.Ident)
+			if ok && pkgAlias != "." && ident.Name == pkgAlias && node.Sel.Name == name {
+				found = true
+			}
+		case *ast.Ident:
+			if pkgAlias == "." && node.Name == name {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+func TestArchGuardMemberOptionsSingleRPCProxy(t *testing.T) {
+	dir := chatbridgeGuardSourceDir(t)
+	path := filepath.Join(dir, "member_options.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+
+	protocolAlias := ""
+	agentoptsAlias := ""
+	for _, imp := range file.Imports {
+		raw := strings.Trim(imp.Path.Value, `"`)
+		pos := fset.Position(imp.Pos())
+		switch raw {
+		case "database/sql", "github.com/codebay-labs/codebay-go/internal/ipc":
+			t.Errorf("%s: member_options.go must not import %q; it must stay a pure agent.options RPC proxy", pos, raw)
+		case chatbridgeGuardProtocolImportPath:
+			protocolAlias = "protocol"
+			if imp.Name != nil {
+				protocolAlias = imp.Name.Name
+			}
+		case chatbridgeGuardAgentOptsImportPath:
+			agentoptsAlias = "agentopts"
+			if imp.Name != nil {
+				agentoptsAlias = imp.Name.Name
+			}
+		}
+	}
+	if protocolAlias == "" || protocolAlias == "_" {
+		t.Fatalf("%s: member_options.go must import internal/protocol and reference protocol.MethodAgentOptions",
+			fset.Position(file.Package).String())
+	}
+	if agentoptsAlias == "" || agentoptsAlias == "_" {
+		t.Fatalf("%s: member_options.go must import internal/agentopts for the agent.options wire types",
+			fset.Position(file.Package).String())
+	}
+
+	type proxyCallSite struct {
+		pos token.Position
+	}
+	var callSites []proxyCallSite
+	var violations []string
+	record := func(pos token.Position, what string) {
+		violations = append(violations, pos.String()+" "+what)
+	}
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.Ident:
+			if chatbridgeGuardMemberOptionsBannedRefs[node.Name] {
+				record(fset.Position(node.Pos()), "references banned bridge-local helper "+node.Name)
+			}
+		case *ast.SelectorExpr:
+			if ident, ok := node.X.(*ast.Ident); ok && agentoptsAlias != "." && ident.Name == agentoptsAlias {
+				if node.Sel.Name == "Merge" || node.Sel.Name == "LoadMerged" {
+					record(fset.Position(node.Pos()), "references agentopts."+node.Sel.Name+"; catalog merging belongs to the daemon")
+				}
+			}
+		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
+				if sel.Sel.Name != "call" {
+					return true
+				}
+				pos := fset.Position(node.Pos())
+				callSites = append(callSites, proxyCallSite{pos: pos})
+				recv, _ := sel.X.(*ast.Ident)
+				if recv == nil || recv.Name != "b" {
+					record(pos, "member_options.go may only invoke b.call(...) for the agent.options RPC")
+					return true
+				}
+				if len(node.Args) < 2 || !chatbridgeGuardExprReferencesSelector(node.Args[1], protocolAlias, "MethodAgentOptions") {
+					record(pos, "b.call(...) must pass protocol.MethodAgentOptions as its method argument")
+				}
+				return true
+			}
+			if ident, ok := node.Fun.(*ast.Ident); ok && agentoptsAlias == "." &&
+				(ident.Name == "Merge" || ident.Name == "LoadMerged") {
+				record(fset.Position(node.Pos()), "calls agentopts."+ident.Name+"(); catalog merging belongs to the daemon")
+			}
+		}
+		return true
+	})
+
+	if len(callSites) != 1 {
+		sites := make([]string, 0, len(callSites))
+		for _, site := range callSites {
+			sites = append(sites, site.pos.String())
+		}
+		t.Errorf("%s: member_options.go must contain exactly one b.call(...) expression (the agent.options RPC), found %d at [%s]",
+			fset.Position(file.Package).String(), len(callSites), strings.Join(sites, ", "))
+	}
+	sort.Strings(violations)
+	for _, v := range violations {
+		t.Errorf("member_options.go must stay a pure single-RPC agent.options proxy: %s", v)
 	}
 }
 

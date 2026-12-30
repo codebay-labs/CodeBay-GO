@@ -35,6 +35,11 @@ func EventPolicy(typ string) EventVisibility {
 		return EventVisibility{LocalOnly: true, Known: true}
 	case EventAuthScopeRevoked:
 		return EventVisibility{LocalOnly: true, DeviceScoped: true, Known: true}
+	case EventQuotaChanged:
+		return EventVisibility{RequiredScope: ScopeQuotaRead, Known: true}
+	case EventSettingsChanged, EventProjectsChanged, EventWorkspaceChanged,
+		EventTabsChanged, EventDiffnotesChanged:
+		return EventVisibility{LocalOnly: true, Known: true}
 	}
 	switch {
 	case strings.HasPrefix(typ, "channel."):

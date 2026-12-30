@@ -56,7 +56,7 @@ func (st *channelsState) redrawTimeline(target int64) {
 
 func (a *App) pageChannelHistory(topic string, anchor int64, forward bool) {
 	st := a.channels
-	page, older, newer, err := st.store.TopicPage(topic, anchor, forward, channelPageSize)
+	page, older, newer, err := a.channelGW().TopicPage(topic, anchor, forward, channelPageSize)
 	if err != nil {
 		a.err = err.Error()
 		return
@@ -98,10 +98,10 @@ func (a *App) jumpToChannelMessage(topic string, id int64) bool {
 		if channelRowIndexForMessage(buildChannelDisplayRows(st.messages[topic]), id) >= 0 {
 			st.history = channelHistory{}
 		} else {
-			if st.store == nil {
+			if !a.channelStoreReady() {
 				return false
 			}
-			page, older, newer, err := st.store.TopicPage(topic, id, false, channelPageSize)
+			page, older, newer, err := a.channelGW().TopicPage(topic, id, false, channelPageSize)
 			if err != nil {
 				a.err = err.Error()
 				return false
@@ -190,10 +190,8 @@ func (a *App) channelSentQuote(ch channels.Channel, msg channels.Message) {
 	}
 	st, p := a.channels, a.palette
 	source, ok := st.latestMessage(msg.TopicID, msg.TriggerID)
-	if !ok && st.store != nil {
-		var err error
-		source, err = st.store.TopicMessage(msg.TopicID, msg.TriggerID)
-		ok = err == nil
+	if !ok {
+		source, ok = a.channelGW().LookupTopicMessage(msg.TopicID, msg.TriggerID)
 	}
 	title := fmt.Sprintf(t("引用 #%d", "Quote #%d"), msg.TriggerID)
 	preview := t("原消息不可用", "Original message unavailable")
@@ -260,6 +258,18 @@ func (st *channelsState) clearHistory(topic string) {
 		st.history = channelHistory{}
 	}
 	delete(st.quotes, topic)
+	delete(st.quotedMsgs, topic)
+	prefix := topic + ":"
+	for key := range st.quotedFetching {
+		if strings.HasPrefix(key, prefix) {
+			delete(st.quotedFetching, key)
+		}
+	}
+	for key := range st.quotedMissing {
+		if strings.HasPrefix(key, prefix) {
+			delete(st.quotedMissing, key)
+		}
+	}
 	delete(st.older, topic)
 	delete(st.memberSync, topic)
 	delete(st.topicPubLatest, topic)

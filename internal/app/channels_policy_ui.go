@@ -282,26 +282,19 @@ func (a *App) openEditPolicyModal(ch channels.Channel, rule policy.Rule) {
 
 func (a *App) removeChannelPolicy(chID, id string) {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return
 	}
-	if err := st.store.RemovePolicy(chID, id); err != nil {
+	if err := a.channelGW().RemovePolicy(chID, id); err != nil {
 		a.err = err.Error()
 		return
-	}
-	// Live sessions hold the rules they started with. Swap them in place: a
-	// rule edit must not cost a member its conversation.
-	if ch, err := st.store.GetChannel(chID); err == nil {
-		for _, m := range ch.Members {
-			a.pushMemberPolicies(ch, m)
-		}
 	}
 	a.refreshChannelsCache(chID, st.activeTopicID)
 }
 
 func (a *App) commitPolicyModal() bool {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return false
 	}
 	if strings.TrimSpace(st.polModalWhy) == "" {
@@ -319,18 +312,13 @@ func (a *App) commitPolicyModal() bool {
 	}
 	var err error
 	if st.polModalEditID != "" {
-		_, err = st.store.UpdatePolicy(rule)
+		_, err = a.channelGW().UpdatePolicy(rule)
 	} else {
-		_, err = st.store.AddPolicy(rule)
+		_, err = a.channelGW().AddPolicy(rule)
 	}
 	if err != nil {
 		st.polModalErr = err.Error()
 		return false
-	}
-	if ch, err := st.store.GetChannel(st.polModalChannelID); err == nil {
-		for _, m := range ch.Members {
-			a.pushMemberPolicies(ch, m)
-		}
 	}
 	a.refreshChannelsCache(st.polModalChannelID, st.activeTopicID)
 	return true
@@ -353,10 +341,10 @@ func (a *App) openVerifyModal(ch channels.Channel, top channels.Topic) {
 
 func (a *App) commitVerifyModal() bool {
 	st := a.channels
-	if st == nil || st.store == nil {
+	if !a.channelStoreReady() {
 		return false
 	}
-	top, err := st.store.GetTopic(st.verModalTopicID)
+	top, err := a.channelGW().GetTopic(st.verModalTopicID)
 	if err != nil {
 		st.verModalErr = err.Error()
 		return false
@@ -369,7 +357,7 @@ func (a *App) commitVerifyModal() bool {
 		st.verModalErr = t("请填执行目录：验收必须在代码所在的机器和目录里跑。", "A working directory is required: the check runs where the code is.")
 		return false
 	}
-	if _, err := st.store.UpdateTopic(top); err != nil {
+	if _, err := a.channelGW().UpdateTopic(top, false); err != nil {
 		st.verModalErr = err.Error()
 		return false
 	}

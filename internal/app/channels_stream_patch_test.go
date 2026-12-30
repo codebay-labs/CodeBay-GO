@@ -164,7 +164,7 @@ func TestChannelDaemonStopRoutesToRPC(t *testing.T) {
 			}
 		}
 	}()
-	a.agentRPC = &agentClient{call: ipc.NewClient(clientConn)}
+	a.agentRPC = newAgentClientForTest(ipc.NewClient(clientConn))
 
 	ch, err := a.channels.store.CreateChannel(channels.Channel{ProjectKey: "CodeBay-GO", Name: "daemon-stop"})
 	if err != nil {

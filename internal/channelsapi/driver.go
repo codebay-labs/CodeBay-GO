@@ -263,6 +263,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	if req.ReadOnly {
 		turnPolicies = channels.ReadOnlyTurnPolicies(req.Member.Remote)
 	}
+	auto, turnPolicies = effectiveCallerTurn(req, auto, turnPolicies)
 	if !resetSession {
 		d.mu.Lock()
 		s.turnBase = len(s.entries)
@@ -325,7 +326,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		Attachments:    atts,
 		Resume:         effectiveResume,
 		Restore:        false,
-		AutoApprove:    req.Member.AutoApprove,
+		AutoApprove:    auto,
 		Model:          req.Member.Model,
 		ThoughtLevel:   req.Member.ThoughtLevel,
 		Policies:       channels.MemberEffectivePolicies(req.Channel, req.Member),
@@ -340,6 +341,20 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		startParams.InitialPerm = &acpservice.PendingPermission{Kind: "mode", Value: req.Member.PermissionMode}
 	}
 	return agents.StartOwnedChannel(startParams)
+}
+
+// effectiveCallerTurn applies the chat-to-execution guard for paired devices:
+// missing execution scopes suppress AutoApprove and append hard turn policies
+// so acpservice refuses corresponding tool calls before AutoApprove applies.
+func effectiveCallerTurn(req channels.TurnRequest, auto bool, turnPolicies []policy.Rule) (bool, []policy.Rule) {
+	if !req.Caller.IsRestricted() {
+		return auto, turnPolicies
+	}
+	if channels.CallerNeedsApprovalGuard(req.Caller) {
+		auto = false
+	}
+	turnPolicies = append(turnPolicies, channels.CallerTurnPolicies(req.Member.Remote, req.Caller)...)
+	return auto, turnPolicies
 }
 
 // A member can be moved or deleted while the previous host is still

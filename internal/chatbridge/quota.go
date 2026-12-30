@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/url"
@@ -324,6 +325,20 @@ func buildQuotaResponse(host string, hosts []string, sources []quotaSourceView, 
 
 func (b *IPCBackend) getQuota(ctx context.Context, host string, force, cachedOnly bool) (quotaResponse, error) {
 	host = strings.TrimSpace(host)
+	// In-process dispatch must still pass through the daemon AuthMiddleware
+	// before any cache read, so a revoked device or quota:read grant cannot
+	// keep serving stale cache data.
+	if b.Dispatch != nil {
+		var desc protocol.DescribeResult
+		if err := b.call(ctx, protocol.MethodDaemonDescribe, struct{}{}, &desc); err != nil {
+			return quotaResponse{}, err
+		}
+		if caller, ok := protocol.CallerFromContext(ctx); ok && caller != nil && caller.Kind == protocol.CallerPairedDevice {
+			if !scopeSliceContains(desc.GrantedScopes, protocol.ScopeQuotaRead) {
+				return quotaResponse{}, ErrForbiddenScope
+			}
+		}
+	}
 	now := b.quotaNowTime()
 	hosts, sources := b.quotaHostsAndSources(ctx)
 	prev, hasCache := loadQuotaCache(b.CachePath, host)
@@ -356,6 +371,9 @@ func (b *IPCBackend) getQuota(ctx context.Context, host string, force, cachedOnl
 		if force {
 			b.clearQuotaManual(host, false)
 		}
+		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbiddenScope) || errors.Is(err, ErrLocalOnly) {
+			return quotaResponse{}, err
+		}
 		if hasCache {
 			return buildQuotaResponse(host, hosts, sources, current, true, false, 0, err.Error()), nil
 		}
@@ -366,6 +384,15 @@ func (b *IPCBackend) getQuota(ctx context.Context, host string, force, cachedOnl
 	merged.Host = host
 	saveQuotaCache(b.CachePath, host, merged)
 	return buildQuotaResponse(host, hosts, sources, merged.Current(now), false, true, 0, ""), nil
+}
+
+func scopeSliceContains(scopes []string, required string) bool {
+	for _, scope := range scopes {
+		if scope == required {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *IPCBackend) saveQuotaSource(ctx context.Context, req quotaSourceSaveRequest) (quotaSourceView, error) {

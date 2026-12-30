@@ -260,7 +260,7 @@ func TestDaemonClientFlow(t *testing.T) {
 		t.Fatalf("Detach: %v", err)
 	}
 	select {
-	case <-client.done:
+	case <-client.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("the read loop survived Detach")
 	}
@@ -327,7 +327,7 @@ func TestDaemonClientClosesAfterATimedOutCall(t *testing.T) {
 		t.Fatalf("List = %v, want the deadline", err)
 	}
 	select {
-	case <-client.done:
+	case <-client.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("the read loop survived a timed-out call")
 	}

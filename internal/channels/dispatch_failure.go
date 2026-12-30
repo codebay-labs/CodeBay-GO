@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // Return only a diagnostic category. Provider errors can contain credentials,
@@ -32,7 +34,7 @@ func dispatchFailureReason(reason string) string {
 
 // A failed turn is not published as a completed reply. Relay a safe task
 // through the normal queue while preserving the error card for manual retry.
-func (h *Hub) returnDispatchFailure(channelID, topicID string, failed WorkTurn, reason string, run *cronRun) {
+func (h *Hub) returnDispatchFailure(channelID, topicID string, failed WorkTurn, reason string, run *cronRun, authCaller *protocol.CallerContext) {
 	if failed.Hop < 1 || failed.Trigger == 0 || h.IsTopicPaused(topicID) {
 		return
 	}
@@ -64,5 +66,5 @@ func (h *Hub) returnDispatchFailure(channelID, topicID string, failed WorkTurn, 
 		return
 	}
 	msg := Message{ID: failed.ID, ChannelID: channelID, TopicID: topicID, SenderType: SenderMember, SenderID: failed.Member, Status: MessageError, Hop: failed.Hop, cronRun: run, failureTask: task}
-	h.triggerMemberWith(context.Background(), channelID, topicID, caller.ID, failed.Hop+1, &msg, false)
+	h.triggerMemberWith(withCaller(context.Background(), authCaller), channelID, topicID, caller.ID, failed.Hop+1, &msg, false)
 }

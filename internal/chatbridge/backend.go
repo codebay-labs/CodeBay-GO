@@ -30,6 +30,18 @@ var (
 	ErrTimeout = errors.New("upstream timeout")
 	// ErrUpstream reports any other upstream failure.
 	ErrUpstream = errors.New("upstream error")
+	// ErrUnauthorized reports a missing, revoked, or unbound caller identity.
+	ErrUnauthorized = errors.New("unauthorized")
+	// ErrForbiddenScope reports a caller lacking the required permission scope.
+	ErrForbiddenScope = errors.New("forbidden_scope")
+	// ErrLocalOnly reports a host-only capability invoked from a remote caller.
+	ErrLocalOnly = errors.New("local_only")
+	// ErrConflict reports an idempotency key reused with different parameters.
+	ErrConflict = errors.New("conflict")
+	// ErrInProgress reports a write already executing for the same idempotency key.
+	ErrInProgress = errors.New("in_progress")
+	// ErrPayloadTooLarge reports an upstream request rejected for exceeding limits.
+	ErrPayloadTooLarge = errors.New("payload_too_large")
 )
 
 // Backend is the narrow channel-only surface the bridge needs from the desktop.
@@ -44,11 +56,36 @@ type Backend interface {
 	FilePreview(ctx context.Context, req FilePreviewRequest) (FilePreview, error)
 }
 
-// IPCBackend talks to the desktop daemon over its local unix socket.
+// RPCDoFunc executes one raw JSON-RPC request in-process and returns the raw
+// JSON-RPC response frame. It must not bypass the daemon's middleware chain.
+type RPCDoFunc func(ctx context.Context, rawRequest []byte) ([]byte, error)
+
+type idempotencyKeyContextKey struct{}
+
+// withIdempotencyKey attaches a validated HTTP Idempotency-Key to ctx so the
+// backend can forward it in the JSON-RPC request envelope.
+func withIdempotencyKey(ctx context.Context, key string) context.Context {
+	if key == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, idempotencyKeyContextKey{}, key)
+}
+
+func idempotencyKeyFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	key, _ := ctx.Value(idempotencyKeyContextKey{}).(string)
+	return key
+}
+
+// IPCBackend talks to the desktop daemon either over its local unix socket or
+// through an in-process dispatch callback.
 type IPCBackend struct {
 	SelfAvatar      func() string
 	CachePath       string
 	Socket          string
+	Dispatch        RPCDoFunc
 	Timeout         time.Duration
 	quotaMu         *sync.Mutex
 	quotaLastManual map[string]time.Time
@@ -61,6 +98,15 @@ func NewIPCBackend(socket string, timeout time.Duration) *IPCBackend {
 		timeout = DefaultUpstreamTimeout
 	}
 	return &IPCBackend{Socket: socket, Timeout: timeout, quotaMu: &sync.Mutex{}}
+}
+
+// NewInProcessBackend builds a backend that dispatches JSON-RPC directly into
+// the daemon handler without opening a unix socket.
+func NewInProcessBackend(dispatch RPCDoFunc, timeout time.Duration) *IPCBackend {
+	if timeout <= 0 {
+		timeout = DefaultUpstreamTimeout
+	}
+	return &IPCBackend{Dispatch: dispatch, Timeout: timeout, quotaMu: &sync.Mutex{}}
 }
 
 type wireMember struct {
@@ -607,15 +653,44 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 }
 
 func (b *IPCBackend) call(ctx context.Context, method string, params any, out any) error {
-	if strings.TrimSpace(b.Socket) == "" {
-		return ErrUnavailable
-	}
 	timeout := b.Timeout
 	if timeout <= 0 {
 		timeout = DefaultUpstreamTimeout
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
+	if params == nil {
+		params = map[string]any{}
+	}
+	rawParams, err := json.Marshal(params)
+	if err != nil {
+		return ErrUpstream
+	}
+	req, err := json.Marshal(struct {
+		ID             string          `json:"id"`
+		Method         string          `json:"method"`
+		Params         json.RawMessage `json:"params"`
+		IdempotencyKey string          `json:"idempotency_key,omitempty"`
+	}{
+		ID:             "chatbridge",
+		Method:         method,
+		Params:         rawParams,
+		IdempotencyKey: idempotencyKeyFromContext(ctx),
+	})
+	if err != nil {
+		return ErrUpstream
+	}
+	if b.Dispatch != nil {
+		payload, err := b.Dispatch(callCtx, req)
+		if err != nil {
+			return classifyCallError(callCtx, err)
+		}
+		return decodeRPCResponse(payload, out)
+	}
+	if strings.TrimSpace(b.Socket) == "" {
+		return ErrUnavailable
+	}
 	deadline, _ := callCtx.Deadline()
 
 	var dialer net.Dialer
@@ -629,22 +704,6 @@ func (b *IPCBackend) call(ctx context.Context, method string, params any, out an
 	}
 	stop := context.AfterFunc(callCtx, func() { _ = conn.Close() })
 	defer stop()
-
-	if params == nil {
-		params = map[string]any{}
-	}
-	rawParams, err := json.Marshal(params)
-	if err != nil {
-		return ErrUpstream
-	}
-	req, err := json.Marshal(struct {
-		ID     string          `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}{ID: "chatbridge", Method: method, Params: rawParams})
-	if err != nil {
-		return ErrUpstream
-	}
 
 	client := ipc.NewClient(conn)
 	frames, err := client.Call(ipc.Frame{Type: ipc.TypeRPC, Payload: req}, func(t ipc.Type) bool {
@@ -660,6 +719,10 @@ func (b *IPCBackend) call(ctx context.Context, method string, params any, out an
 	if last.Type == ipc.TypeError {
 		return ErrUpstream
 	}
+	return decodeRPCResponse(last.Payload, out)
+}
+
+func decodeRPCResponse(payload []byte, out any) error {
 	var resp struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
@@ -667,7 +730,7 @@ func (b *IPCBackend) call(ctx context.Context, method string, params any, out an
 			Message string          `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(last.Payload, &resp); err != nil {
+	if err := json.Unmarshal(payload, &resp); err != nil {
 		return ErrUpstream
 	}
 	if resp.Error != nil {
@@ -700,6 +763,18 @@ func classifyRPCError(rawCode json.RawMessage, message string) error {
 	}
 	code = strings.Trim(code, `"`)
 	switch code {
+	case protocol.CodeUnauthorized:
+		return ErrUnauthorized
+	case protocol.CodeForbiddenScope:
+		return ErrForbiddenScope
+	case protocol.CodeLocalOnly:
+		return ErrLocalOnly
+	case protocol.CodeConflict, protocol.CodeIdempotencyConflict:
+		return ErrConflict
+	case protocol.CodeInProgress:
+		return ErrInProgress
+	case protocol.CodePayloadTooLarge:
+		return ErrPayloadTooLarge
 	case protocol.CodeNotFound:
 		return ErrNotFound
 	case protocol.CodeInternal:

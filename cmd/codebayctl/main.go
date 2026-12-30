@@ -1,13 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"sort"
 
-	"github.com/codebay-labs/codebay-go/internal/daemon"
+	"github.com/codebay-labs/codebay-go/internal/client"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 )
@@ -56,17 +57,6 @@ Common flag: --socket PATH (default: the daemon's socket).
 `)
 }
 
-// spawnSpec is the spawn body the daemon decodes; the client sends what it knows.
-type spawnSpec struct {
-	Argv []string `json:"argv"`
-	Env  []string `json:"env"`
-	Cwd  string   `json:"cwd"`
-	Rows uint16   `json:"rows"`
-	Cols uint16   `json:"cols"`
-	// Agent is empty for a plain shell; the daemon needs it to judge attention.
-	Agent string `json:"agent"`
-}
-
 func cmdSpawn(args []string) {
 	fs := flag.NewFlagSet("spawn", flag.ExitOnError)
 	sh := fs.String("sh", "", "shell command to run under /bin/sh -c")
@@ -83,7 +73,9 @@ func cmdSpawn(args []string) {
 	if dir == "" {
 		dir, _ = os.Getwd()
 	}
-	body, err := json.Marshal(spawnSpec{
+	c := dialSession(*sock)
+	defer c.Close()
+	reply, err := c.SpawnSession(context.Background(), client.SpawnRequest{
 		Argv:  []string{"/bin/sh", "-c", *sh},
 		Env:   os.Environ(),
 		Cwd:   dir,
@@ -94,49 +86,18 @@ func cmdSpawn(args []string) {
 	if err != nil {
 		fail("spawn: %v", err)
 	}
-	c := dial(endpoint(*sock))
-	defer c.Close()
-	out, err := c.Call(ipc.Frame{Type: ipc.TypeSpawn, Payload: body}, doneOn(ipc.TypeSpawn, ipc.TypeError))
-	if err != nil {
-		fail("spawn: %v", err)
-	}
-	var res struct {
-		ID  string `json:"id"`
-		Pid int    `json:"pid"`
-	}
-	last := out[len(out)-1]
-	if last.Type == ipc.TypeError {
-		fail("spawn: %s", last.Payload)
-	}
-	if err := json.Unmarshal(last.Payload, &res); err != nil {
-		fail("spawn: %v", err)
-	}
-	fmt.Fprintln(os.Stderr, "pid", res.Pid)
-	fmt.Println(res.ID)
+	fmt.Fprintln(os.Stderr, "pid", reply.Pid)
+	fmt.Println(reply.ID)
 }
 
 func cmdList(args []string) {
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
 	sock := fs.String("socket", "", "socket path (default: the daemon's)")
 	_ = fs.Parse(args)
-	c := dial(endpoint(*sock))
+	c := dialSession(*sock)
 	defer c.Close()
-	out, err := c.Call(ipc.Frame{Type: ipc.TypeList}, doneOn(ipc.TypeList, ipc.TypeError))
+	list, err := c.List(context.Background())
 	if err != nil {
-		fail("list: %v", err)
-	}
-	last := out[len(out)-1]
-	if last.Type == ipc.TypeError {
-		fail("list: %s", last.Payload)
-	}
-	var list []struct {
-		ID             string `json:"id"`
-		Pid            int    `json:"pid"`
-		Title          string `json:"title"`
-		Cwd            string `json:"cwd"`
-		RunningSeconds int    `json:"running_seconds"`
-	}
-	if err := json.Unmarshal(last.Payload, &list); err != nil {
 		fail("list: %v", err)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
@@ -175,14 +136,10 @@ func cmdKill(args []string) {
 		fail("kill: need one session id")
 	}
 	id := fs.Arg(0)
-	c := dial(endpoint(*sock))
+	c := dialSession(*sock)
 	defer c.Close()
-	out, err := c.Call(ipc.Frame{Type: ipc.TypeKill, Payload: []byte(id)}, doneOn(ipc.TypeKill, ipc.TypeError))
-	if err != nil {
+	if err := c.Kill(context.Background(), id); err != nil {
 		fail("kill: %v", err)
-	}
-	if last := out[len(out)-1]; last.Type == ipc.TypeError {
-		fail("kill: %s", last.Payload)
 	}
 	fmt.Println("killed", id)
 }
@@ -202,69 +159,44 @@ func cmdRPC(args []string) {
 	if !json.Valid([]byte(params)) {
 		fail("rpc: params is not JSON")
 	}
-	req := fmt.Sprintf(`{"id":"cli","method":%q,"params":%s}`, fs.Arg(0), params)
-	c := dial(endpoint(*sock))
+	c := dialSession(*sock)
 	defer c.Close()
-	out, err := c.Call(ipc.Frame{Type: ipc.TypeRPC, Payload: []byte(req)}, doneOn(ipc.TypeRPC, ipc.TypeError))
+	raw, err := c.RPCResponse(context.Background(), fs.Arg(0), json.RawMessage(params), "")
 	if err != nil {
 		fail("rpc: %v", err)
 	}
-	last := out[len(out)-1]
-	if last.Type == ipc.TypeError {
-		fail("rpc: %s", last.Payload)
-	}
-	fmt.Println(string(last.Payload))
+	fmt.Println(string(raw))
 }
 
 // follow renders the snapshot, then streams the session's frames.
 func follow(sock, id string, cols, rows int, reader bool) {
-	c := dial(sock)
+	c := dialSessionSocket(sock)
 	defer c.Close()
-	attach := map[string]any{"id": id, "cols": cols, "rows": rows}
+	role := client.RoleWriter
 	if reader {
-		attach["role"] = "reader"
+		role = client.RoleReader
 	}
-	body, _ := json.Marshal(attach)
-	if err := c.Send(ipc.Frame{Type: ipc.TypeAttach, Payload: body}); err != nil {
+	att, err := c.AttachWithSize(context.Background(), id, -1, role, cols, rows, client.Events{
+		Snapshot: func(vt []byte, _, _ int) {
+			fmt.Fprint(os.Stdout, string(vt))
+		},
+		Output: func(raw []byte) {
+			_, _ = os.Stdout.Write(raw)
+		},
+		RawFrame: func(typ ipc.Type, payload []byte) {
+			switch typ {
+			case ipc.TypeTitle, ipc.TypeAttention:
+				fmt.Fprintf(os.Stderr, "\n[%s] %s\n", typeName(typ), payload)
+			case ipc.TypeExit:
+				fmt.Fprintln(os.Stderr, "\n[session exited]", string(payload))
+			}
+		},
+	})
+	if err != nil {
 		fail("attach: %v", err)
 	}
-	for {
-		f, err := c.Read()
-		if err != nil {
-			fail("attach: %v", err)
-		}
-		switch f.Type {
-		case ipc.TypeSnapshot:
-			var snap struct {
-				VT string `json:"vt"`
-			}
-			if err := json.Unmarshal(f.Payload, &snap); err != nil {
-				fail("attach: %v", err)
-			}
-			fmt.Fprint(os.Stdout, snap.VT)
-		case ipc.TypeOutput:
-			_, _, raw, ok := daemon.DecodeOutput(f.Payload)
-			if !ok {
-				continue
-			}
-			if _, err := os.Stdout.Write(raw); err != nil {
-				return
-			}
-			if reader {
-				continue
-			}
-			ack, _ := json.Marshal(map[string]any{"id": id, "bytes": len(raw)})
-			if err := c.Send(ipc.Frame{Type: ipc.TypeAck, Payload: ack}); err != nil {
-				return
-			}
-		case ipc.TypeTitle, ipc.TypeAttention:
-			fmt.Fprintf(os.Stderr, "\n[%s] %s\n", typeName(f.Type), f.Payload)
-		case ipc.TypeExit:
-			fmt.Fprintln(os.Stderr, "\n[session exited]", string(f.Payload))
-			return
-		case ipc.TypeError:
-			fail("attach: %s", f.Payload)
-		}
+	if err := att.Wait(); err != nil {
+		fail("attach: %v", err)
 	}
 }
 
@@ -286,21 +218,14 @@ func endpoint(sock string) string {
 	return paths.DaemonSocket()
 }
 
-func doneOn(types ...ipc.Type) func(ipc.Type) bool {
-	return func(t ipc.Type) bool {
-		for _, want := range types {
-			if t == want {
-				return true
-			}
-		}
-		return false
-	}
+func dialSession(sock string) *client.SessionClient {
+	return dialSessionSocket(endpoint(sock))
 }
 
-func dial(sock string) *ipc.Client {
-	c, err := ipc.Dial(sock)
+func dialSessionSocket(socket string) *client.SessionClient {
+	c, err := client.DialSession(context.Background(), socket)
 	if err != nil {
-		fail("cannot reach the daemon at %s: %v", sock, err)
+		fail("cannot reach the daemon at %s: %v", socket, err)
 	}
 	return c
 }

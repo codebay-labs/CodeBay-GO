@@ -2227,7 +2227,7 @@ func (d *appChannelDriver) SendTurn(_ context.Context, req channels.TurnRequest)
 			return
 		}
 		remote := req.Member.Remote
-		client.mcp.Bind(req.SessionKey, func(t channelmcp.Ticket, c channelmcp.Call) channelmcp.Result { return hub.ChannelTool(remote, t, c) })
+		client.MCP.Bind(req.SessionKey, func(t channelmcp.Ticket, c channelmcp.Call) channelmcp.Result { return hub.ChannelTool(remote, t, c) })
 		if resetSession {
 			_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": req.SessionKey, "replacing": true}, nil)
 		} else {
@@ -2437,7 +2437,7 @@ func (d *appChannelDriver) CloseMember(channelID, topicID, memberID string) {
 		if err != nil || client == nil {
 			return
 		}
-		client.mcp.Bind(key, nil)
+		client.MCP.Bind(key, nil)
 		_ = client.callRPC(protocol.MethodAgentClose, map[string]any{"id": key}, nil)
 	})
 }

@@ -506,7 +506,7 @@ func TestDaemonBackedChannelDisplayWritesUseRPC(tst *testing.T) {
 	}()
 	defer func() { client.Close(); <-done }()
 
-	a.agentRPC = &agentClient{call: ipc.NewClient(client)}
+	a.agentRPC = newAgentClientForTest(ipc.NewClient(client))
 	a.channels.daemonBacked = true
 	a.channels.daemonMethods = map[string]bool{
 		protocol.MethodChannelsSetHiddenInAll: true,

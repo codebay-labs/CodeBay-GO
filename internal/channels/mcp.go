@@ -14,6 +14,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/cron"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // CronManager exposes daemon-backed scheduled tasks scoped to channels.
@@ -279,6 +280,12 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 		if !h.isActiveMCPTurn(t) {
 			return zero, errors.New("expired or inactive turn")
 		}
+		action := strings.TrimSpace(c.Args.Action)
+		if cronActionRequiresControl(action) {
+			if err := h.requireMCPCallerScope(h.activeTurnCaller(t), "cron_manage", action, protocol.ScopeRuntimeControl, top.ID); err != nil {
+				return zero, err
+			}
+		}
 		return h.handleCronManage(ch, top, c.Args)
 	}
 	if c.Name == "member_manage" {
@@ -291,6 +298,14 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 			}
 			if !h.isActiveMCPTurn(t) {
 				return zero, errors.New("expired or inactive turn")
+			}
+			action := strings.TrimSpace(c.Args.Action)
+			scope := protocol.ScopeMembersWrite
+			if action == "create_profile" || action == "update_profile" {
+				scope = protocol.ScopeProfilesWrite
+			}
+			if err := h.requireMCPCallerScope(h.activeTurnCaller(t), "member_manage", action, scope, top.ID); err != nil {
+				return zero, err
 			}
 			return h.handleMemberManage(ch, top, m, c.Args)
 		}
@@ -307,6 +322,12 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 		}
 		if !h.isActiveMCPTurn(t) {
 			return zero, errors.New("expired or inactive turn")
+		}
+		action := strings.TrimSpace(c.Args.Action)
+		if action == "update" {
+			if err := h.requireMCPCallerScope(h.activeTurnCaller(t), "topic_manage", action, protocol.ScopeRuntimeControl, top.ID); err != nil {
+				return zero, err
+			}
 		}
 		return h.handleTopicManage(ch, top, m, t, c.Args)
 	}
@@ -1096,7 +1117,7 @@ func (h *Hub) validateTopicDispatch(ch Channel, sourceTop, targetTop Topic, t ch
 	return parentHop, callerCron, nil
 }
 
-func (h *Hub) dispatchTopicAssignments(ch Channel, sourceTop, targetTop Topic, caller Member, targets []Member, taskText string, parentHop int, callerCron *cronRun, immediate bool) ([]map[string]any, error) {
+func (h *Hub) dispatchTopicAssignments(ch Channel, sourceTop, targetTop Topic, caller Member, targets []Member, taskText string, parentHop int, callerCron *cronRun, immediate bool, turnCaller *protocol.CallerContext) ([]map[string]any, error) {
 	assignments := []map[string]any{}
 	for _, target := range targets {
 		r := WorkTurn{Hop: parentHop, Action: "member_assign"}
@@ -1109,7 +1130,7 @@ func (h *Hub) dispatchTopicAssignments(ch Channel, sourceTop, targetTop Topic, c
 		post.cronRun = callerCron
 		woke := immediate && target.ID != caller.ID
 		if woke {
-			h.triggerMemberWith(context.Background(), ch.ID, targetTop.ID, target.ID, parentHop+1, &post, false)
+			h.triggerMemberWith(withCaller(context.Background(), turnCaller), ch.ID, targetTop.ID, target.ID, parentHop+1, &post, false)
 		} else {
 			h.enqueueDeferredDispatchForTopic(ch.ID, sourceTop.ID, targetTop.ID, caller.ID, target.ID, post)
 		}
@@ -1222,7 +1243,7 @@ func (h *Hub) handleTopicManage(ch Channel, top Topic, caller Member, t channelm
 
 		assignments := []map[string]any{}
 		if hasTargets {
-			assignments, err = h.dispatchTopicAssignments(ch, top, created, caller, targets, taskText, parentHop, callerCron, a.Immediate)
+			assignments, err = h.dispatchTopicAssignments(ch, top, created, caller, targets, taskText, parentHop, callerCron, a.Immediate, h.activeTurnCaller(t))
 			if err != nil {
 				return zero, err
 			}
@@ -1259,7 +1280,7 @@ func (h *Hub) handleTopicManage(ch Channel, top Topic, caller Member, t channelm
 		if err != nil {
 			return zero, err
 		}
-		assignments, err := h.dispatchTopicAssignments(ch, top, targetTop, caller, targets, strings.TrimSpace(a.Text), parentHop, callerCron, a.Immediate)
+		assignments, err := h.dispatchTopicAssignments(ch, top, targetTop, caller, targets, strings.TrimSpace(a.Text), parentHop, callerCron, a.Immediate, h.activeTurnCaller(t))
 		if err != nil {
 			return zero, err
 		}
@@ -1449,6 +1470,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	h.finishMu.Lock()
 	var target Member
 	var msg Message
+	var turnCaller *protocol.CallerContext
 	defer func() {
 		if msg.ID > 0 && target.ID != "" && deferTurnEnd {
 			h.enqueueDeferredDispatch(ch.ID, top.ID, m.ID, target.ID, msg)
@@ -1457,7 +1479,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		if msg.ID > 0 {
 			if target.ID != "" && !deferTurnEnd {
 				receipt := map[string]any{"id": msg.ID, "published": true}
-				if err := h.triggerMemberWithMessage(context.Background(), ch.ID, top.ID, target.ID, msg.Hop+1, &msg, false, 0); err != nil {
+				if err := h.triggerMemberWithMessage(withCaller(context.Background(), turnCaller), ch.ID, top.ID, target.ID, msg.Hop+1, &msg, false, 0); err != nil {
 					receipt["delivery"] = "failed"
 					receipt["reason"] = err.Error()
 				} else {
@@ -1472,6 +1494,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	live := h.live[t.ID]
 	if live != nil && t.Turn > 0 && live.activeMsgID == t.Turn && !live.finishing && (t.Attempt == "" || live.attempt == t.Attempt) {
 		msg.cronRun = live.cronRun
+		turnCaller = cloneCaller(live.caller)
 	} else {
 		h.mu.Unlock()
 		return zero, errors.New("expired or inactive turn")

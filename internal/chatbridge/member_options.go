@@ -670,6 +670,9 @@ func (b *IPCBackend) memberOptions(ctx context.Context, req MemberOptionsRequest
 }
 
 func (b *IPCBackend) refreshLocalMemberOptions(ctx context.Context, agentKind, workDir, selectedModel string, localSettings map[string]any) (cachedAgentCatalog, error) {
+	if b.Dispatch != nil {
+		return cachedAgentCatalog{}, ErrLocalOnly
+	}
 	if strings.TrimSpace(b.Socket) == "" {
 		return cachedAgentCatalog{}, ErrUnavailable
 	}

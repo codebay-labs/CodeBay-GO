@@ -1,5 +1,7 @@
 package protocol
 
+import "encoding/json"
+
 // Event types pushed to subscribed clients. They are the control-plane mirror of
 // the data-plane TITLE/ATTENTION/EXIT frames: a client that only draws a list
 // does not have to attach to a PTY to learn who is waiting.
@@ -35,6 +37,10 @@ const (
 	// Scheduled cron job lifecycle events broadcast by the local daemon.
 	EventCronRun     = "cron.run"
 	EventCronChanged = "cron.changed"
+
+	// EventAuthScopeRevoked tells connected clients a paired device's scopes
+	// changed, so stale connections must be dropped and re-authorized.
+	EventAuthScopeRevoked = "auth.scope_revoked"
 )
 
 // EventReason distinguishes genuine turn transitions from state resets,
@@ -73,14 +79,29 @@ func IsStateSync(reason EventReason) bool {
 // SubscribeParams is the body of events.subscribe. An empty Kinds list means
 // every event: a browser client has no reason to enumerate them.
 type SubscribeParams struct {
-	Kinds []string `json:"kinds,omitempty"`
+	Kinds      []string `json:"kinds,omitempty"`
+	InstanceID string   `json:"instance_id,omitempty"`
+	SinceSeq   uint64   `json:"since_seq,omitempty"`
 }
 
 // SubscribeResult names what the subscription will carry, so a client can assert
-// it understood the server.
+// it understood the server, and carries the recovery handshake: when
+// ResyncRequired is true the client must discard incremental state and request
+// a full snapshot instead of applying a partial event list.
 type SubscribeResult struct {
-	Kinds []string `json:"kinds"`
+	Kinds          []string          `json:"kinds"`
+	InstanceID     string            `json:"instance_id"`
+	HeadSeq        uint64            `json:"head_seq"`
+	ResyncRequired bool              `json:"resync_required"`
+	ResyncReason   string            `json:"resync_reason,omitempty"`
+	Events         []json.RawMessage `json:"events,omitempty"`
 }
+
+// Resync reasons explain why an incremental event cursor cannot be honoured.
+const (
+	ResyncInstanceChanged = "instance_changed"
+	ResyncBufferOverflow  = "buffer_overflow"
+)
 
 // DescribeResult is the capability handshake. A client reads it before deciding
 // which panels it can draw; the method list is part of the contract, not an
@@ -88,6 +109,12 @@ type SubscribeResult struct {
 type DescribeResult struct {
 	// Protocol is the terminal data-plane protocol version.
 	Protocol uint8 `json:"protocol"`
+	// ProtocolVersion is the control-plane contract version.
+	ProtocolVersion int `json:"protocol_version"`
+	// SchemaVersion is the semantic version of the exported DTO/contract schema.
+	SchemaVersion string `json:"schema_version"`
+	// InstanceID identifies this daemon process generation.
+	InstanceID string `json:"instance_id"`
 	// Capabilities are coarse features: "rpc", "events", "terminal.data".
 	Capabilities []string `json:"capabilities"`
 	// Methods are every control-plane method this daemon answers.
@@ -103,4 +130,11 @@ type DescribeResult struct {
 	PID int `json:"pid,omitempty"`
 	// StartedAt is the Unix timestamp (seconds) when the daemon started.
 	StartedAt int64 `json:"started_at,omitempty"`
+	// GrantedScopes is the authoritative scope list resolved for the caller,
+	// never a value supplied by the request.
+	GrantedScopes []string `json:"granted_scopes"`
+	// MaxFrameBytes is the largest single transport frame accepted.
+	MaxFrameBytes int `json:"max_frame_bytes"`
+	// MinSupportedClient is the oldest client contract version still accepted.
+	MinSupportedClient string `json:"min_supported_client"`
 }

@@ -58,7 +58,7 @@ func TestAppChannelEnsureWorktreeRejectsBranchMismatch(t *testing.T) {
 		<-done
 	}()
 
-	a := &App{agentRPC: &agentClient{call: ipc.NewClient(clientConn)}}
+	a := &App{agentRPC: newAgentClientForTest(ipc.NewClient(clientConn))}
 	d := &appChannelDriver{app: a}
 	if _, _, _, err := d.EnsureWorktree(context.Background(), "", "/srv/app/.worktrees/linked", "topic-x", "dev"); !errors.Is(err, gitwrite.ErrPathExists) {
 		t.Fatalf("branch mismatch error = %v, want ErrPathExists", err)

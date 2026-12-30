@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 const (
@@ -109,6 +111,29 @@ type PairedDevice struct {
 	Peer     string    `json:"peer"`
 	PairedAt time.Time `json:"paired_at"`
 	LastSeen time.Time `json:"last_seen"`
+	// Scopes is the per-device permission set. ScopeRev starts at 1 for every
+	// device and increments atomically whenever Scopes changes, so connections
+	// authenticated against an older revision can be invalidated immediately.
+	Scopes   []string `json:"scopes,omitempty"`
+	ScopeRev uint64   `json:"scope_rev,omitempty"`
+}
+
+// HasScope reports whether the device currently holds scope.
+func (d PairedDevice) HasScope(scope string) bool {
+	for _, s := range d.Scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+func (d PairedDevice) clone() PairedDevice {
+	out := d
+	if len(d.Scopes) > 0 {
+		out.Scopes = append([]string(nil), d.Scopes...)
+	}
+	return out
 }
 
 type sessionEntry struct {
@@ -136,6 +161,9 @@ type Pairing struct {
 	expiresAt time.Time
 	sessions  map[[sha256.Size]byte]sessionEntry
 	nextOrder uint64
+	// onScopeRevoked is invoked after unlock on any scope change or unbind.
+	// newScopeRev is 0 when the device was unpaired.
+	onScopeRevoked func(deviceID string, newScopeRev uint64)
 }
 
 // NewPairing validates the endpoint and creates an empty in-memory manager.
@@ -563,7 +591,7 @@ func (p *Pairing) Snapshot() PairingSnapshot {
 		PairedDevices: len(p.sessions),
 	}
 	for _, entry := range p.sessions {
-		snap.Devices = append(snap.Devices, entry.device)
+		snap.Devices = append(snap.Devices, entry.device.clone())
 	}
 	sort.Slice(snap.Devices, func(i, j int) bool {
 		a, b := snap.Devices[i], snap.Devices[j]
@@ -629,7 +657,14 @@ func (p *Pairing) issueSessionLocked(peer, previousToken string) (string, error)
 	if p.rotateSessionLocked(previousToken, peer, token, now) {
 		// Rotated in place above; existing device identity is preserved.
 	} else {
-		p.storeSessionLocked(token, PairedDevice{ID: rand.Text(), Peer: peer, PairedAt: now, LastSeen: now})
+		p.storeSessionLocked(token, PairedDevice{
+			ID:       rand.Text(),
+			Peer:     peer,
+			PairedAt: now,
+			LastSeen: now,
+			Scopes:   protocol.DefaultMobileScopes(),
+			ScopeRev: 1,
+		})
 	}
 	if err := p.saveLocked(); err != nil {
 		p.sessions, p.nextOrder = previous, order
@@ -753,8 +788,16 @@ func (p *Pairing) ValidSession(token string) bool {
 // rotation on its first authenticated use. A persistence failure rolls back the
 // promotion and returns an error so callers do not treat it as an invalid token.
 func (p *Pairing) AuthenticateSession(token string) (bool, error) {
+	_, ok, err := p.AuthenticateDevice(token)
+	return ok, err
+}
+
+// AuthenticateDevice validates token and returns the current device snapshot,
+// promoting a pending rotation token atomically on first use. A persistence
+// failure rolls back the promotion and returns an error.
+func (p *Pairing) AuthenticateDevice(token string) (PairedDevice, bool, error) {
 	if ValidateSessionToken(token) != nil {
-		return false, nil
+		return PairedDevice{}, false, nil
 	}
 	key := sha256.Sum256([]byte(token))
 	p.mu.Lock()
@@ -763,7 +806,7 @@ func (p *Pairing) AuthenticateSession(token string) (bool, error) {
 	if entry, ok := p.sessions[key]; ok {
 		entry.device.LastSeen = now
 		p.sessions[key] = entry
-		return true, nil
+		return entry.device.clone(), true, nil
 	}
 	for activeKey, entry := range p.sessions {
 		if !entry.hasPending || entry.pendingKey != key {
@@ -777,11 +820,85 @@ func (p *Pairing) AuthenticateSession(token string) (bool, error) {
 		p.sessions[key] = entry
 		if err := p.saveLocked(); err != nil {
 			p.sessions = previous
-			return false, err
+			return PairedDevice{}, false, err
 		}
-		return true, nil
+		return entry.device.clone(), true, nil
 	}
-	return false, nil
+	return PairedDevice{}, false, nil
+}
+
+// DeviceByID returns a snapshot of a paired device by its stable ID.
+func (p *Pairing) DeviceByID(id string) (PairedDevice, bool) {
+	if id == "" {
+		return PairedDevice{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, entry := range p.sessions {
+		if entry.device.ID == id {
+			return entry.device.clone(), true
+		}
+	}
+	return PairedDevice{}, false
+}
+
+// SetDeviceScopes replaces a device's scopes, normalizes and de-duplicates
+// them, atomically increments ScopeRev, and persists the change. On persistence
+// failure the in-memory state is rolled back and the revocation hook is not
+// called. The revocation hook fires outside the lock after a successful change.
+func (p *Pairing) SetDeviceScopes(id string, scopes []string) (PairedDevice, error) {
+	if id == "" {
+		return PairedDevice{}, errors.New("device id is required")
+	}
+	normalized := protocol.NormalizeScopes(scopes)
+	for _, scope := range normalized {
+		if !protocol.IsAssignableMobileScope(scope) {
+			return PairedDevice{}, fmt.Errorf("scope %q cannot be granted to a paired device", scope)
+		}
+	}
+	p.mu.Lock()
+	for key, entry := range p.sessions {
+		if entry.device.ID != id {
+			continue
+		}
+		previous := maps.Clone(p.sessions)
+		nextRev := entry.device.ScopeRev
+		if nextRev == 0 {
+			nextRev = 1
+		}
+		nextRev++
+		entry.device.Scopes = append([]string(nil), normalized...)
+		entry.device.ScopeRev = nextRev
+		p.sessions[key] = entry
+		if err := p.saveLocked(); err != nil {
+			p.sessions = previous
+			p.mu.Unlock()
+			return PairedDevice{}, err
+		}
+		device := entry.device.clone()
+		p.mu.Unlock()
+		p.notifyScopeRevoked(id, nextRev)
+		return device, nil
+	}
+	p.mu.Unlock()
+	return PairedDevice{}, fmt.Errorf("paired device %q not found", id)
+}
+
+// SetScopeRevokedHandler installs the callback fired after a device's scopes
+// change or the device is unpaired. newScopeRev is 0 for unpairing.
+func (p *Pairing) SetScopeRevokedHandler(fn func(deviceID string, newScopeRev uint64)) {
+	p.mu.Lock()
+	p.onScopeRevoked = fn
+	p.mu.Unlock()
+}
+
+func (p *Pairing) notifyScopeRevoked(deviceID string, newRev uint64) {
+	p.mu.Lock()
+	fn := p.onScopeRevoked
+	p.mu.Unlock()
+	if fn != nil {
+		fn(deviceID, newRev)
+	}
 }
 
 // Unpair removes exactly one session. A stale UI ID cannot revoke a new pairing.
@@ -793,19 +910,42 @@ func (p *Pairing) Unpair(id string) bool {
 // UnpairDevice distinguishes a stale ID from a failed durable revocation.
 func (p *Pairing) UnpairDevice(id string) (bool, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	removedID := ""
 	for key, entry := range p.sessions {
 		if id != "" && entry.device.ID == id {
-			return p.removeLocked(key)
+			removedID = entry.device.ID
+			ok, err := p.removeLocked(key)
+			p.mu.Unlock()
+			if ok && err == nil {
+				p.notifyScopeRevoked(removedID, 0)
+			}
+			return ok, err
 		}
 	}
+	p.mu.Unlock()
 	return false, nil
 }
 
 func (p *Pairing) unpairToken(token string) (bool, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.removeLocked(sha256.Sum256([]byte(token)))
+	key := sha256.Sum256([]byte(token))
+	removedID := ""
+	if entry, ok := p.sessions[key]; ok {
+		removedID = entry.device.ID
+	} else {
+		for _, entry := range p.sessions {
+			if entry.hasPending && entry.pendingKey == key {
+				removedID = entry.device.ID
+				break
+			}
+		}
+	}
+	ok, err := p.removeLocked(key)
+	p.mu.Unlock()
+	if ok && err == nil && removedID != "" {
+		p.notifyScopeRevoked(removedID, 0)
+	}
+	return ok, err
 }
 
 func (p *Pairing) removeLocked(key [sha256.Size]byte) (bool, error) {

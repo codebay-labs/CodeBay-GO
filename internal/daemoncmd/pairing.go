@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/lock"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
 
 const defaultPairingPort = 8787
@@ -129,6 +131,10 @@ type pairingController struct {
 	mdnsCancel       context.CancelFunc
 	direct           *chatbridge.DirectDirectory
 	relayRootCAs     *x509.CertPool
+
+	// scopeRevoked is the daemon hook fired after a device's scopes change or
+	// the device is unpaired. It must run outside the pairing lock.
+	scopeRevoked func(deviceID string, newScopeRev uint64)
 }
 
 func newPairingController(deps pairingDeps) *pairingController {
@@ -194,6 +200,7 @@ func (c *pairingController) loadLocked() error {
 	c.owner = owner
 	if p != nil {
 		c.pairing = p
+		c.bindScopeRevokedLocked(p)
 		c.endpoint, c.port = "", defaultPairingPort
 		if raw := p.Snapshot().Endpoint; raw != "" {
 			if addr, err := chatbridge.ValidateListenAddr(raw); err == nil {
@@ -202,6 +209,97 @@ func (c *pairingController) loadLocked() error {
 		}
 	}
 	return nil
+}
+
+// bindScopeRevokedLocked wires the daemon revocation hook into a pairing store.
+func (c *pairingController) bindScopeRevokedLocked(p *chatbridge.Pairing) {
+	if p != nil {
+		p.SetScopeRevokedHandler(c.scopeRevoked)
+	}
+}
+
+// installScopeRevokedHandler registers the hook for current and future stores.
+func (c *pairingController) installScopeRevokedHandler(fn func(deviceID string, newScopeRev uint64)) {
+	c.mu.Lock()
+	c.scopeRevoked = fn
+	if c.pairing != nil {
+		c.pairing.SetScopeRevokedHandler(fn)
+	}
+	c.mu.Unlock()
+}
+
+// deviceByID returns the live paired device record, loading storage lazily so
+// authorization does not depend on whether the pairing panel was opened.
+func (c *pairingController) deviceByID(id string) (chatbridge.PairedDevice, bool) {
+	if id == "" {
+		return chatbridge.PairedDevice{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return chatbridge.PairedDevice{}, false
+	}
+	if c.pairing == nil {
+		if err := c.loadLocked(); err != nil {
+			return chatbridge.PairedDevice{}, false
+		}
+	}
+	if c.pairing == nil {
+		return chatbridge.PairedDevice{}, false
+	}
+	return c.pairing.DeviceByID(id)
+}
+
+// deviceScopes returns the device records plus the scope catalog for the
+// local-only scope-management panel.
+func (c *pairingController) deviceScopes() ([]chatbridge.PairedDevice, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, pairingNotRunningError()
+	}
+	if err := c.loadLocked(); err != nil {
+		return nil, err
+	}
+	if c.pairing == nil {
+		return nil, nil
+	}
+	devices := c.pairing.Snapshot().Devices
+	if devices == nil {
+		devices = []chatbridge.PairedDevice{}
+	}
+	return devices, nil
+}
+
+// setDeviceScopes persists new scopes for one device and triggers revocation.
+func (c *pairingController) setDeviceScopes(id string, scopes []string) (chatbridge.PairedDevice, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return chatbridge.PairedDevice{}, pairingNotRunningError()
+	}
+	if err := c.loadLocked(); err != nil {
+		c.mu.Unlock()
+		return chatbridge.PairedDevice{}, err
+	}
+	p := c.pairing
+	c.mu.Unlock()
+	if p == nil {
+		return chatbridge.PairedDevice{}, protocol.Errorf(protocol.CodeInvalidParams, "no paired device %q", id)
+	}
+	// The revocation callback runs synchronously from SetDeviceScopes; invoke
+	// it without holding c.mu so callbacks cannot invert the lock order.
+	device, err := p.SetDeviceScopes(id, scopes)
+	if err != nil {
+		if strings.Contains(err.Error(), "cannot be granted") {
+			return chatbridge.PairedDevice{}, protocol.Errorf(protocol.CodeForbiddenScope, "%s", err.Error())
+		}
+		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "required") {
+			return chatbridge.PairedDevice{}, protocol.Errorf(protocol.CodeInvalidParams, "%s", err.Error())
+		}
+		return chatbridge.PairedDevice{}, pairingInternalError("storage")
+	}
+	return device, nil
 }
 
 // Resume never generates a QR code or changes the saved endpoint. Retry
@@ -426,6 +524,7 @@ func (c *pairingController) bindLocked(port int, endpoint string, issueCode bool
 		}()
 	}
 	c.pairing = next
+	c.bindScopeRevokedLocked(next)
 	c.port = port
 	c.endpoint = endpoint
 	c.running = true
@@ -653,14 +752,14 @@ func newPairingHTTPServer(handler http.Handler, upstreamTimeout time.Duration) *
 // and standalone daemons register them too, but reject start/refresh/stop and
 // return an empty snapshot.
 func (h *handler) registerPairingRPCs() {
-	h.rpc.Register(protocol.MethodChatPairResume, func(context.Context, json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairResume, rpc.LocalOnlyMeta(true, false), func(context.Context, json.RawMessage) (any, error) {
 		if h.pairing == nil || !h.pairing.enabled {
 			return nil, pairingUnavailableError()
 		}
 		h.pairing.Resume()
 		return struct{}{}, nil
 	})
-	h.rpc.Register(protocol.MethodChatPairStart, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairStart, rpc.LocalOnlyMeta(true, false), func(_ context.Context, raw json.RawMessage) (any, error) {
 		port := defaultPairingPort
 		var lanFirst bool
 		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && string(trimmed) != "null" {
@@ -684,19 +783,19 @@ func (h *handler) registerPairingRPCs() {
 		}
 		return h.pairing.start(port, lanFirst)
 	})
-	h.rpc.Register(protocol.MethodChatPairSnapshot, func(context.Context, json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairSnapshot, rpc.LocalOnlyMeta(false, true), func(context.Context, json.RawMessage) (any, error) {
 		if h.pairing == nil {
 			return pairingSnapshot{State: string(chatbridge.PairStateEmpty)}, nil
 		}
 		return h.pairing.Snapshot(), nil
 	})
-	h.rpc.Register(protocol.MethodChatPairRefresh, func(context.Context, json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairRefresh, rpc.LocalOnlyMeta(true, false), func(context.Context, json.RawMessage) (any, error) {
 		if h.pairing == nil {
 			return nil, pairingUnavailableError()
 		}
 		return h.pairing.Refresh()
 	})
-	h.rpc.Register(protocol.MethodChatPairUnpair, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairUnpair, rpc.LocalOnlyMeta(true, false), func(_ context.Context, raw json.RawMessage) (any, error) {
 		if h.pairing == nil {
 			return nil, pairingUnavailableError()
 		}
@@ -708,21 +807,28 @@ func (h *handler) registerPairingRPCs() {
 		}
 		c := h.pairing
 		c.mu.Lock()
-		defer c.mu.Unlock()
 		if c.closed {
+			c.mu.Unlock()
 			return nil, pairingNotRunningError()
 		}
 		if err := c.loadLocked(); err != nil {
+			c.mu.Unlock()
 			return nil, err
 		}
-		if c.pairing != nil {
-			if _, err := c.pairing.UnpairDevice(req.ID); err != nil {
+		p := c.pairing
+		c.mu.Unlock()
+		if p != nil {
+			// Unpair notifies the revocation callback; call it outside c.mu.
+			if _, err := p.UnpairDevice(req.ID); err != nil {
 				return nil, pairingInternalError("storage")
 			}
 		}
-		return c.snapshotLocked(), nil
+		c.mu.Lock()
+		snap := c.snapshotLocked()
+		c.mu.Unlock()
+		return snap, nil
 	})
-	h.rpc.Register(protocol.MethodChatPairLAN, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairLAN, rpc.LocalOnlyMeta(true, false), func(_ context.Context, raw json.RawMessage) (any, error) {
 		if h.pairing == nil {
 			return nil, pairingUnavailableError()
 		}
@@ -735,7 +841,7 @@ func (h *handler) registerPairingRPCs() {
 		}
 		return h.pairing.configureLAN(enabled, password, port)
 	})
-	h.rpc.Register(protocol.MethodChatPairRelay, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairRelay, rpc.LocalOnlyMeta(true, false), func(_ context.Context, raw json.RawMessage) (any, error) {
 		if h.pairing == nil {
 			return nil, pairingUnavailableError()
 		}
@@ -748,7 +854,7 @@ func (h *handler) registerPairingRPCs() {
 		}
 		return h.pairing.configureRelay(req.URL, req.Key)
 	})
-	h.rpc.Register(protocol.MethodChatPairStop, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairStop, rpc.LocalOnlyMeta(true, false), func(_ context.Context, raw json.RawMessage) (any, error) {
 		if h.pairing == nil {
 			return nil, pairingUnavailableError()
 		}
@@ -763,17 +869,74 @@ func (h *handler) registerPairingRPCs() {
 		}
 		return h.pairing.Stop(), nil
 	})
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairScopesGet, rpc.LocalOnlyMeta(false, true), func(_ context.Context, raw json.RawMessage) (any, error) {
+		if h.pairing == nil {
+			return nil, pairingUnavailableError()
+		}
+		var req struct {
+			DeviceID string `json:"device_id"`
+		}
+		if len(bytes.TrimSpace(raw)) > 0 && string(bytes.TrimSpace(raw)) != "null" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params")
+			}
+		}
+		devices, err := h.pairing.deviceScopes()
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{
+			"devices":           devices,
+			"default_scopes":    protocol.DefaultMobileScopes(),
+			"assignable_scopes": protocol.AllMobileScopes(),
+		}
+		if req.DeviceID != "" {
+			for _, device := range devices {
+				if device.ID == req.DeviceID {
+					out["device_id"] = device.ID
+					out["scopes"] = device.Scopes
+					out["scope_rev"] = device.ScopeRev
+					return out, nil
+				}
+			}
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "no paired device %q", req.DeviceID)
+		}
+		return out, nil
+	})
+	h.rpc.RegisterWithMeta(protocol.MethodChatPairScopesSet, rpc.LocalOnlyMeta(true, false), func(_ context.Context, raw json.RawMessage) (any, error) {
+		if h.pairing == nil {
+			return nil, pairingUnavailableError()
+		}
+		var req struct {
+			DeviceID string   `json:"device_id"`
+			Scopes   []string `json:"scopes"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil || req.DeviceID == "" {
+			return nil, protocol.Errorf(protocol.CodeInvalidParams, "device_id is required")
+		}
+		device, err := h.pairing.setDeviceScopes(req.DeviceID, req.Scopes)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"device_id": device.ID,
+			"scopes":    device.Scopes,
+			"scope_rev": device.ScopeRev,
+		}, nil
+	})
 }
 
 var pairingRPCMethods = map[string]struct{}{
-	protocol.MethodChatPairResume:   {},
-	protocol.MethodChatPairStart:    {},
-	protocol.MethodChatPairSnapshot: {},
-	protocol.MethodChatPairRefresh:  {},
-	protocol.MethodChatPairStop:     {},
-	protocol.MethodChatPairUnpair:   {},
-	protocol.MethodChatPairLAN:      {},
-	protocol.MethodChatPairRelay:    {},
+	protocol.MethodChatPairResume:    {},
+	protocol.MethodChatPairStart:     {},
+	protocol.MethodChatPairSnapshot:  {},
+	protocol.MethodChatPairRefresh:   {},
+	protocol.MethodChatPairStop:      {},
+	protocol.MethodChatPairUnpair:    {},
+	protocol.MethodChatPairLAN:       {},
+	protocol.MethodChatPairRelay:     {},
+	protocol.MethodChatPairScopesGet: {},
+	protocol.MethodChatPairScopesSet: {},
 }
 
 func pairingTransportError() error {
@@ -811,6 +974,9 @@ type pairingRPCGuardConnector struct {
 }
 
 func (g pairingRPCGuardConnector) Open(c ipc.Conn) func() {
+	if marker, ok := g.next.(interface{ MarkOptionalConn(string) }); ok {
+		marker.MarkOptionalConn(c.ID)
+	}
 	return g.open(c)
 }
 

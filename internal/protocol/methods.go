@@ -5,6 +5,8 @@ package protocol
 const (
 	MethodPing    = "ping"
 	MethodVersion = "version"
+	// MethodDaemonDescribe negotiates protocol/schema versions and granted scopes.
+	MethodDaemonDescribe = "daemon.describe"
 
 	MethodProjectsList     = "projects.list"
 	MethodProjectsAdd      = "projects.add"
@@ -182,12 +184,14 @@ const (
 	MethodAttentionAck = "attention.ack"
 
 	// Android QR pairing lifecycle RPCs hosted by the app-managed local daemon.
-	MethodChatPairResume   = "chat.pair.resume"
-	MethodChatPairStart    = "chat.pair.start"
-	MethodChatPairSnapshot = "chat.pair.snapshot"
-	MethodChatPairRefresh  = "chat.pair.refresh"
-	MethodChatPairUnpair   = "chat.pair.unpair"
-	MethodChatPairStop     = "chat.pair.stop"
-	MethodChatPairLAN      = "chat.pair.lan"
-	MethodChatPairRelay    = "chat.pair.relay"
+	MethodChatPairResume    = "chat.pair.resume"
+	MethodChatPairStart     = "chat.pair.start"
+	MethodChatPairSnapshot  = "chat.pair.snapshot"
+	MethodChatPairRefresh   = "chat.pair.refresh"
+	MethodChatPairUnpair    = "chat.pair.unpair"
+	MethodChatPairStop      = "chat.pair.stop"
+	MethodChatPairLAN       = "chat.pair.lan"
+	MethodChatPairRelay     = "chat.pair.relay"
+	MethodChatPairScopesGet = "chat.pair.scopes.get"
+	MethodChatPairScopesSet = "chat.pair.scopes.set"
 )

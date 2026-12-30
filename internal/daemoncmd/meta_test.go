@@ -1,0 +1,227 @@
+package daemoncmd
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/daemon"
+	"github.com/codebay-labs/codebay-go/internal/indexdb"
+	"github.com/codebay-labs/codebay-go/internal/paths"
+	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/codebay-labs/codebay-go/internal/tabs"
+)
+
+func newMetaTestHandler(t *testing.T) *handler {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("CODEBAY_DATA_DIR", dir)
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("LOCALAPPDATA", dir)
+
+	index, err := indexdb.Open(filepath.Join(dir, "session-index.sqlite"))
+	if err != nil {
+		t.Fatalf("open index: %v", err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+
+	h := newHandler(
+		daemon.NewRegistry(nil),
+		nil,
+		index,
+		projects.Open(filepath.Join(dir, "projects.json")),
+		tabs.Open(filepath.Join(dir, "terminal-tabs.json")),
+		settings.Open(filepath.Join(dir, "settings.json")),
+	)
+	t.Cleanup(func() {
+		if h.idem != nil {
+			_ = h.idem.Close()
+		}
+	})
+	return h
+}
+
+// TestNewHandlerFailsClosedWithoutIdempotencyLedger verifies that daemon startup
+// refuses to run when the write idempotency database cannot be opened, instead
+// of silently accepting paired mutating writes without dedupe.
+func TestNewHandlerFailsClosedWithoutIdempotencyLedger(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEBAY_DATA_DIR", dir)
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("LOCALAPPDATA", dir)
+	if err := os.MkdirAll(paths.RPCIdempotencyDB(), 0o755); err != nil {
+		t.Fatalf("create blocking directory: %v", err)
+	}
+	index, err := indexdb.Open(filepath.Join(dir, "session-index.sqlite"))
+	if err != nil {
+		t.Fatalf("open index: %v", err)
+	}
+	t.Cleanup(func() { _ = index.Close() })
+
+	h := newHandler(
+		daemon.NewRegistry(nil),
+		nil,
+		index,
+		projects.Open(filepath.Join(dir, "projects.json")),
+		tabs.Open(filepath.Join(dir, "terminal-tabs.json")),
+		settings.Open(filepath.Join(dir, "settings.json")),
+	)
+	if h.idem != nil {
+		t.Fatal("idempotency store must stay nil when open fails")
+	}
+	if h.metaErr == nil || !strings.Contains(h.metaErr.Error(), "idempotency") {
+		t.Fatalf("metaErr = %v, want idempotency startup failure", h.metaErr)
+	}
+}
+
+// TestNewHandlerDeclaresAllMethodMeta guards the fail-closed registry against
+// a daemon RPC being added without explicit metadata. newHandler sets metaErr
+// from ValidateAllMeta; every method must declare scopes or be local/public.
+func TestNewHandlerDeclaresAllMethodMeta(t *testing.T) {
+	h := newMetaTestHandler(t)
+	if h.metaErr != nil {
+		t.Fatalf("ValidateAllMeta() = %v, want nil", h.metaErr)
+	}
+	if err := h.rpc.ValidateAllMeta(); err != nil {
+		t.Fatalf("ValidateAllMeta() = %v, want nil", err)
+	}
+	methods := h.rpc.Methods()
+	if len(methods) < 50 {
+		t.Fatalf("registered daemon methods = %d, expected the full daemon surface", len(methods))
+	}
+	var localOnly, public, scoped int
+	var publicMethods []string
+	for _, method := range methods {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok || !meta.Declared {
+			t.Fatalf("method %q is missing declared metadata", method)
+		}
+		switch {
+		case meta.Public:
+			public++
+			publicMethods = append(publicMethods, method)
+		case meta.LocalOnly:
+			localOnly++
+		default:
+			scoped++
+		}
+	}
+	sort.Strings(publicMethods)
+	wantPublic := []string{"describe", protocol.MethodDaemonDescribe, protocol.MethodPing, protocol.MethodVersion}
+	sort.Strings(wantPublic)
+	if !reflect.DeepEqual(publicMethods, wantPublic) {
+		t.Fatalf("public methods = %v, want exactly %v", publicMethods, wantPublic)
+	}
+	t.Logf("validated %d daemon RPC methods: local_only=%d public=%d scoped=%d", len(methods), localOnly, public, scoped)
+}
+
+func TestHighRiskMethodMetadata(t *testing.T) {
+	h := newMetaTestHandler(t)
+
+	localOnly := []string{
+		channelmcp.Method,
+		protocol.MethodAgentAutoApprove,
+		protocol.MethodAgentSetPolicies,
+		protocol.MethodAgentStart,
+		protocol.MethodAgentPrompt,
+		protocol.MethodAgentQueue,
+		protocol.MethodAgentSteer,
+		protocol.MethodAgentSetConfig,
+		protocol.MethodAgentRevert,
+		protocol.MethodProjectsAdd,
+		protocol.MethodProjectsRemove,
+		protocol.MethodProjectsRename,
+		protocol.MethodProjectsRelocate,
+		protocol.MethodProjectsTouch,
+		protocol.MethodProjectsSetGroup,
+		protocol.MethodTabsSave,
+		"tabs.reorder",
+		protocol.MethodTabsRemoveWorkspace,
+		protocol.MethodChannelsPolicyAdd,
+		protocol.MethodChannelsPolicyUpdate,
+		protocol.MethodChannelsPolicyRemove,
+	}
+	for _, method := range localOnly {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok {
+			t.Fatalf("method %q is not registered", method)
+		}
+		if !meta.LocalOnly || meta.Public || len(meta.RequiredScopes) != 0 {
+			t.Fatalf("method %q metadata = %+v, want LocalOnly with no scopes", method, meta)
+		}
+	}
+
+	// These limits remain paired-device reachable with runtime:control.
+	for _, method := range []string{
+		protocol.MethodAgentApprove,
+		protocol.MethodAgentCancel,
+		protocol.MethodAgentClose,
+		protocol.MethodAgentElicit,
+	} {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeRuntimeControl}) {
+			t.Fatalf("method %q metadata = %+v, want scoped runtime:control", method, meta)
+		}
+	}
+	for _, method := range []string{
+		protocol.MethodAgentList,
+		protocol.MethodAgentPendingPerm,
+		protocol.MethodAgentStderr,
+		protocol.MethodAgentTurnDiff,
+	} {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeRuntimeRead}) {
+			t.Fatalf("method %q metadata = %+v, want scoped runtime:read", method, meta)
+		}
+	}
+
+	for _, method := range []string{"session.poll", "session.threshold"} {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeTerminalUse}) {
+			t.Fatalf("method %q metadata = %+v, want scoped terminal:use", method, meta)
+		}
+	}
+	skillsMeta, ok := h.rpc.MethodMeta(protocol.MethodSkillsList)
+	if !ok || skillsMeta.Public || skillsMeta.LocalOnly || !reflect.DeepEqual(skillsMeta.RequiredScopes, []string{protocol.ScopeWorkspaceRead}) {
+		t.Fatalf("skills.list metadata = %+v, want scoped workspace:read", skillsMeta)
+	}
+	topicCreate, ok := h.rpc.MethodMeta(protocol.MethodChannelsTopicCreate)
+	if !ok || topicCreate.LocalOnly || topicCreate.Public || !reflect.DeepEqual(topicCreate.RequiredScopes, []string{protocol.ScopeChatSend}) {
+		t.Fatalf("channels.topic.create metadata = %+v, want scoped chat:send", topicCreate)
+	}
+	for _, method := range []string{
+		protocol.MethodChannelsTopicUpdate,
+		protocol.MethodChannelsTopicSetStatus,
+		protocol.MethodChannelsTopicDelete,
+		protocol.MethodChannelsTopicClear,
+	} {
+		meta, ok := h.rpc.MethodMeta(method)
+		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeRuntimeControl}) {
+			t.Fatalf("method %q metadata = %+v, want scoped runtime:control", method, meta)
+		}
+	}
+}
+
+func TestNewHandlerGeneratesFreshInstanceID(t *testing.T) {
+	first := newMetaTestHandler(t)
+	second := newMetaTestHandler(t)
+	for name, id := range map[string]string{"first": first.instanceID, "second": second.instanceID} {
+		if len(id) != 32 {
+			t.Fatalf("%s instance id %q length = %d, want 32", name, id, len(id))
+		}
+		for _, r := range id {
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+				t.Fatalf("%s instance id %q is not lowercase hex", name, id)
+			}
+		}
+	}
+	if first.instanceID == second.instanceID {
+		t.Fatalf("two daemon handlers reused instance id %q", first.instanceID)
+	}
+}

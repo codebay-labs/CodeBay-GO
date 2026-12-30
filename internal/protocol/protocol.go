@@ -4,29 +4,82 @@
 package protocol
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
+	"time"
 )
 
 // Error codes are part of the wire contract: clients switch on them.
 const (
+	// Legacy codes kept for backwards compatibility with v1 clients.
 	CodeInvalidRequest = "invalid_request"
 	CodeMethodNotFound = "method_not_found"
-	CodeInvalidParams  = "invalid_params"
-	CodeNotFound       = "not_found"
-	CodeInternal       = "internal"
 	CodeBusy           = "busy"
 	CodeTimeout        = "timeout"
-	CodeUnauthorized   = "unauthorized"
+
+	// Standard machine-readable error codes shared across platforms.
+	CodeInvalidParams       = "invalid_params"
+	CodeUnauthorized        = "unauthorized"
+	CodeForbiddenScope      = "forbidden_scope"
+	CodeLocalOnly           = "local_only"
+	CodeNotFound            = "not_found"
+	CodeConflict            = "conflict"
+	CodeIdempotencyConflict = "idempotency_conflict"
+	CodeInProgress          = "in_progress"
+	CodeResyncRequired      = "resync_required"
+	CodePayloadTooLarge     = "payload_too_large"
+	CodeHostUnavailable     = "host_unavailable"
+	CodeInternal            = "internal"
 )
+
+// standardErrorCodes is the canonical 12-code contract enumerated in the
+// cross-platform protocol specification. Order is stable for schema export.
+var standardErrorCodes = []string{
+	CodeInvalidParams,
+	CodeUnauthorized,
+	CodeForbiddenScope,
+	CodeLocalOnly,
+	CodeNotFound,
+	CodeConflict,
+	CodeIdempotencyConflict,
+	CodeInProgress,
+	CodeResyncRequired,
+	CodePayloadTooLarge,
+	CodeHostUnavailable,
+	CodeInternal,
+}
+
+var standardErrorCodeSet = func() map[string]struct{} {
+	out := make(map[string]struct{}, len(standardErrorCodes))
+	for _, code := range standardErrorCodes {
+		out[code] = struct{}{}
+	}
+	return out
+}()
+
+// StandardErrorCodes returns the canonical cross-platform error code enum.
+func StandardErrorCodes() []string {
+	return append([]string(nil), standardErrorCodes...)
+}
+
+// IsStandardErrorCode reports whether code belongs to the canonical error code
+// enum shared by every client platform.
+func IsStandardErrorCode(code string) bool {
+	_, ok := standardErrorCodeSet[code]
+	return ok
+}
 
 // Request is one control-plane call. ID is echoed verbatim so a client can match
 // a response to the call that produced it.
 type Request struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params,omitempty"`
+	ID             json.RawMessage `json:"id"`
+	Method         string          `json:"method"`
+	Params         json.RawMessage `json:"params,omitempty"`
+	IdempotencyKey string          `json:"idempotency_key,omitempty"`
 }
 
 // Response answers exactly one Request.
@@ -89,19 +142,83 @@ func EncodeResponse(id json.RawMessage, result any, err error) []byte {
 }
 
 // Event is a server-pushed control-plane message. Seq is monotonic per daemon
-// process so a reconnecting client can discard stale UI updates.
+// process so a reconnecting client can discard stale UI updates. InstanceID
+// identifies the daemon process generation: a change means every sequence
+// number the client holds is stale and a full resync is required.
 type Event struct {
-	Seq     uint64          `json:"seq"`
-	Type    string          `json:"type"`
+	Seq        uint64 `json:"seq"`
+	InstanceID string `json:"instance_id,omitempty"`
+	Type       string `json:"type"`
+	// Event mirrors Type for v2 clients while Type stays readable for v1.
+	Event   string          `json:"event,omitempty"`
+	TS      int64           `json:"ts,omitempty"`
+	Reason  EventReason     `json:"reason,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 // EncodeEvent marshals one event; it is the only place the envelope is built, so
-// producers cannot forget the sequence number.
+// producers cannot forget the sequence number. It is kept for callers that do
+// not carry a daemon instance id (tests and legacy producers).
 func EncodeEvent(seq uint64, typ string, payload any) ([]byte, error) {
+	return EncodeEventWithInstance("", seq, typ, payload)
+}
+
+// EncodeEventWithInstance marshals one event with the daemon instance id.
+func EncodeEventWithInstance(instanceID string, seq uint64, typ string, payload any) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(Event{Seq: seq, Type: typ, Payload: body})
+	return encodeEventBody(instanceID, seq, typ, body)
+}
+
+// EncodeEventRaw marshals one event whose payload is already encoded.
+func EncodeEventRaw(instanceID string, seq uint64, typ string, payload json.RawMessage) ([]byte, error) {
+	if len(payload) == 0 {
+		payload = json.RawMessage("null")
+	}
+	return encodeEventBody(instanceID, seq, typ, payload)
+}
+
+func encodeEventBody(instanceID string, seq uint64, typ string, payload json.RawMessage) ([]byte, error) {
+	return json.Marshal(Event{
+		Seq:        seq,
+		InstanceID: instanceID,
+		Type:       typ,
+		Event:      typ,
+		TS:         time.Now().UnixMilli(),
+		Reason:     extractEventReason(payload),
+		Payload:    payload,
+	})
+}
+
+// extractEventReason promotes payload["reason"] to the top-level envelope so
+// clients can filter turn transitions without decoding every payload shape.
+func extractEventReason(payload json.RawMessage) EventReason {
+	if len(payload) == 0 {
+		return ""
+	}
+	var probe struct {
+		Reason EventReason `json:"reason"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		return ""
+	}
+	return probe.Reason
+}
+
+var instanceFallbackSeq atomic.Uint64
+
+// NewInstanceID returns a fresh 128-bit random identifier rendered as 32
+// lowercase hex characters. It must differ on every daemon restart.
+func NewInstanceID() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return fmt.Sprintf("%x", buf[:])
+	}
+	// crypto/rand failing is practically impossible; keep the contract (a
+	// 32-character unique id) intact instead of panicking the daemon.
+	seed := fmt.Sprintf("%d-%d", time.Now().UnixNano(), instanceFallbackSeq.Add(1))
+	sum := sha256.Sum256([]byte(seed))
+	return fmt.Sprintf("%x", sum[:16])
 }

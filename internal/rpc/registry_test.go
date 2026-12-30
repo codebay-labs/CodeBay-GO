@@ -113,8 +113,8 @@ func TestHandleTurnsAnUnframeableAnswerIntoAnError(t *testing.T) {
 	if err := json.Unmarshal(out, &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.Error == nil || resp.Error.Code != protocol.CodeInternal {
-		t.Fatalf("error = %+v, want an internal error naming the size", resp.Error)
+	if resp.Error == nil || resp.Error.Code != protocol.CodePayloadTooLarge {
+		t.Fatalf("error = %+v, want payload_too_large naming the size", resp.Error)
 	}
 }
 

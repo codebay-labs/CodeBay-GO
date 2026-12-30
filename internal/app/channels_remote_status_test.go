@@ -24,6 +24,6 @@ func TestChannelRemoteStatus(t *testing.T) {
 	check(tr("连接失败", "Connection failed"), "timeout", true)
 	st.askPassword = true
 	check(tr("待输入密码", "Password required"), "", true)
-	a.remotes = map[string]*remoteBackend{host: {agent: &agentClient{}}}
+	a.remotes = map[string]*remoteBackend{host: {agent: newAgentClientForTest(nil)}}
 	check(tr("已连接", "Connected"), "", false)
 }

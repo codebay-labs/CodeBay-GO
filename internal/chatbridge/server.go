@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/relay"
 )
 
@@ -216,18 +217,32 @@ func equalSecret(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-func (s *Server) authorizedRequest(r *http.Request) (bool, error) {
+// authorizeRequest validates bearer credentials and attaches the resolved
+// CallerContext to the request context. transport is relay, lan, or tailscale.
+func (s *Server) authorizeRequest(r *http.Request, transport string) (*http.Request, bool, error) {
 	provided, ok := bearerToken(r)
 	if !ok {
-		return false, nil
+		return r, false, nil
 	}
 	if s.token != "" && equalSecret(provided, s.token) {
-		return true, nil
+		caller := &protocol.CallerContext{Kind: protocol.CallerOptionalToken, Transport: transport}
+		return r.WithContext(protocol.WithCaller(r.Context(), caller)), true, nil
 	}
 	if s.pairing == nil {
-		return false, nil
+		return r, false, nil
 	}
-	return s.pairing.AuthenticateSession(provided)
+	device, ok, err := s.pairing.AuthenticateDevice(provided)
+	if err != nil || !ok {
+		return r, false, err
+	}
+	caller := &protocol.CallerContext{
+		Kind:      protocol.CallerPairedDevice,
+		DeviceID:  device.ID,
+		Scopes:    append([]string(nil), device.Scopes...),
+		ScopeRev:  device.ScopeRev,
+		Transport: transport,
+	}
+	return r.WithContext(protocol.WithCaller(r.Context(), caller)), true, nil
 }
 
 func (s *Server) unauthorized(w http.ResponseWriter) {
@@ -235,10 +250,37 @@ func (s *Server) unauthorized(w http.ResponseWriter) {
 	writeError(w, http.StatusUnauthorized, "unauthorized")
 }
 
+// requestIdempotencyKey extracts and validates the optional Idempotency-Key
+// header. An empty value means no key was supplied.
+func requestIdempotencyKey(r *http.Request) (string, bool) {
+	values := r.Header.Values("Idempotency-Key")
+	if len(values) == 0 {
+		return "", true
+	}
+	if len(values) > 1 {
+		return "", false
+	}
+	key := strings.TrimSpace(values[0])
+	if key == "" {
+		return "", true
+	}
+	if len(key) > 256 || !utf8.ValidString(key) {
+		return "", false
+	}
+	for _, ch := range key {
+		if ch < 0x20 || ch == 0x7f || unicode.IsControl(ch) {
+			return "", false
+		}
+	}
+	return key, true
+}
+
 // ServeHTTP enforces peer, bearer auth, whitelist routing, and limits.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	lanPeer := false
+	transport := "tailscale"
 	if _, relayed := relay.TrustedPeer(r.Context()); !relayed {
+		transport = "tailscale"
 		peerIP, ok := tailscaleRemoteIP(r.RemoteAddr)
 		if ok {
 			if s.tailscale == nil {
@@ -265,7 +307,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			lanPeer = true
+			transport = "lan"
 		}
+	} else {
+		transport = "relay"
 	}
 	if r.URL == nil || r.URL.IsAbs() || r.URL.Scheme != "" || r.URL.Host != "" {
 		writeError(w, http.StatusBadRequest, "invalid request")
@@ -279,7 +324,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleLANPair(w, r)
 		return
 	}
-	authorized, err := s.authorizedRequest(r)
+	r, authorized, err := s.authorizeRequest(r, transport)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -287,6 +332,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !authorized {
 		s.unauthorized(w)
 		return
+	}
+	idemKey, ok := requestIdempotencyKey(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid idempotency key")
+		return
+	}
+	if idemKey != "" {
+		r = r.WithContext(withIdempotencyKey(r.Context(), idemKey))
 	}
 
 	switch r.URL.Path {
@@ -1263,6 +1316,19 @@ func channelHasTopic(ch ChannelInfo, topicID string) bool {
 
 func writeBackendError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrUnauthorized):
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+	case errors.Is(err, ErrForbiddenScope):
+		writeError(w, http.StatusForbidden, "forbidden_scope")
+	case errors.Is(err, ErrLocalOnly):
+		writeError(w, http.StatusForbidden, "local_only")
+	case errors.Is(err, ErrConflict):
+		writeError(w, http.StatusConflict, "conflict")
+	case errors.Is(err, ErrInProgress):
+		writeError(w, http.StatusConflict, "in_progress")
+	case errors.Is(err, ErrPayloadTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large")
 	case errors.Is(err, ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, ErrHandleImmutable):

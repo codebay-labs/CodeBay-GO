@@ -24,9 +24,9 @@ func New(store *settings.Store) *Service { return &Service{store: store} }
 // Register wires settings.get, settings.patch and settings.markMigrated.
 func Register(reg *rpc.Registry, store *settings.Store) {
 	service := New(store)
-	reg.Register(protocol.MethodSettingsGet, service.Get)
-	reg.Register(protocol.MethodSettingsPatch, service.Patch)
-	reg.Register(MethodMarkMigrated, service.MarkMigrated)
+	reg.RegisterWithMeta(protocol.MethodSettingsGet, rpc.LocalOnlyMeta(false, true), service.Get)
+	reg.RegisterWithMeta(protocol.MethodSettingsPatch, rpc.LocalOnlyMeta(true, true), service.Patch)
+	reg.RegisterWithMeta(MethodMarkMigrated, rpc.LocalOnlyMeta(true, true), service.MarkMigrated)
 }
 
 // Get answers settings.get with the whole tree and the migrations still owed to

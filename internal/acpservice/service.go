@@ -2554,6 +2554,24 @@ func (s *Service) Approve(_ context.Context, raw json.RawMessage) (any, error) {
 	return nil, protocol.Errorf(protocol.CodeInvalidParams, "request %d is no longer pending", p.RequestID)
 }
 
+// PendingApprovalTool returns the tool call awaiting approval for one session
+// and request, so callers can check capability scopes before answering.
+func (s *Service) PendingApprovalTool(sessionID string, requestID int64) (acp.ToolCall, bool) {
+	sess := s.session(sessionID)
+	if sess == nil {
+		return acp.ToolCall{}, false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	for _, item := range sess.requests {
+		if item.id != requestID || item.answered || sess.closed {
+			continue
+		}
+		return item.request.ToolCall, true
+	}
+	return acp.ToolCall{}, false
+}
+
 // Elicit answers a pending elicitation request of a session.
 func (s *Service) Elicit(_ context.Context, raw json.RawMessage) (any, error) {
 	var p ElicitParams

@@ -1,14 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -58,43 +59,20 @@ func channelUsage() {
 `)
 }
 
-// callRPC sends a single JSON-RPC call over IPC and unmarshals the result field.
+// callRPC sends a single control-plane request through the shared client SDK
+// and decodes its result into out.
 func callRPC(sock, method string, params any, out any) error {
 	if params == nil {
 		params = map[string]any{}
 	}
-	rawParams, err := json.Marshal(params)
-	if err != nil {
-		return err
-	}
-	req := fmt.Sprintf(`{"id":"cli","method":%q,"params":%s}`, method, string(rawParams))
-	c := dial(endpoint(sock))
+	c := dialSession(sock)
 	defer c.Close()
-	frames, err := c.Call(ipc.Frame{Type: ipc.TypeRPC, Payload: []byte(req)}, doneOn(ipc.TypeRPC, ipc.TypeError))
-	if err != nil {
-		return err
+	err := c.RPC(context.Background(), method, params, out)
+	var coded *protocol.Error
+	if errors.As(err, &coded) {
+		return fmt.Errorf("%s (code %s)", coded.Message, coded.Code)
 	}
-	last := frames[len(frames)-1]
-	if last.Type == ipc.TypeError {
-		return fmt.Errorf("%s", strings.TrimSpace(string(last.Payload)))
-	}
-	var resp struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(last.Payload, &resp); err != nil {
-		return err
-	}
-	if resp.Error != nil {
-		return fmt.Errorf("%s (code %d)", resp.Error.Message, resp.Error.Code)
-	}
-	if out != nil && len(resp.Result) > 0 && string(resp.Result) != "null" {
-		return json.Unmarshal(resp.Result, out)
-	}
-	return nil
+	return err
 }
 
 func printJSON(v any) {

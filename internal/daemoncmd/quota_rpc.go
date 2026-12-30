@@ -10,6 +10,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/quota"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
@@ -63,7 +64,7 @@ func (h *handler) registerQuotaRPCs(quotaSvc *quota.Service, quotaStore *quota.S
 }
 
 func (h *handler) registerQuotaRPCsWithRemote(quotaSvc *quota.Service, quotaStore *quota.Store, settingsStore *settings.Store, remoteFn func() quotaRemoteBridge) {
-	h.rpc.Register(protocol.MethodQuotaSnapshot, func(ctx context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodQuotaSnapshot, rpc.ScopedMeta(false, true, protocol.ScopeQuotaRead), func(ctx context.Context, params json.RawMessage) (any, error) {
 		applyDaemonProxy(settingsStore)
 		var p struct {
 			Host            string               `json:"host,omitempty"`
@@ -112,7 +113,7 @@ func (h *handler) registerQuotaRPCsWithRemote(quotaSvc *quota.Service, quotaStor
 		return res, nil
 	})
 
-	h.rpc.Register(protocol.MethodQuotaTest, func(ctx context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodQuotaTest, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
 		applyDaemonProxy(settingsStore)
 		var p struct {
 			Source          quota.CustomSource `json:"source"`
@@ -151,7 +152,7 @@ func (h *handler) registerQuotaRPCsWithRemote(quotaSvc *quota.Service, quotaStor
 		return quotaSvc.TestCustom(ctx, src), nil
 	})
 
-	h.rpc.Register(protocol.MethodQuotaSourcesList, func(_ context.Context, _ json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodQuotaSourcesList, rpc.LocalOnlyMeta(false, true), func(_ context.Context, _ json.RawMessage) (any, error) {
 		if quotaStore == nil {
 			return struct {
 				Sources []quotaSourceView `json:"sources"`
@@ -170,7 +171,7 @@ func (h *handler) registerQuotaRPCsWithRemote(quotaSvc *quota.Service, quotaStor
 		}{Sources: views}, nil
 	})
 
-	h.rpc.Register(protocol.MethodQuotaSourcesSave, func(_ context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodQuotaSourcesSave, rpc.LocalOnlyMeta(true, false), func(_ context.Context, params json.RawMessage) (any, error) {
 		if quotaStore == nil {
 			return nil, protocol.Errorf(protocol.CodeInternal, "quota store unavailable")
 		}
@@ -213,7 +214,7 @@ func (h *handler) registerQuotaRPCsWithRemote(quotaSvc *quota.Service, quotaStor
 		}{Source: toQuotaSourceView(saved, quotaStore.Secret(saved.ID) != "")}, nil
 	})
 
-	h.rpc.Register(protocol.MethodQuotaSourcesDelete, func(_ context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodQuotaSourcesDelete, rpc.LocalOnlyMeta(true, false), func(_ context.Context, params json.RawMessage) (any, error) {
 		if quotaStore == nil {
 			return nil, protocol.Errorf(protocol.CodeInternal, "quota store unavailable")
 		}

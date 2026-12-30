@@ -23,3 +23,7 @@ func WorkspaceFile() string { return filepath.Join(DataDir(), "workspace-state.j
 // ChannelsDB stores project collaboration channels, member rosters, and group
 // message timelines.
 func ChannelsDB() string { return filepath.Join(DataDir(), "channels.sqlite") }
+
+// RPCIdempotencyDB stores the write-operation idempotency ledger used by the
+// daemon RPC middleware, so retries survive daemon restarts.
+func RPCIdempotencyDB() string { return filepath.Join(DataDir(), "rpc-idempotency.sqlite") }

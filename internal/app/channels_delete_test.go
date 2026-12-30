@@ -61,7 +61,7 @@ func TestChannelDaemonDeleteStopsTurns(t *testing.T) {
 				}
 			}()
 			defer func() { client.Close(); <-done }()
-			a.agentRPC = &agentClient{call: ipc.NewClient(client)}
+			a.agentRPC = newAgentClientForTest(ipc.NewClient(client))
 			store := svc.Store()
 			c, err := store.CreateChannel(channels.Channel{ProjectKey: "p", Name: "test"})
 			if err != nil {
@@ -165,7 +165,7 @@ func TestDaemonBackedMemberAndProfileWritesUseRPC(t *testing.T) {
 	}()
 	defer func() { client.Close(); <-done }()
 
-	a.agentRPC = &agentClient{call: ipc.NewClient(client)}
+	a.agentRPC = newAgentClientForTest(ipc.NewClient(client))
 	a.channels.daemonBacked = true
 	a.channels.daemonMethods = map[string]bool{
 		protocol.MethodChannelsMemberAdd:         true,

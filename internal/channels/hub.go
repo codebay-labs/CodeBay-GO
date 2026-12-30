@@ -83,6 +83,9 @@ type TurnRequest struct {
 	EffectiveWorkDir    string
 	WorktreeBranch      string
 	ReadOnly            bool
+	// Caller is the authenticated paired-device snapshot that caused this turn.
+	// Nil means the turn was started by a local/unrestricted caller.
+	Caller *protocol.CallerContext
 }
 
 // Driver connects Hub to local and remote ACP daemons.
@@ -97,6 +100,7 @@ type queuedTrigger struct {
 	id         string
 	hop        int
 	msg        *Message
+	caller     *protocol.CallerContext
 }
 
 type deferredDispatch struct {
@@ -104,6 +108,7 @@ type deferredDispatch struct {
 	topicID   string
 	targetID  string
 	msg       Message
+	caller    *protocol.CallerContext
 }
 
 type memberLive struct {
@@ -144,6 +149,7 @@ type memberLive struct {
 	effectiveWorkDir string
 	worktreeBranch   string
 	workspaceOwner   string
+	caller           *protocol.CallerContext
 }
 
 // Hub coordinates channel persistence, per-topic member state machines,
@@ -162,6 +168,8 @@ type Hub struct {
 
 	finishMu   sync.Mutex
 	mu         sync.Mutex
+	auditMu    sync.Mutex
+	auditSink  func(AuthzAuditEvent)
 	live       map[string]*memberLive // SessionKey(chID, topicID, memID) -> runtime
 	activeDirs map[string]dirActivity // hostDirKey -> active writer or rollback guard
 	paused     map[string]bool        // topicID -> auto-relay paused
@@ -432,6 +440,7 @@ func (h *Hub) SendExternalMessage(ctx context.Context, in InboundMessage) (Messa
 }
 
 func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image, immediate bool, replyTo int64) (Message, error) {
+	ctx = withCaller(ctx, callerFromContext(ctx))
 	if _, ok, _ := ParseSideCommand(text); ok {
 		return Message{}, fmt.Errorf("旁路命令必须通过独立查询入口发送")
 	}
@@ -616,6 +625,7 @@ func cancelLiveLocked(m *memberLive) (msgID int64, running bool) {
 		m.lastThought = ""
 		m.lastEventAt = time.Time{}
 	}
+	m.caller = nil
 	return msgID, running
 }
 
@@ -1053,6 +1063,8 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 // existing error/cancelled card as the streaming placeholder instead of
 // appending a new one.
 func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate bool, reuseMsgID int64) error {
+	caller := callerFromContext(ctx)
+	ctx = withCaller(ctx, caller)
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
 		return err
@@ -1129,7 +1141,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 					return err
 				}
 				h.notify(channelID, topicID)
-				h.returnDispatchFailure(channelID, topicID, work, cooldown.reason, queuedMsg.scheduledRun())
+				h.returnDispatchFailure(channelID, topicID, work, cooldown.reason, queuedMsg.scheduledRun(), caller)
 			}
 		}
 		return nil
@@ -1145,6 +1157,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			return fmt.Errorf("channels: member %s is still running", memberID)
 		}
 		item := h.newTriggerLocked(hop, queuedMsg, 0)
+		item.caller = caller
 		needInterrupt := live.enqueue(item, immediate)
 		h.mu.Unlock()
 		if needInterrupt {
@@ -1184,6 +1197,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	attempt := newID("turn")
 	live.attempt = attempt
 	live.finishing = false
+	live.caller = cloneCaller(caller)
 	live.cronRun = queuedMsg.scheduledRun()
 	live.createdTopics = 0
 	live.lastAttempt = attempt
@@ -1479,6 +1493,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		EffectiveWorkDir:    claim.dir,
 		WorktreeBranch:      claim.branch,
 		ReadOnly:            work.ReadOnly,
+		Caller:              caller,
 	}
 	if !h.IsActiveAttempt(key, attempt) {
 		return nil
@@ -1542,6 +1557,7 @@ func (m *memberLive) enqueue(item queuedTrigger, immediate bool) bool {
 }
 
 func (h *Hub) runQueued(ctx context.Context, channelID, topicID, memberID string, item queuedTrigger) {
+	ctx = withCaller(context.Background(), item.caller)
 	if err := h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, item.hop, item.msg, false, item.reuseMsgID); err != nil {
 		h.PostSystemNote(channelID, topicID, "队列消息发送失败："+err.Error())
 	}
@@ -1887,6 +1903,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 		h.finishMu.Unlock()
 		return
 	}
+	turnCaller := cloneCaller(m.caller)
 	interrupted := m.interrupting
 	m.interrupting = false
 	paused := h.paused[topicID]
@@ -1948,6 +1965,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	m.activeMsgID = 0
 	m.attempt = ""
 	m.state = MemberIdle
+	m.caller = nil
 	m.streamText.Reset()
 	m.lastCleaned = ""
 	m.tools = nil
@@ -1979,14 +1997,19 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	if work.Stop == "上限" {
 		h.PostSystemNote(channelID, topicID, fmt.Sprintf("已达到本频道最大自动接力轮次（%d 轮），本次接力已停止。", ch.EffectiveMaxAutoHops()))
 	}
+	targetCtx := withCaller(ctx, turnCaller)
 	for _, target := range targets {
-		h.triggerMemberWith(ctx, channelID, topicID, target.ID, hop+1, &doneMsg, false)
+		h.triggerMemberWith(targetCtx, channelID, topicID, target.ID, hop+1, &doneMsg, false)
 	}
 	if !interrupted && !paused && !topicResolved(ch, topicID) &&
 		!(ch.Collaboration.DecisionPauseEnabled() && (work.Stop == "待决" || work.Stop == "阻塞" || w.stopped(work.Root))) {
 		for _, d := range deferred {
 			msgCopy := d.msg
-			h.triggerMemberWith(ctx, d.channelID, d.topicID, d.targetID, msgCopy.Hop+1, &msgCopy, false)
+			dCaller := cloneCaller(d.caller)
+			if dCaller == nil {
+				dCaller = turnCaller
+			}
+			h.triggerMemberWith(withCaller(ctx, dCaller), d.channelID, d.topicID, d.targetID, msgCopy.Hop+1, &msgCopy, false)
 		}
 	}
 	reason := protocol.ReasonTurnComplete
@@ -2079,6 +2102,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	var queued []queuedTrigger
 	var deferred []deferredDispatch
 	run := m.cronRun
+	turnCaller := cloneCaller(m.caller)
 	defer h.holdRunLocked(run)()
 	dir := m.effectiveWorkDir
 	if isQuota {
@@ -2094,6 +2118,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	m.activeMsgID = 0
 	m.attempt = ""
 	m.state = MemberError
+	m.caller = nil
 	m.lastError = errMsg
 	m.hasActiveSession = false
 	m.lastCleaned = ""
@@ -2176,7 +2201,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 			if msgID > 0 {
 				msg = &Message{cronRun: run, ID: msgID, ChannelID: channelID, TopicID: topicID, SenderType: SenderMember, SenderID: memberID, SenderName: from.Label(), Status: MessageError, Text: partial, Hop: failed.Hop}
 			}
-			ctx := context.Background()
+			ctx := withCaller(context.Background(), turnCaller)
 			handedOff = h.tryQuotaHandoff(ctx, ch, topic, from, failed, msg, msgID, dir, partial, tools, deferred)
 			for _, q := range queued {
 				h.runQueued(ctx, channelID, topicID, memberID, q)
@@ -2185,7 +2210,7 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 		h.notifyReason(channelID, "", protocol.ReasonTurnFailed)
 	}
 	if !interrupted && !handedOff && msgID > 0 {
-		h.returnDispatchFailure(channelID, topicID, failed, errMsg, run)
+		h.returnDispatchFailure(channelID, topicID, failed, errMsg, run, turnCaller)
 	}
 	h.notifyEvent(ChangeEvent{Kind: ChangeMessage, ChannelID: channelID, TopicID: topicID, MemberID: memberID, MessageID: msgID, Reason: protocol.ReasonTurnFailed})
 }
@@ -2295,6 +2320,7 @@ func (h *Hub) enqueueDeferredDispatchForTopic(channelID, sourceTopicID, targetTo
 			topicID:   targetTopicID,
 			targetID:  targetID,
 			msg:       msg,
+			caller:    cloneCaller(m.caller),
 		})
 	}
 	h.mu.Unlock()

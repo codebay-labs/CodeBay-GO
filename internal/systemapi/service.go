@@ -4,11 +4,8 @@ package systemapi
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
-	"sync"
 	"time"
 
 	codebay "github.com/codebay-labs/codebay-go"
@@ -17,40 +14,41 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 )
 
-// buildStamp hashes this daemon's own binary once: an upgrade replaces the file
-// under the running process, so later reads could see the new bytes or a deleted
-// inode. An empty stamp reads as "older than any bundle" and retires the daemon.
-var buildStamp = sync.OnceValue(func() string {
-	path, err := os.Executable()
-	if err != nil {
-		return ""
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(data))
-})
-
-// BuildStamp returns the sha256 hash of the current executable.
-func BuildStamp() string { return buildStamp() }
+// BuildStamp returns the sha256 hash of the current executable. The
+// implementation lives in the shared root package so UI clients do not need to
+// import this daemon-side service package.
+func BuildStamp() string { return codebay.BuildStamp() }
 
 // Service answers ping, version, describe and events.subscribe.
 type Service struct {
-	registry  *rpc.Registry
-	hub       *rpc.Hub
-	version   uint8
-	startedAt int64
+	registry   *rpc.Registry
+	hub        *rpc.Hub
+	version    uint8
+	instanceID string
+	startedAt  int64
 }
 
 func New(registry *rpc.Registry, hub *rpc.Hub, version uint8) *Service {
+	return NewWithInstance(registry, hub, version, protocol.NewInstanceID())
+}
+
+// NewWithInstance builds the handshake service bound to the daemon's instance
+// id, so daemon.describe advertises the same generation as the event envelope.
+func NewWithInstance(registry *rpc.Registry, hub *rpc.Hub, version uint8, instanceID string) *Service {
+	if instanceID == "" {
+		instanceID = protocol.NewInstanceID()
+	}
 	return &Service{
-		registry:  registry,
-		hub:       hub,
-		version:   version,
-		startedAt: time.Now().Unix(),
+		registry:   registry,
+		hub:        hub,
+		version:    version,
+		instanceID: instanceID,
+		startedAt:  time.Now().Unix(),
 	}
 }
+
+// InstanceID returns the daemon process generation advertised in describe.
+func (s *Service) InstanceID() string { return s.instanceID }
 
 // Events is every event type this daemon publishes.
 var Events = []string{
@@ -76,21 +74,29 @@ var Events = []string{
 	protocol.EventChannelPolicy,
 	protocol.EventCronRun,
 	protocol.EventCronChanged,
+	protocol.EventAuthScopeRevoked,
 	channelmcp.Event,
 }
 
 // Describe answers describe: the terminal protocol version, coarse caps, every
 // method and every event. A client reads this before it draws anything.
-func (s *Service) Describe(context.Context, json.RawMessage) (any, error) {
+func (s *Service) Describe(ctx context.Context, _ json.RawMessage) (any, error) {
+	caller, _ := protocol.CallerFromContext(ctx)
 	return protocol.DescribeResult{
-		Protocol:     s.version,
-		Capabilities: []string{"rpc", "events", "terminal.data", "files", "git", "agents", "agent.acp", "ai", "context.engine"},
-		Methods:      s.registry.Methods(),
-		Events:       append([]string(nil), Events...),
-		Build:        buildStamp(),
-		Version:      codebay.Version,
-		PID:          os.Getpid(),
-		StartedAt:    s.startedAt,
+		Protocol:           s.version,
+		ProtocolVersion:    protocol.ControlProtocolVersion,
+		SchemaVersion:      protocol.ContractSchemaVersion,
+		InstanceID:         s.instanceID,
+		Capabilities:       []string{"rpc", "events", "terminal.data", "files", "git", "agents", "agent.acp", "ai", "context.engine"},
+		Methods:            s.registry.Methods(),
+		Events:             append([]string(nil), Events...),
+		Build:              BuildStamp(),
+		Version:            codebay.Version,
+		PID:                os.Getpid(),
+		StartedAt:          s.startedAt,
+		GrantedScopes:      protocol.GrantedScopesForCaller(caller),
+		MaxFrameBytes:      protocol.MaxFrameBytes,
+		MinSupportedClient: protocol.MinSupportedClient,
 	}, nil
 }
 

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"sort"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // Records are oldest first. The QR payload and raw bearer never enter this type.
@@ -56,12 +58,32 @@ func RestorePairing(cfg PairingConfig) (*Pairing, error) {
 		if !ok || r.Device.ID == "" || ids[r.Device.ID] || r.Device.PairedAt.IsZero() {
 			return nil, invalid
 		}
+		// Records written before per-device scopes existed carry neither Scopes
+		// nor ScopeRev. Backfill the default mobile scopes and revision 1 instead
+		// of treating the file as damaged. A non-zero ScopeRev with empty Scopes
+		// is an explicit "no permissions" state persisted with omitempty and must
+		// be preserved across restarts.
+		device := r.Device
+		if device.ScopeRev == 0 && len(device.Scopes) == 0 {
+			device.Scopes = protocol.DefaultMobileScopes()
+			device.ScopeRev = 1
+		} else {
+			for _, scope := range device.Scopes {
+				if !protocol.IsAssignableMobileScope(scope) {
+					return nil, invalid
+				}
+			}
+			device.Scopes = protocol.NormalizeScopes(device.Scopes)
+			if device.ScopeRev == 0 {
+				device.ScopeRev = 1
+			}
+		}
 		if digests[key] {
 			return nil, invalid
 		}
 		digests[key] = true
 		ids[r.Device.ID] = true
-		entry := sessionEntry{device: r.Device}
+		entry := sessionEntry{device: device}
 		if r.PendingDigest != "" {
 			pending, ok := decodeSessionDigest(r.PendingDigest)
 			if !ok || digests[pending] {

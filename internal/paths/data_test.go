@@ -22,6 +22,16 @@ func TestSessionIndexSitsInTheDataDir(t *testing.T) {
 	}
 }
 
+func TestRPCIdempotencyDBSitsInTheDataDir(t *testing.T) {
+	db := RPCIdempotencyDB()
+	if filepath.Dir(db) != DataDir() {
+		t.Fatalf("idempotency db %q not under data dir %q", db, DataDir())
+	}
+	if filepath.Base(db) != "rpc-idempotency.sqlite" {
+		t.Fatalf("idempotency db name %q", filepath.Base(db))
+	}
+}
+
 func TestDataDirIsAbsolute(t *testing.T) {
 	if !filepath.IsAbs(DataDir()) {
 		t.Fatalf("data dir %q is relative", DataDir())

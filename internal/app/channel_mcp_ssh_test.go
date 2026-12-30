@@ -122,7 +122,7 @@ func TestChannelMCPOverSSH(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { client.callRPC(protocol.MethodAgentClose, map[string]any{"id": id}, nil); client.Close() })
-		client.mcp.Bind(id, func(ticket channelmcp.Ticket, call channelmcp.Call) channelmcp.Result {
+		client.MCP.Bind(id, func(ticket channelmcp.Ticket, call channelmcp.Call) channelmcp.Result {
 			return h.ChannelTool(remote, ticket, call)
 		})
 		wait := func() string {
@@ -222,9 +222,7 @@ func TestChannelMCPOverSSH(t *testing.T) {
 	if err = json.Unmarshal([]byte(linux.call("channel_messages", args{})), &before); err != nil || before.Cursor == 0 {
 		t.Fatal(err)
 	}
-	linux.client.connMu.Lock()
-	linux.client.events.Close()
-	linux.client.connMu.Unlock()
+	linux.client.DropEventStream()
 	deadline := time.Now().Add(5 * time.Second)
 	for linux.client.Connected() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)

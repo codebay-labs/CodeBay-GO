@@ -110,12 +110,16 @@ func serve(socket string, localPairing bool) {
 
 	settingsStore := settings.Open(paths.SettingsFile())
 	daemonHandler := newHandler(reg, host, index, projectStore, tabStore, settingsStore)
+	if daemonHandler.metaErr != nil {
+		fmt.Fprintln(os.Stderr, "daemon: rpc init:", daemonHandler.metaErr)
+		os.Exit(1)
+	}
 	exe, _ := os.Executable()
 	contextEng := contextengine.New(contextengine.Options{Dir: filepath.Join(paths.DataDir(), "contextengine"), Exe: exe})
 	daemonHandler.contextEngine = contextEng
 	daemonHandler.agents.SetContextEngine(acpservice.NewBuiltinContextEngine(contextEng))
 	if localPairing {
-		backend := chatbridge.NewIPCBackend(socket, chatbridge.DefaultUpstreamTimeout)
+		backend := chatbridge.NewInProcessBackend(daemonHandler.dispatchBridgeRPC, chatbridge.DefaultUpstreamTimeout)
 		backend.CachePath = filepath.Join(paths.DataDir(), "remote-cache.sqlite")
 		backend.SelfAvatar = func() string {
 			doc, err := settingsStore.Load()
@@ -134,6 +138,7 @@ func serve(socket string, localPairing bool) {
 			upstreamTimeout:  chatbridge.DefaultUpstreamTimeout,
 			tailscaleTimeout: chatbridge.DefaultTailscaleTimeout,
 		})
+		daemonHandler.pairing.installScopeRevokedHandler(daemonHandler.handleScopeRevoked)
 	}
 	reg.OnAttention = func(info daemon.Info, sig attention.Signal) {
 		daemonHandler.broadcast(protocol.EventSessionAttention, map[string]any{
@@ -217,6 +222,9 @@ func serve(socket string, localPairing bool) {
 	if daemonHandler.channels != nil {
 		daemonHandler.channels.Close()
 	}
+	if daemonHandler.idem != nil {
+		_ = daemonHandler.idem.Close()
+	}
 	// Hanging up the PTYs before the socket lets clients still read the EXIT frame.
 	host.CloseAll()
 	srv.Close()
@@ -225,12 +233,19 @@ func serve(socket string, localPairing bool) {
 func tickLoop(reg *daemon.Registry, h *handler, stop <-chan struct{}) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	ticks := 0
 	for {
 		select {
 		case <-stop:
 			return
 		case <-t.C:
+			ticks++
 			daemon.Tick(reg.All(), time.Now(), daemon.DefaultQuiet)
+			// Expired idempotency rows are also cleaned lazily on claim; this
+			// hourly sweep bounds the table for keys that are never retried.
+			if h != nil && h.idem != nil && ticks%3600 == 0 {
+				_, _ = h.idem.PurgeExpired()
+			}
 			if h != nil && h.power != nil {
 				if h.agents != nil {
 					h.power.SetActive("acp", h.agents.RunningCount())
@@ -299,6 +314,7 @@ type handler struct {
 	power         *power.Guard
 	pairing       *pairingController
 	contextEngine *contextengine.Engine
+	idem          *rpc.IdempotencyStore
 	stop          func()
 
 	mu    sync.Mutex
@@ -306,14 +322,31 @@ type handler struct {
 
 	// evRing keeps recent broadcasts for polling clients: an exec-per-call
 	// transport cannot hold a subscription open, so it asks for what it missed.
-	evMu   sync.Mutex
-	evSeq  int64
-	evRing []ringEvent
+	// status events and stream deltas live in separate rings so long agent
+	// output cannot evict the state window a reconnecting client needs.
+	instanceID          string
+	evMu                sync.Mutex
+	evSeq               uint64
+	evRing              []ringEvent
+	deltaRing           []ringEvent
+	statusEvictedMaxSeq uint64
+	deltaEvictedMaxSeq  uint64
+
+	// authMu guards the transport attribution maps. Connections are local IPC
+	// unless the optional loopback listener marks them; deviceConns tracks live
+	// paired-device connections for immediate scope-revocation disconnects.
+	authMu      sync.Mutex
+	optional    map[string]bool
+	deviceConns map[string]deviceConn
+
+	metaErr error
 }
 
 type ringEvent struct {
-	seq  int64
-	body []byte
+	seq     uint64
+	typ     string
+	payload json.RawMessage
+	body    []byte
 }
 
 type connState struct {
@@ -326,22 +359,24 @@ type connState struct {
 
 func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, projectStore *projects.Store, tabStore *tabs.Store, settingsStore *settings.Store) *handler {
 	h := &handler{reg: reg, host: host, conns: map[string]*connState{},
-		rpc: rpc.NewRegistry(), hub: rpc.NewHub(), power: power.NewGuard("CodeBay Go agent turn running")}
+		rpc: rpc.NewRegistry(), hub: rpc.NewHub(), power: power.NewGuard("CodeBay Go agent turn running"),
+		instanceID: protocol.NewInstanceID()}
 	h.power.SetEnabled(preventSleepEnabled(settingsStore))
-	system := systemapi.New(h.rpc, h.hub, ipc.ProtocolVersion)
-	h.rpc.Register("describe", system.Describe)
-	h.rpc.Register(protocol.MethodPing, func(context.Context, json.RawMessage) (any, error) {
+	system := systemapi.NewWithInstance(h.rpc, h.hub, ipc.ProtocolVersion, h.instanceID)
+	h.rpc.RegisterWithMeta("describe", rpc.PublicMeta(true), system.Describe)
+	h.rpc.RegisterWithMeta(protocol.MethodDaemonDescribe, rpc.PublicMeta(true), system.Describe)
+	h.rpc.RegisterWithMeta(protocol.MethodPing, rpc.PublicMeta(true), func(context.Context, json.RawMessage) (any, error) {
 		return map[string]bool{"pong": true}, nil
 	})
-	h.rpc.Register(protocol.MethodVersion, func(context.Context, json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodVersion, rpc.PublicMeta(true), func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"protocol": ipc.ProtocolVersion, "epoch": reg.Epoch()}, nil
 	})
-	h.rpc.Register("daemon.power", func(context.Context, json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta("daemon.power", rpc.LocalOnlyMeta(false, true), func(context.Context, json.RawMessage) (any, error) {
 		return h.power.Status(), nil
 	})
 	// daemon.shutdown lets a newer build retire this one once it is idle: a
 	// daemon has no owner to outlive, so nothing else would ever stop it.
-	h.rpc.Register("daemon.shutdown", func(context.Context, json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta("daemon.shutdown", rpc.LocalOnlyMeta(true, false), func(context.Context, json.RawMessage) (any, error) {
 		if h.stop != nil {
 			go func() {
 				time.Sleep(50 * time.Millisecond)
@@ -351,12 +386,12 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		return map[string]bool{"ok": true}, nil
 	})
 	skillsAPI := skillsapi.New()
-	h.rpc.Register(protocol.MethodSkillsList, skillsAPI.List)
+	h.rpc.RegisterWithMeta(protocol.MethodSkillsList, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), skillsAPI.List)
 
 	verifyAPI := verifyapi.New()
-	h.rpc.Register(protocol.MethodVerifyRun, verifyAPI.Run)
+	h.rpc.RegisterWithMeta(protocol.MethodVerifyRun, rpc.ScopedMeta(true, true, protocol.ScopeTerminalUse), verifyAPI.Run)
 
-	h.rpc.Register(protocol.MethodSnapshotCapture, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodSnapshotCapture, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Directory string `json:"directory"`
 		}
@@ -369,7 +404,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return map[string]any{"tree": tree}, nil
 	})
-	h.rpc.Register(protocol.MethodSnapshotRevert, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodSnapshotRevert, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Directory string `json:"directory"`
 			Tree      string `json:"tree"`
@@ -379,7 +414,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return snapshot.Revert(ctx, p.Directory, p.Tree)
 	})
-	h.rpc.Register(protocol.MethodSnapshotDiff, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodSnapshotDiff, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Directory string `json:"directory"`
 			FromTree  string `json:"from_tree"`
@@ -396,30 +431,30 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	})
 
 	sessions := sessionapi.New(index)
-	h.rpc.Register(protocol.MethodSessionsList, sessions.List)
-	h.rpc.Register(protocol.MethodSessionsSearch, sessions.Search)
-	h.rpc.Register(protocol.MethodSessionsArchive, sessions.Archive)
-	h.rpc.Register("index.status", sessions.Status)
+	h.rpc.RegisterWithMeta(protocol.MethodSessionsList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), sessions.List)
+	h.rpc.RegisterWithMeta(protocol.MethodSessionsSearch, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), sessions.Search)
+	h.rpc.RegisterWithMeta(protocol.MethodSessionsArchive, rpc.ScopedMeta(true, true, protocol.ScopeRuntimeControl), sessions.Archive)
+	h.rpc.RegisterWithMeta("index.status", rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), sessions.Status)
 
 	projectAPI := projectsapi.New(projectStore, index)
-	h.rpc.Register(protocol.MethodProjectsList, projectAPI.List)
-	h.rpc.Register(protocol.MethodProjectsAdd, projectAPI.Add)
-	h.rpc.Register(protocol.MethodProjectsRemove, projectAPI.Remove)
-	h.rpc.Register(protocol.MethodProjectsRename, projectAPI.Rename)
-	h.rpc.Register(protocol.MethodProjectsRelocate, projectAPI.Relocate)
-	h.rpc.Register(protocol.MethodProjectsTouch, projectAPI.Touch)
-	h.rpc.Register(protocol.MethodProjectsSetGroup, projectAPI.SetGroupPath)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsList, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), projectAPI.List)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsAdd, rpc.LocalOnlyMeta(true, false), projectAPI.Add)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsRemove, rpc.LocalOnlyMeta(true, false), projectAPI.Remove)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsRename, rpc.LocalOnlyMeta(true, false), projectAPI.Rename)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsRelocate, rpc.LocalOnlyMeta(true, false), projectAPI.Relocate)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsTouch, rpc.LocalOnlyMeta(true, true), projectAPI.Touch)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetGroup, rpc.LocalOnlyMeta(true, false), projectAPI.SetGroupPath)
 
 	tabAPI := tabsapi.New(tabStore)
-	h.rpc.Register(protocol.MethodTabsList, tabAPI.List)
-	h.rpc.Register(protocol.MethodTabsSave, tabAPI.Save)
-	h.rpc.Register("tabs.reorder", tabAPI.Reorder)
-	h.rpc.Register(protocol.MethodTabsRemoveWorkspace, tabAPI.RemoveWorkspace)
+	h.rpc.RegisterWithMeta(protocol.MethodTabsList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), tabAPI.List)
+	h.rpc.RegisterWithMeta(protocol.MethodTabsSave, rpc.LocalOnlyMeta(true, true), tabAPI.Save)
+	h.rpc.RegisterWithMeta("tabs.reorder", rpc.LocalOnlyMeta(true, true), tabAPI.Reorder)
+	h.rpc.RegisterWithMeta(protocol.MethodTabsRemoveWorkspace, rpc.LocalOnlyMeta(true, true), tabAPI.RemoveWorkspace)
 
 	agents := agentsapi.New(index)
-	h.rpc.Register(protocol.MethodAgentsList, agents.Kinds)
-	h.rpc.Register(protocol.MethodAgentsScan, agents.Scan)
-	h.rpc.Register(protocol.MethodAgentsResolve, agents.Resolve)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentsList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agents.Kinds)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentsScan, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agents.Scan)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentsResolve, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agents.Resolve)
 
 	// ACP sessions: the agent runs in this daemon so closing the window does
 	// not end a conversation, the same promise a terminal session makes.
@@ -439,10 +474,10 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return bilicontext.MirrorConfigFromValues(doc.Values)
 	})
-	h.rpc.Register(protocol.MethodBiliStatus, h.agents.BiliStatus)
-	h.rpc.Register(protocol.MethodBiliInstall, h.agents.BiliInstall)
-	h.rpc.Register(channelmcp.Method, h.agents.MCP.Exchange)
-	h.rpc.Register(protocol.MethodAgentStart, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodBiliStatus, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.BiliStatus)
+	h.rpc.RegisterWithMeta(protocol.MethodBiliInstall, rpc.LocalOnlyMeta(true, false), h.agents.BiliInstall)
+	h.rpc.RegisterWithMeta(channelmcp.Method, rpc.LocalOnlyMeta(true, false), h.agents.MCP.Exchange)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentStart, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p acpservice.StartParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
@@ -453,8 +488,11 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		adjusted, _ := json.Marshal(p)
 		return h.agents.Start(ctx, adjusted)
 	})
-	h.rpc.Register(protocol.MethodAgentPrompt, h.agents.Prompt)
-	h.rpc.Register(protocol.MethodAgentApprove, func(ctx context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodAgentPrompt, rpc.LocalOnlyMeta(true, false), h.agents.Prompt)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentApprove, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), func(ctx context.Context, params json.RawMessage) (any, error) {
+		if err := h.requireApprovalCaller(ctx, params); err != nil {
+			return nil, err
+		}
 		if h.channels != nil {
 			if handled, res, err := h.channels.Approve(ctx, params); handled {
 				return res, err
@@ -462,16 +500,16 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return h.agents.Approve(ctx, params)
 	})
-	h.rpc.Register(protocol.MethodAgentCancel, h.agents.Cancel)
-	h.rpc.Register(protocol.MethodAgentClose, h.agents.Close)
-	h.rpc.Register(protocol.MethodAgentList, h.agents.List)
-	h.rpc.Register(protocol.MethodAgentSetConfig, h.agents.SetConfig)
-	h.rpc.Register(protocol.MethodAgentSetPolicies, h.agents.SetPolicies)
-	h.rpc.Register(protocol.MethodAgentAutoApprove, h.agents.SetAutoApprove)
-	h.rpc.Register(protocol.MethodAgentPendingPerm, h.agents.PendingPerm)
-	h.rpc.Register(protocol.MethodAgentQueue, h.agents.Queue)
-	h.rpc.Register(protocol.MethodAgentSteer, h.agents.Steer)
-	h.rpc.Register(protocol.MethodAgentElicit, func(ctx context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodAgentCancel, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), h.agents.Cancel)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentClose, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), h.agents.Close)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.List)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentSetConfig, rpc.LocalOnlyMeta(true, false), h.agents.SetConfig)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentSetPolicies, rpc.LocalOnlyMeta(true, false), h.agents.SetPolicies)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentAutoApprove, rpc.LocalOnlyMeta(true, false), h.agents.SetAutoApprove)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentPendingPerm, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.PendingPerm)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentQueue, rpc.LocalOnlyMeta(true, false), h.agents.Queue)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentSteer, rpc.LocalOnlyMeta(true, false), h.agents.Steer)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentElicit, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), func(ctx context.Context, params json.RawMessage) (any, error) {
 		if h.channels != nil {
 			if handled, res, err := h.channels.Elicit(ctx, params); handled {
 				return res, err
@@ -479,22 +517,22 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return h.agents.Elicit(ctx, params)
 	})
-	h.rpc.Register(protocol.MethodAgentStderr, h.agents.Stderr)
-	h.rpc.Register(protocol.MethodAgentRevert, h.agents.Revert)
-	h.rpc.Register(protocol.MethodAgentTurnDiff, h.agents.TurnDiff)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentStderr, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.Stderr)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentRevert, rpc.LocalOnlyMeta(true, false), h.agents.Revert)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentTurnDiff, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.TurnDiff)
 
 	filesAPI := filesapi.New(files.New())
-	h.rpc.Register(protocol.MethodFilesList, filesAPI.List)
-	h.rpc.Register(protocol.MethodFilesListDir, filesAPI.ListDir)
-	h.rpc.Register(protocol.MethodFilesSearch, filesAPI.Search)
-	h.rpc.Register(protocol.MethodFilesRead, filesAPI.Read)
-	h.rpc.Register(protocol.MethodFilesWrite, filesAPI.Write)
-	h.rpc.Register(protocol.MethodFilesStat, filesAPI.Stat)
-	h.rpc.Register(protocol.MethodFilesRemove, filesAPI.Remove)
-	h.rpc.Register(protocol.MethodFilesRename, filesAPI.Rename)
-	h.rpc.Register(protocol.MethodFilesMkdir, filesAPI.Mkdir)
-	h.rpc.Register(protocol.MethodFilesCopy, filesAPI.Copy)
-	h.rpc.Register(protocol.MethodFilesPreview, filesAPI.Preview)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesList, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.List)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesListDir, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.ListDir)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesSearch, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.Search)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesRead, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.Read)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesWrite, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), filesAPI.Write)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesStat, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.Stat)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesRemove, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), filesAPI.Remove)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesRename, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), filesAPI.Rename)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesMkdir, rpc.ScopedMeta(true, true, protocol.ScopeFilesWrite), filesAPI.Mkdir)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesCopy, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), filesAPI.Copy)
+	h.rpc.RegisterWithMeta(protocol.MethodFilesPreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), filesAPI.Preview)
 
 	syncSettingsSideEffects := func() {
 		if h.power != nil {
@@ -508,25 +546,25 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 	}
 	settingsAPI := settingsapi.New(settingsStore)
-	h.rpc.Register(protocol.MethodSettingsGet, settingsAPI.Get)
-	h.rpc.Register(protocol.MethodSettingsPatch, func(ctx context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodSettingsGet, rpc.LocalOnlyMeta(false, true), settingsAPI.Get)
+	h.rpc.RegisterWithMeta(protocol.MethodSettingsPatch, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
 		res, err := settingsAPI.Patch(ctx, params)
 		if err == nil {
 			syncSettingsSideEffects()
 		}
 		return res, err
 	})
-	h.rpc.Register(protocol.MethodSettingsReplace, func(ctx context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodSettingsReplace, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
 		res, err := settingsAPI.Replace(ctx, params)
 		if err == nil {
 			syncSettingsSideEffects()
 		}
 		return res, err
 	})
-	h.rpc.Register(settingsapi.MethodMarkMigrated, settingsAPI.MarkMigrated)
+	h.rpc.RegisterWithMeta(settingsapi.MethodMarkMigrated, rpc.LocalOnlyMeta(true, true), settingsAPI.MarkMigrated)
 
 	aiService := aiapi.New()
-	h.rpc.Register(protocol.MethodAIComplete, func(ctx context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodAIComplete, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
 		applyDaemonProxy(settingsStore)
 		return aiService.Complete(ctx, params)
 	})
@@ -535,7 +573,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 
 	// Polling transport: one exec per call cannot hold a stream, so terminals
 	// pull output ranges and event subscribers pull what they missed.
-	h.rpc.Register("session.poll", func(_ context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta("session.poll", rpc.ScopedMeta(false, true, protocol.ScopeTerminalUse), func(_ context.Context, params json.RawMessage) (any, error) {
 		var p struct {
 			ID     string `json:"id"`
 			Offset int64  `json:"offset"`
@@ -547,25 +585,28 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return h.reg.Poll(p.ID, p.Offset, p.Cols, p.Rows)
 	})
-	h.rpc.Register("events.poll", func(_ context.Context, params json.RawMessage) (any, error) {
-		var p struct {
-			Since int64 `json:"since"`
+	// Polling may return both chat and runtime events, so either read scope is
+	// sufficient; event-level filtering still enforces per-kind visibility.
+	h.rpc.RegisterWithMeta("events.poll", rpc.ScopedAnyMeta(false, true, protocol.ScopeChatRead, protocol.ScopeRuntimeRead), func(ctx context.Context, params json.RawMessage) (any, error) {
+		caller, ok := protocol.CallerFromContext(ctx)
+		if !ok || caller == nil {
+			return nil, protocol.Errorf(protocol.CodeUnauthorized, "caller context is missing")
 		}
-		_ = json.Unmarshal(params, &p)
-		h.evMu.Lock()
-		defer h.evMu.Unlock()
-		out := struct {
-			Seq    int64             `json:"seq"`
-			Events []json.RawMessage `json:"events"`
-		}{Seq: h.evSeq}
-		for _, e := range h.evRing {
-			if e.seq > p.Since {
-				out.Events = append(out.Events, e.body)
-			}
+		res, err := h.pollEvents(caller, params)
+		if err != nil {
+			return nil, err
 		}
-		return out, nil
+		// A replay that cannot fit in one frame must degrade into an explicit
+		// resync handshake rather than fail with payload_too_large or truncate.
+		if pr, ok := res.(pollResult); ok && !responseFitsFrame(rpc.RequestIDFromContext(ctx), pr) {
+			pr.ResyncRequired = true
+			pr.ResyncReason = protocol.ResyncBufferOverflow
+			pr.Events = nil
+			return pr, nil
+		}
+		return res, nil
 	})
-	h.rpc.Register(protocol.MethodAttentionAck, func(_ context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodAttentionAck, rpc.ScopedMeta(true, true, protocol.ScopeRuntimeControl), func(_ context.Context, params json.RawMessage) (any, error) {
 		var body struct {
 			ID string `json:"id"`
 		}
@@ -577,7 +618,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return map[string]any{"acknowledged": body.ID}, nil
 	})
-	h.rpc.Register("session.threshold", func(_ context.Context, params json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta("session.threshold", rpc.ScopedMeta(true, true, protocol.ScopeTerminalUse), func(_ context.Context, params json.RawMessage) (any, error) {
 		var body struct {
 			ID      string `json:"id"`
 			Seconds int    `json:"seconds"`
@@ -594,20 +635,20 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	var gitWrites *gitwriteapi.Service
 	if writes, err := gitwriteapi.New(); err == nil {
 		gitWrites = writes
-		h.rpc.Register(protocol.MethodGitStage, writes.Stage)
-		h.rpc.Register(protocol.MethodGitUnstage, writes.Unstage)
-		h.rpc.Register(protocol.MethodGitCommit, writes.Commit)
-		h.rpc.Register("git.discard.plan", writes.PlanDiscard)
-		h.rpc.Register("git.plan.apply", writes.Apply)
-		h.rpc.Register("workspaces.create", writes.AddWorktree)
-		h.rpc.Register("workspaces.remove.plan", writes.PlanRemoveWorktree)
-		h.rpc.Register("branches.create", writes.CreateBranch)
-		h.rpc.Register("branches.checkout", writes.Checkout)
-		h.rpc.Register(protocol.MethodBranchesRename, writes.RenameBranch)
-		h.rpc.Register(protocol.MethodBranchesFetch, writes.Fetch)
-		h.rpc.Register(protocol.MethodBranchesDeletePlan, writes.PlanDeleteBranch)
-		h.rpc.Register(protocol.MethodWorkspacesPrune, writes.PruneWorktrees)
-		h.rpc.Register("branches.fastForward", writes.MergeFastForward)
+		h.rpc.RegisterWithMeta(protocol.MethodGitStage, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Stage)
+		h.rpc.RegisterWithMeta(protocol.MethodGitUnstage, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Unstage)
+		h.rpc.RegisterWithMeta(protocol.MethodGitCommit, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Commit)
+		h.rpc.RegisterWithMeta("git.discard.plan", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.PlanDiscard)
+		h.rpc.RegisterWithMeta("git.plan.apply", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Apply)
+		h.rpc.RegisterWithMeta("workspaces.create", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.AddWorktree)
+		h.rpc.RegisterWithMeta("workspaces.remove.plan", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.PlanRemoveWorktree)
+		h.rpc.RegisterWithMeta("branches.create", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.CreateBranch)
+		h.rpc.RegisterWithMeta("branches.checkout", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Checkout)
+		h.rpc.RegisterWithMeta(protocol.MethodBranchesRename, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.RenameBranch)
+		h.rpc.RegisterWithMeta(protocol.MethodBranchesFetch, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.Fetch)
+		h.rpc.RegisterWithMeta(protocol.MethodBranchesDeletePlan, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.PlanDeleteBranch)
+		h.rpc.RegisterWithMeta(protocol.MethodWorkspacesPrune, rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.PruneWorktrees)
+		h.rpc.RegisterWithMeta("branches.fastForward", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), writes.MergeFastForward)
 	} else {
 		fmt.Fprintln(os.Stderr, "daemon: git writes disabled:", err)
 	}
@@ -617,12 +658,12 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	var gitReads *gitapi.Service
 	if git, err := gitapi.New(); err == nil {
 		gitReads = git
-		h.rpc.Register("git.run", git.Run)
-		h.rpc.Register("git.repos", git.Repos)
-		h.rpc.Register(protocol.MethodGitStatus, git.Status)
-		h.rpc.Register(protocol.MethodGitDiff, git.Diff)
-		h.rpc.Register(protocol.MethodBranchesList, git.Branches)
-		h.rpc.Register(protocol.MethodWorkspacesList, git.Worktrees)
+		h.rpc.RegisterWithMeta("git.run", rpc.ScopedMeta(true, false, protocol.ScopeGitWrite), git.Run)
+		h.rpc.RegisterWithMeta("git.repos", rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), git.Repos)
+		h.rpc.RegisterWithMeta(protocol.MethodGitStatus, rpc.ScopedMeta(false, true, protocol.ScopeGitRead), git.Status)
+		h.rpc.RegisterWithMeta(protocol.MethodGitDiff, rpc.ScopedMeta(false, true, protocol.ScopeGitRead), git.Diff)
+		h.rpc.RegisterWithMeta(protocol.MethodBranchesList, rpc.ScopedMeta(false, true, protocol.ScopeGitRead), git.Branches)
+		h.rpc.RegisterWithMeta(protocol.MethodWorkspacesList, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), git.Worktrees)
 	} else {
 		fmt.Fprintln(os.Stderr, "daemon: git reads disabled:", err)
 	}
@@ -668,6 +709,23 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		fmt.Fprintln(os.Stderr, "daemon: cron scheduler disabled:", err)
 	}
 	h.registerPairingRPCs()
+	// Every control-plane call is authenticated and authorized by method
+	// metadata. An undeclared or invalid method fails closed in the middleware.
+	h.rpc.Use(rpc.AuthMiddleware(h.rpc, h.deviceSnapshot))
+	var idemErr error
+	if idemStore, err := rpc.OpenIdempotencyStore(paths.RPCIdempotencyDB()); err == nil {
+		h.idem = idemStore
+		h.rpc.Use(rpc.IdempotencyMiddleware(h.rpc, idemStore, time.Now))
+	} else {
+		// Idempotency is part of the write contract, so an unavailable ledger
+		// must fail daemon startup instead of silently accepting unkeyed paired
+		// writes.
+		idemErr = fmt.Errorf("open rpc idempotency store: %w", err)
+	}
+	h.metaErr = h.rpc.ValidateAllMeta()
+	if h.metaErr == nil {
+		h.metaErr = idemErr
+	}
 	return h
 }
 
@@ -685,56 +743,22 @@ func applyDaemonProxy(store *settings.Store) {
 	_ = proxyconfig.Configure(proxyconfig.FromValues(doc.Values))
 }
 
-// subscribe intercepts events.subscribe: only this connection's handler knows
-// which socket is asking, and the hub is keyed by connection.
-func (h *handler) subscribe(from string, f ipc.Frame) (ipc.Frame, bool) {
-	var req struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	if err := json.Unmarshal(f.Payload, &req); err != nil || req.Method != "events.subscribe" {
-		return ipc.Frame{}, false
-	}
-	var params protocol.SubscribeParams
-	if len(req.Params) > 0 && string(req.Params) != "null" {
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil,
-				protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err))}, true
-		}
-	}
-	kinds := params.Kinds
-	if len(kinds) == 0 {
-		kinds = append([]string(nil), systemapi.Events...)
-	}
-	known := map[string]bool{}
-	for _, event := range systemapi.Events {
-		known[event] = true
-	}
-	for _, kind := range kinds {
-		if !known[kind] {
-			return ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, nil,
-				protocol.Errorf(protocol.CodeInvalidParams, "unknown event %q", kind))}, true
-		}
-	}
-	h.hub.Subscribe(from, kinds)
-	body, _ := json.Marshal(protocol.SubscribeResult{Kinds: kinds})
-	return ipc.Frame{Type: ipc.TypeRPC, Payload: protocol.EncodeResponse(req.ID, json.RawMessage(body), nil)}, true
-}
-
 // broadcast publishes one event to every subscriber, dropping a client whose
 // queue is gone rather than stalling the producer.
 func (h *handler) broadcast(kind string, payload any) {
-	targets, body, err := h.hub.Publish(h.rpc, kind, payload)
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
 	h.evMu.Lock()
-	h.evSeq++
-	h.evRing = append(h.evRing, ringEvent{seq: h.evSeq, body: body})
-	if len(h.evRing) > 512 {
-		h.evRing = h.evRing[len(h.evRing)-512:]
+	seq := h.rpc.NextSeq()
+	targets, body, err := h.hub.PublishRawAt(seq, h.instanceID, kind, raw)
+	if err != nil {
+		h.evMu.Unlock()
+		return
 	}
+	h.evSeq = seq
+	h.appendEventLocked(seq, kind, raw, body)
 	h.evMu.Unlock()
 	for _, connID := range targets {
 		cs := h.conn(connID)
@@ -755,6 +779,7 @@ func (h *handler) Open(c ipc.Conn) func() {
 		h.mu.Lock()
 		delete(h.conns, c.ID)
 		h.mu.Unlock()
+		h.unmarkConn(c.ID)
 		h.hub.Unsubscribe(c.ID)
 		close(cs.done)
 		for id, client := range cs.take() {
@@ -789,7 +814,8 @@ func (h *handler) Handle(from string, f ipc.Frame) ([]ipc.Frame, error) {
 		if frame, handled := h.subscribe(from, f); handled {
 			return []ipc.Frame{frame}, nil
 		}
-		return []ipc.Frame{{Type: ipc.TypeRPC, Payload: h.rpc.Handle(context.Background(), f.Payload)}}, nil
+		ctx := protocol.WithCaller(context.Background(), h.callerForConn(from))
+		return []ipc.Frame{{Type: ipc.TypeRPC, Payload: h.rpc.Handle(ctx, f.Payload)}}, nil
 	}
 	return nil, fmt.Errorf("daemon: unsupported frame type %d", f.Type)
 }
@@ -1069,14 +1095,14 @@ func (d channelCronDeliverer) DeliverCronJob(ctx context.Context, job cron.Job, 
 }
 
 func (h *handler) registerCronRPCs() {
-	h.rpc.Register(protocol.MethodCronList, func(context.Context, json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodCronList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), func(context.Context, json.RawMessage) (any, error) {
 		jobs := h.cron.ListJobs()
 		if jobs == nil {
 			jobs = []cron.Job{}
 		}
 		return map[string]any{"jobs": jobs}, nil
 	})
-	h.rpc.Register(protocol.MethodCronSave, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodCronSave, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Job cron.Job `json:"job"`
 		}
@@ -1089,7 +1115,7 @@ func (h *handler) registerCronRPCs() {
 		}
 		return map[string]any{"job": saved}, nil
 	})
-	h.rpc.Register(protocol.MethodCronDelete, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodCronDelete, rpc.ScopedMeta(true, true, protocol.ScopeRuntimeControl), func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			ID string `json:"id"`
 		}
@@ -1101,7 +1127,7 @@ func (h *handler) registerCronRPCs() {
 		}
 		return map[string]any{"id": p.ID, "deleted": true}, nil
 	})
-	h.rpc.Register(protocol.MethodCronToggle, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodCronToggle, rpc.ScopedMeta(true, true, protocol.ScopeRuntimeControl), func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			ID      string `json:"id"`
 			Enabled bool   `json:"enabled"`
@@ -1115,7 +1141,7 @@ func (h *handler) registerCronRPCs() {
 		}
 		return map[string]any{"job": job}, nil
 	})
-	h.rpc.Register(protocol.MethodCronRunNow, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodCronRunNow, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			ID string `json:"id"`
 		}
@@ -1128,7 +1154,7 @@ func (h *handler) registerCronRPCs() {
 		}
 		return map[string]any{"run": rec}, nil
 	})
-	h.rpc.Register(protocol.MethodCronRuns, func(_ context.Context, raw json.RawMessage) (any, error) {
+	h.rpc.RegisterWithMeta(protocol.MethodCronRuns, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			JobID string `json:"job_id,omitempty"`
 			Limit int    `json:"limit,omitempty"`

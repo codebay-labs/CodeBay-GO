@@ -19,7 +19,6 @@ import (
 	codebay "github.com/codebay-labs/codebay-go"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/systemapi"
 )
 
 const (
@@ -139,7 +138,7 @@ func (a *App) probeLocalDaemonSnapshot(ctx context.Context, socket string) daemo
 		Probed:     true,
 		Socket:     socket,
 		AppVersion: codebay.Version,
-		AppBuild:   systemapi.BuildStamp(),
+		AppBuild:   codebay.BuildStamp(),
 		UpdatedAt:  time.Now().Unix(),
 	}
 	client, err := dialDaemon(ctx, socket)

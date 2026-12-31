@@ -44,8 +44,17 @@
               "after_used": {
                 "type": "integer"
               },
+              "builtin_health": {
+                "type": "string"
+              },
+              "builtin_reason": {
+                "type": "string"
+              },
               "compact": {
                 "type": "string"
+              },
+              "folded_items": {
+                "type": "integer"
               },
               "managed": {
                 "type": "boolean"
@@ -56,7 +65,16 @@
               "proxy_output": {
                 "type": "integer"
               },
+              "proxy_usage": {
+                "type": "string"
+              },
+              "saved_tokens": {
+                "type": "integer"
+              },
               "size": {
+                "type": "integer"
+              },
+              "storage_bytes": {
                 "type": "integer"
               },
               "used": {
@@ -3703,8 +3721,17 @@
                                   "after_used": {
                                     "type": "integer"
                                   },
+                                  "builtin_health": {
+                                    "type": "string"
+                                  },
+                                  "builtin_reason": {
+                                    "type": "string"
+                                  },
                                   "compact": {
                                     "type": "string"
+                                  },
+                                  "folded_items": {
+                                    "type": "integer"
                                   },
                                   "managed": {
                                     "type": "boolean"
@@ -3715,7 +3742,16 @@
                                   "proxy_output": {
                                     "type": "integer"
                                   },
+                                  "proxy_usage": {
+                                    "type": "string"
+                                  },
+                                  "saved_tokens": {
+                                    "type": "integer"
+                                  },
                                   "size": {
+                                    "type": "integer"
+                                  },
+                                  "storage_bytes": {
                                     "type": "integer"
                                   },
                                   "used": {
@@ -4001,8 +4037,17 @@
                               "after_used": {
                                 "type": "integer"
                               },
+                              "builtin_health": {
+                                "type": "string"
+                              },
+                              "builtin_reason": {
+                                "type": "string"
+                              },
                               "compact": {
                                 "type": "string"
+                              },
+                              "folded_items": {
+                                "type": "integer"
                               },
                               "managed": {
                                 "type": "boolean"
@@ -4013,7 +4058,16 @@
                               "proxy_output": {
                                 "type": "integer"
                               },
+                              "proxy_usage": {
+                                "type": "string"
+                              },
+                              "saved_tokens": {
+                                "type": "integer"
+                              },
                               "size": {
+                                "type": "integer"
+                              },
+                              "storage_bytes": {
                                 "type": "integer"
                               },
                               "used": {

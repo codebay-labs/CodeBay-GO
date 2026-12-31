@@ -50,6 +50,10 @@ func ServeMCP(socket string, in io.Reader, out io.Writer) {
 }
 
 func (rt *Route) startMCP() error {
+	// Concurrent ACP setup/refresh calls must not unlink or replace the
+	// same socket while another caller is listening on it.
+	rt.mcpStartMu.Lock()
+	defer rt.mcpStartMu.Unlock()
 	rt.mu.Lock()
 	if rt.closed {
 		rt.mu.Unlock()

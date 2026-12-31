@@ -129,6 +129,12 @@ object ApiParsing {
                 compact = row.compact ?: "",
                 afterUsed = (row.after_used ?: 0L),
                 afterSize = (row.after_size ?: 0L),
+                builtinHealth = row.builtin_health ?: "",
+                builtinReason = row.builtin_reason ?: "",
+                proxyUsage = row.proxy_usage ?: "",
+                foldedItems = row.folded_items ?: 0L,
+                savedTokens = row.saved_tokens ?: 0L,
+                storageBytes = row.storage_bytes ?: 0L,
             )
         }
         return MessageDto(

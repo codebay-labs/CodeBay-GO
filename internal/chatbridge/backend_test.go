@@ -362,7 +362,7 @@ func TestIPCBackendSanitizesRichMessageMetadata(t *testing.T) {
 						"text": "done", "status": "done", "duration_ms": 8700, "trigger_id": 9,
 						"mentions": []string{"dev"}, "hop": 2, "work_action": "member_assign",
 						"dispatch_mode": "assign_review",
-						"context":       map[string]any{"used": 1200, "size": 8000, "managed": true, "proxy_input": 1300, "proxy_output": 50, "compact": "compacted", "after_used": 300, "after_size": 8000, "secret": "drop-me"},
+						"context":       map[string]any{"used": 1200, "size": 8000, "managed": true, "proxy_input": 1300, "proxy_output": 50, "compact": "compacted", "after_used": 300, "after_size": 8000, "builtin_health": "observe", "builtin_reason": "unsupported_request", "proxy_usage": "measured", "folded_items": 2, "saved_tokens": 42, "storage_bytes": 1024, "secret": "drop-me"},
 						"tools": []any{
 							map[string]any{"name": "bash", "kind": "execute", "status": "completed", "detail": "run", "command": "cd /tmp && ls -la", "output": out, "phase_idx": 1, "phase": "check", "started_ms": 10, "ended_ms": 20, "saved_tokens": 12, "call_id": "drop-me"},
 							"malformed-tool",
@@ -411,7 +411,7 @@ func TestIPCBackendSanitizesRichMessageMetadata(t *testing.T) {
 	if len(msg.ToolNames) != 1 || msg.ToolNames[0] != "bash" {
 		t.Fatalf("tool names = %+v", msg.ToolNames)
 	}
-	if msg.Context == nil || msg.Context.Size != 8000 || msg.Context.Used != 1200 || msg.Context.Compact != "compacted" || msg.Context.ProxyInput != 1300 {
+	if msg.Context == nil || msg.Context.Size != 8000 || msg.Context.Used != 1200 || msg.Context.Compact != "compacted" || msg.Context.ProxyInput != 1300 || msg.Context.BuiltinHealth != "observe" || msg.Context.BuiltinReason != "unsupported_request" || msg.Context.ProxyUsage != "measured" || msg.Context.FoldedItems != 2 || msg.Context.SavedTokens != 42 || msg.Context.StorageBytes != 1024 {
 		t.Fatalf("context = %+v", msg.Context)
 	}
 	if len(page.Messages[1].Tools) != 0 || page.Messages[1].Context != nil {

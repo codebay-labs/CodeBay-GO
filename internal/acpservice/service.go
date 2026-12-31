@@ -411,6 +411,8 @@ type Session struct {
 	contextCatalog   *contextlaunch.CodexWindowCatalog
 	contextModel     string
 	contextTurnModel string
+	startupTrace     *channelStartupTrace
+	channelPrompted  bool
 }
 
 // Service owns every ACP session in the daemon.
@@ -553,6 +555,18 @@ func (s *Service) start(p StartParams, ownsChannel bool) (any, error) {
 }
 
 func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
+	started := time.Now()
+	var engineTime, initTime, sessionTime time.Duration
+	ready := false
+	defer func() {
+		if !ready {
+			stage := "failed"
+			if ctx.Err() != nil {
+				stage = "cancelled"
+			}
+			logChannelSessionStart(p.ID, p.ChannelTurn, p.BillionContext, p.Resume != "", stage, time.Since(started), engineTime, initTime, sessionTime)
+		}
+	}()
 	// The child's local working directory must exist; a remote agent's cwd is
 	// a path on the server, so fall back to home for the local SSH process.
 	procDir := p.Cwd
@@ -568,6 +582,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	launchEnv := p.Env
 	var sessionMeta map[string]any
 	if p.BillionContext {
+		engineStarted := time.Now()
 		engine := s.getContextEngine()
 		if engine == nil {
 			s.fail(sess, "context-engine: built-in engine is unavailable")
@@ -646,6 +661,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			p.Env = prep.Env
 			sessionMeta = prep.SessionMeta
 		}
+		engineTime = time.Since(engineStarted)
 	}
 	// A bare program name dies on the daemon's inherited PATH: neither a GUI
 	// launch nor an SSH bootstrap loads the user's shell profile. Resolve it
@@ -804,6 +820,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		return
 	}
 	releaseNPX()
+	initTime = time.Since(started)
 	var servers []map[string]any
 	if p.ChannelTurn > 0 && sess.channelMember() {
 		servers, err = s.MCP.Open(ctx, p.ID, p.Cwd, !sess.ownsChannel, func() (int64, string) {
@@ -952,6 +969,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			return
 		}
 	}
+	sessionTime = time.Since(started)
 	sess.mu.Lock()
 	sess.provider = info.SessionID
 	sess.created = !loaded
@@ -990,6 +1008,8 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			}
 		}
 	}
+	ready = true
+	logChannelSessionStart(p.ID, p.ChannelTurn, p.BillionContext, p.Resume != "", "ready", time.Since(started), engineTime, initTime, sessionTime)
 	s.emitStatusWithReason(sess, "", protocol.ReasonReset)
 	if loadWarning != "" {
 		// The tab lives on a new provider session; say why the history is gone
@@ -1058,6 +1078,25 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		metaChanged = true
 	}
 	changes := sess.timeline.Apply(u)
+	var timing channelStartupTrace
+	var firstAny, firstText bool
+	var firstAt time.Duration
+	if !replaying && !sess.compacting && sess.startupTrace != nil {
+		visible := false
+		if u.SessionUpdate == "agent_message_chunk" {
+			for _, c := range changes {
+				if c.Index >= 0 && c.Index < len(sess.timeline.Entries) && sess.timeline.Entries[c.Index].Kind == acp.EntryAgent && (strings.TrimSpace(c.Append) != "" || c.Created && strings.TrimSpace(sess.timeline.Entries[c.Index].Text) != "") {
+					visible = true
+					break
+				}
+			}
+		}
+		firstAny, firstText = sess.startupTrace.markEvent(visible)
+		if firstAny || firstText {
+			timing = *sess.startupTrace
+			firstAt = time.Since(timing.sent)
+		}
+	}
 	if len(changes) > 0 && !replaying {
 		sess.noteProgressLocked()
 	}
@@ -1149,6 +1188,12 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	}
 	reportWindow := !replaying && sess.builtinContext && u.SessionUpdate == "usage_update" && u.Size >= 1024 && u.Size <= 1<<30
 	sess.mu.Unlock()
+	if firstAny {
+		timing.report("first_acp_any_event", firstAt)
+	}
+	if firstText {
+		timing.report("first_visible_text", firstAt)
+	}
 	if launch.Kind(sess.agent) == launch.Codex && (reportWindow || (!replaying && u.SessionUpdate == "config_option_update")) {
 		window := 0
 		if reportWindow {
@@ -1691,6 +1736,7 @@ func (s *Service) promptByID(p PromptParams, ownsChannel bool) (any, error) {
 }
 
 func (s *Service) prompt(sess *Session, p PromptParams) error {
+	started := time.Now()
 	text := strings.TrimSpace(p.Text)
 	if text == "" && len(p.Attachments) == 0 {
 		return errors.New("the message is empty")
@@ -1724,7 +1770,14 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	sess.err = ""
 	hadNextHint := sess.nextHint != ""
 	sess.nextHint = ""
+	baseStarted := time.Now()
 	sess.turnBase = s.captureBase(cwd)
+	if p.ChannelTurn > 0 && sess.channelMember() {
+		sess.startupTrace = &channelStartupTrace{turn: p.ChannelTurn, session: traceSessionID(sess.id), managed: sess.builtinContext, cold: !sess.channelPrompted, began: started, base: time.Since(baseStarted)}
+		sess.channelPrompted = true
+	} else {
+		sess.startupTrace = nil
+	}
 	sess.turnChanges = nil
 	sess.turnAdded, sess.turnRemoved = 0, 0
 	sess.turnUsage = sess.usage
@@ -1768,6 +1821,7 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 
 	// Capture a lightweight git tree checkpoint outside the lock so the turn
 	// can be inspected or reverted later without slowing lock holders.
+	checkpointStarted := time.Now()
 	if cp := captureCheckpoint(context.Background(), cwd); cp != "" {
 		sess.mu.Lock()
 		if index < len(sess.timeline.Entries) {
@@ -1776,6 +1830,9 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		sess.mu.Unlock()
 	}
 	sess.mu.Lock()
+	if trace := sess.startupTrace; trace != nil {
+		trace.checkpoint = time.Since(checkpointStarted)
+	}
 	entry := sess.timeline.Entries[index]
 	sess.mu.Unlock()
 	s.emit(protocol.EventAgentEntry, EntryEvent{ChannelAttempt: p.ChannelAttempt, ID: sess.id, Index: index, Entry: entry})
@@ -1788,8 +1845,24 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	s.watchChannelPromptLocked(sess)
 	sess.mu.Unlock()
 	go func() {
+		sess.mu.Lock()
+		trace := sess.startupTrace
+		if trace != nil {
+			trace.sent = time.Now()
+		}
+		var sentTrace channelStartupTrace
+		if trace != nil {
+			sentTrace = *trace
+		}
+		sess.mu.Unlock()
+		if trace != nil {
+			sentTrace.report("prompt_sent", sentTrace.sent.Sub(sentTrace.began))
+		}
 		start := time.Now().UnixMilli()
 		result, err := client.Prompt(context.Background(), sessionID, blocks)
+		if trace != nil {
+			sentTrace.report("prompt_returned", time.Since(sentTrace.sent))
+		}
 		sess.mu.Lock()
 		sess.stopIdleTimerLocked()
 		var cr ContextReading
@@ -1808,6 +1881,15 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		}
 		if snapshot := sess.turnContext; snapshot != nil && sess.builtinContext {
 			snapshot.BuiltinHealth = cr.Health
+			snapshot.BuiltinReason = cr.Reason
+			snapshot.ProxyUsage = cr.ProxyUsage
+			if snapshot.ProxyUsage == "" {
+				if cr.Input > 0 {
+					snapshot.ProxyUsage = "measured"
+				} else {
+					snapshot.ProxyUsage = "unknown"
+				}
+			}
 			if snapshot.BuiltinHealth == "" {
 				snapshot.BuiltinHealth = "missing"
 			}
@@ -1819,6 +1901,17 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 		sess.turnPolicies = nil
 		closed := sess.closed
 		wasCancelling := sess.cancelling
+		outcome := "complete"
+		if trace != nil {
+			if wasCancelling || closed {
+				outcome = "cancelled"
+			} else if err != nil {
+				outcome = "failed"
+			}
+			if sess.startupTrace == trace {
+				sess.startupTrace = nil
+			}
+		}
 		sess.cancelling = false
 		if !closed {
 			sess.status = StatusReady
@@ -1827,6 +1920,9 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 			}
 		}
 		sess.mu.Unlock()
+		if trace != nil {
+			sentTrace.finish(outcome)
+		}
 		if closed {
 			return
 		}

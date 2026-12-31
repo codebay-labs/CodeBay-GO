@@ -69,7 +69,7 @@ func (b *builtinContextEngine) Usage(ctx context.Context, q ContextUsageQuery) C
 		End:        q.End,
 	})
 	return ContextReading{
-		Folds: r.Folds, StorageBytes: r.StorageBytes, Health: r.Health, Window: r.Window, Input: r.Input,
+		Folds: r.Folds, StorageBytes: r.StorageBytes, Health: r.Health, Reason: r.Reason, ProxyUsage: r.ProxyUsage, Window: r.Window, Input: r.Input,
 		Output:      r.Output,
 		Compression: r.Compression,
 		Recovery:    r.Recovery,

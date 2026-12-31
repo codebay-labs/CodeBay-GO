@@ -200,14 +200,20 @@ type wireImage struct {
 }
 
 type wireContext struct {
-	Used        uint64 `json:"used"`
-	Size        uint64 `json:"size"`
-	Managed     bool   `json:"managed"`
-	ProxyInput  uint64 `json:"proxy_input"`
-	ProxyOutput uint64 `json:"proxy_output"`
-	Compact     string `json:"compact"`
-	AfterUsed   uint64 `json:"after_used"`
-	AfterSize   uint64 `json:"after_size"`
+	Used          uint64 `json:"used"`
+	Size          uint64 `json:"size"`
+	Managed       bool   `json:"managed"`
+	ProxyInput    uint64 `json:"proxy_input"`
+	ProxyOutput   uint64 `json:"proxy_output"`
+	Compact       string `json:"compact"`
+	AfterUsed     uint64 `json:"after_used"`
+	AfterSize     uint64 `json:"after_size"`
+	BuiltinHealth string `json:"builtin_health"`
+	BuiltinReason string `json:"builtin_reason"`
+	ProxyUsage    string `json:"proxy_usage"`
+	FoldedItems   int    `json:"folded_items"`
+	SavedTokens   int    `json:"saved_tokens"`
+	StorageBytes  int64  `json:"storage_bytes"`
 }
 
 // wireMessage decodes only the message fields exposed to the phone.
@@ -541,7 +547,25 @@ func sanitizeContext(raw json.RawMessage) *ContextUsage {
 	default:
 		compact = ""
 	}
+	health, reason, proxyUsage := wc.BuiltinHealth, wc.BuiltinReason, wc.ProxyUsage
+	switch health {
+	case "ok", "observe", "budget", "storage", "tools", "missing":
+	default:
+		health = ""
+	}
+	switch reason {
+	case "unknown_window", "unsupported_request", "unparsable_request", "recovery_tools_unavailable", "reserve_exceeds_window", "storage_unavailable", "over_budget", "plan_conflict", "no_main_request", "unknown":
+	default:
+		reason = ""
+	}
+	switch proxyUsage {
+	case "measured", "no_main_request", "missing_sample", "store_unavailable", "unknown":
+	default:
+		proxyUsage = ""
+	}
 	return &ContextUsage{
+		BuiltinHealth: health, BuiltinReason: reason, ProxyUsage: proxyUsage,
+		FoldedItems: max(0, wc.FoldedItems), SavedTokens: max(0, wc.SavedTokens), StorageBytes: max(0, wc.StorageBytes),
 		Used:        wc.Used,
 		Size:        wc.Size,
 		Managed:     wc.Managed,

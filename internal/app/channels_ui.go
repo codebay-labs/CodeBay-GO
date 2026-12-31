@@ -1832,15 +1832,11 @@ func (a *App) channelContextLabel(usage acp.TurnContext) {
 	} else if pct >= 75 {
 		ink = p.Amber
 	}
-	tip := fmt.Sprintf(t("上下文 %.0f%%（%s / %s tokens）", "Context %.0f%% (%s / %s tokens)"), pct, formatTokenCount(usage.WindowUsed()), formatTokenCount(usage.Size))
-	prefix := ""
-	if usage.ProxyInput > 0 {
-		prefix = t("实测 ", "Measured ")
-		tip += fmt.Sprintf(t("\n代理实际输入 %d，输出 %d。客户端记录 %d tokens。", "\nProxy input %d, output %d. Client history %d tokens."), usage.ProxyInput, usage.ProxyOutput, usage.Used)
-	} else if usage.Managed {
-		prefix = t("ACP ", "ACP ")
-		ink = p.Muted
-		tip += t("\n本轮缺少代理用量，仅显示客户端记录。", "\nNo proxy sample for this turn. Showing client history.")
+	tip := fmt.Sprintf(t("上下文 %.0f%%（%s / %s tokens，模型有效窗口）", "Context %.0f%% (%s / %s tokens, effective model window)"), pct, formatTokenCount(usage.WindowUsed()), formatTokenCount(usage.Size))
+	prefix := channelContextSource(usage)
+	tip += "\n" + channelContextProxyDetail(usage)
+	if usage.Managed {
+		tip += "\n" + t("内置引擎可管理更长历史，不扩大模型有效窗口。", "The built-in engine can manage longer history; it does not enlarge the effective model window.")
 	}
 	badge := ""
 	switch usage.Compact {
@@ -1850,8 +1846,9 @@ func (a *App) channelContextLabel(usage acp.TurnContext) {
 			ringPct = afterPct
 			ink = p.Green
 			badge = "compacted"
-			tip = fmt.Sprintf(t("已自动压缩：%.0f%% → %.0f%%（%s → %s / %s tokens）", "Auto-compacted: %.0f%% → %.0f%% (%s → %s / %s tokens)"),
-				pct, afterPct, formatTokenCount(usage.Used), formatTokenCount(usage.AfterUsed), formatTokenCount(usage.AfterSize))
+			prefix = t("客户端 ", "Client ")
+			tip += "\n" + fmt.Sprintf(t("已自动压缩（客户端记录）：%.0f%% → %.0f%%（%s → %s / %s tokens）", "Auto-compacted (client record): %.0f%% → %.0f%% (%s → %s / %s tokens)"),
+				100*float64(usage.Used)/float64(usage.Size), afterPct, formatTokenCount(usage.Used), formatTokenCount(usage.AfterUsed), formatTokenCount(usage.AfterSize))
 		}
 	case "sent":
 		tip += t("\n已发送 /compact，尚未确认用量下降", "\n/compact sent. No reduction reported yet.")
@@ -1862,22 +1859,9 @@ func (a *App) channelContextLabel(usage acp.TurnContext) {
 		badge = "failed"
 		tip += t("\n/compact 执行失败，已保留本轮回复", "\n/compact failed. The reply was preserved.")
 	}
-	if usage.BuiltinHealth != "" {
-		prefix = t("内置 ", "Built-in ")
-		tip += fmt.Sprintf(t("\n末次请求折叠 %d 项，本轮累计预计节省 %d tokens。引擎存储占用 %.1f MiB。", "\nLast request folded %d items. Estimated turn savings: %d tokens. Engine storage: %.1f MiB."), usage.FoldedItems, usage.SavedTokens, float64(usage.StorageBytes)/(1<<20))
-		switch usage.BuiltinHealth {
-		case "budget":
-			tip += t("\n折叠后仍超出预估输入预算。", "\nStill above estimated input budget.")
-		case "storage":
-			tip += t("\n存储不足或写入失败，下次请求会重试。", "\nStorage is full or unavailable. Retrying on the next request.")
-		case "tools":
-			tip += t("\n恢复工具不可用，已暂停新增折叠。", "\nRecovery tools unavailable. New folds paused.")
-		case "observe":
-			tip += t("\n无法确定可用窗口或请求不支持改写，仅观察。", "\nUnknown budget or unsupported request. Observing only.")
-		case "missing":
-			tip += t("\n未收到本轮内置引擎状态。", "\nNo built-in status for this turn.")
-		}
-		if usage.BuiltinHealth != "ok" {
+	if detail, warning := channelContextHealthDetail(usage); detail != "" {
+		tip += "\n" + detail
+		if warning && ink != p.Red {
 			ink = p.Amber
 		}
 	}

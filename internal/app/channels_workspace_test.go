@@ -338,7 +338,7 @@ func TestChannelWorkspacePhase4Features(tst *testing.T) {
 	a.channels.dock.workOpen = false
 	a.channels.dock.memberID = vm.ID
 	tt.Frame()
-	for _, want := range []string{"上下文用量", "压缩与重置", "同步位置"} {
+	for _, want := range []string{"客户端上下文", "42k / 128k (33%)", "压缩与重置", "同步位置"} {
 		if !tt.HasText(want) {
 			tst.Fatalf("member detail missing %q: %v", want, tt.Texts())
 		}

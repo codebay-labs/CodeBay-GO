@@ -65,12 +65,14 @@ type Route struct {
 	lastEntries    []planEntry
 	candidates     []candidate
 
-	mcpSrv    *http.Server
-	mcpLn     net.Listener
-	mcpPath   string
-	mcpClosed bool
+	mcpStartMu sync.Mutex
+	mcpSrv     *http.Server
+	mcpLn      net.Listener
+	mcpPath    string
+	mcpClosed  bool
 
 	status routeStatus
+	meter  *mainMeter // latest main exchange; guarded by mu
 }
 
 type routeStatus struct {
@@ -128,6 +130,9 @@ type prepareResult struct {
 	RequestID     string
 	At            time.Time
 	SkipMeter     bool
+	BodyRead      time.Duration
+	PrepareWait   time.Duration
+	PrepareTime   time.Duration
 	StoreBlocked  bool
 	Window        int
 	InputBudget   int
@@ -573,7 +578,7 @@ func (rt *Route) requestMeta(r *http.Request, path, protocol string, body []byte
 			At: time.Now(), SkipMeter: true,
 		}
 	}
-	return rt.prepare(body, protocol, path, modelHint, reqID)
+	return rt.prepareContext(r.Context(), body, protocol, path, modelHint, reqID)
 }
 
 // handleProxy is invoked by the loopback HTTP server for an allowed binding.
@@ -582,12 +587,15 @@ func (rt *Route) handleProxy(w http.ResponseWriter, r *http.Request, target, pro
 		http.Error(w, "WebSocket upgrades are not supported; use HTTP POST", http.StatusUpgradeRequired)
 		return
 	}
+	readStarted := time.Now()
 	body, err := readBodyLimit(r.Body, 64<<20)
+	readTime := time.Since(readStarted)
 	if err != nil {
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	meta := rt.requestMeta(r, pathHint, protocol, body)
+	meta.BodyRead = readTime
 	if needAbort := rt.forward(w, r, target, meta, b != nil && b.publicOnly); needAbort {
 		panic(http.ErrAbortHandler)
 	}
@@ -603,9 +611,28 @@ func (rt *Route) getModel() string {
 // status. It retries on optimistic plan version conflicts without touching the
 // network.
 func (rt *Route) prepare(body []byte, protocol, pathHint, modelHint, requestID string) *prepareResult {
+	return rt.prepareContext(context.Background(), body, protocol, pathHint, modelHint, requestID)
+}
+
+func (rt *Route) prepareContext(ctx context.Context, body []byte, protocol, pathHint, modelHint, requestID string) (result *prepareResult) {
+	waitStarted := time.Now()
 	rt.planMu.Lock()
-	defer rt.planMu.Unlock()
+	wait := time.Since(waitStarted)
+	prepareStarted := time.Now()
+	defer func() {
+		if result != nil {
+			result.PrepareWait = wait
+			result.PrepareTime = time.Since(prepareStarted)
+		}
+		rt.planMu.Unlock()
+	}()
 	for attempt := 0; attempt < 3; attempt++ {
+		if ctx.Err() != nil || (rt.ctx != nil && rt.ctx.Err() != nil) {
+			// A queued request can be cancelled or its route retired while
+			// waiting for the folding plan. Never parse or mutate the plan
+			// for work the agent has already abandoned.
+			return &prepareResult{Body: body, Protocol: protocol, Model: modelHint, RequestID: requestID, At: time.Now(), Reason: "cancelled before preparation", SkipMeter: true}
+		}
 		res, retry := rt.prepareOnce(body, protocol, pathHint, modelHint, requestID)
 		if retry {
 			continue
@@ -1158,7 +1185,10 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	res.EstSaved = max(origTokens-newTokens, 0)
 	res.Folding = len(apply) > 0
 	res.AppliedFolds = len(apply)
-	res.EstTokens = EstimateTokens(string(res.Body))
+	res.EstTokens = est
+	if res.Changed {
+		res.EstTokens = EstimateTokens(string(res.Body))
+	}
 	res.OverBudget = res.EstTokens*scale > budget*100
 	if res.OverBudget {
 		if res.Reason == "" {
@@ -1204,11 +1234,13 @@ func (rt *Route) recordObserve(res *prepareResult) {
 }
 
 func (rt *Route) recordObserveWithBudget(res *prepareResult, window, budget int) {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
+	// Estimate outside the route state lock so large observe-only requests
+	// do not block unrelated status reads or upstream response accounting.
 	if res.EstTokens == 0 && len(res.Body) > 0 {
 		res.EstTokens = EstimateTokens(string(res.Body))
 	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
 	rt.retrieval = retrievalState{}
 	rt.lastEntries = nil
 	rt.candidates = nil

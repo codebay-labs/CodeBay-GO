@@ -80,6 +80,12 @@ data class TurnContextDto(
     val compact: String = "",
     val afterUsed: Long = 0L,
     val afterSize: Long = 0L,
+    val builtinHealth: String = "",
+    val builtinReason: String = "",
+    val proxyUsage: String = "",
+    val foldedItems: Long = 0L,
+    val savedTokens: Long = 0L,
+    val storageBytes: Long = 0L,
 )
 
 data class MessageDto(

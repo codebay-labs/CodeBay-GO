@@ -335,6 +335,21 @@ func mobileContext(ctx *acp.TurnContext) map[string]any {
 	if ctx.ProxyOutput > 0 {
 		out["proxy_output"] = ctx.ProxyOutput
 	}
+	switch ctx.BuiltinHealth {
+	case "ok", "observe", "budget", "storage", "tools", "missing":
+		out["builtin_health"] = ctx.BuiltinHealth
+		out["folded_items"] = ctx.FoldedItems
+		out["saved_tokens"] = ctx.SavedTokens
+		out["storage_bytes"] = ctx.StorageBytes
+	}
+	switch ctx.BuiltinReason {
+	case "unknown_window", "unsupported_request", "unparsable_request", "recovery_tools_unavailable", "reserve_exceeds_window", "storage_unavailable", "over_budget", "plan_conflict", "no_main_request", "unknown":
+		out["builtin_reason"] = ctx.BuiltinReason
+	}
+	switch ctx.ProxyUsage {
+	case "measured", "no_main_request", "missing_sample", "store_unavailable", "unknown":
+		out["proxy_usage"] = ctx.ProxyUsage
+	}
 	if ctx.Compact != "" {
 		out["compact"] = ctx.Compact
 	}

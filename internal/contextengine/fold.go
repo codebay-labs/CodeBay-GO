@@ -234,6 +234,11 @@ func parseAnthropic(raw []byte) (*parsedRequest, error) {
 	}
 	p.Model = extractModel(p.Root, "")
 	p.Main = classifyMain(p.Model)
+	if !p.Main {
+		// Auxiliary model requests are metered but never rewritten. Avoid
+		// recursively decoding their history under the route plan lock.
+		return p, nil
+	}
 	var msgsRaw []json.RawMessage
 	if err := json.Unmarshal(p.Root["messages"], &msgsRaw); err != nil || len(msgsRaw) == 0 {
 		p.CanRewrite = false
@@ -460,6 +465,11 @@ func parseChatCompletions(raw []byte, modelHint string) (*parsedRequest, error) 
 	}
 	p.Model = extractModel(p.Root, modelHint)
 	p.Main = classifyMain(p.Model)
+	if !p.Main {
+		// Auxiliary model requests are metered but never rewritten. Avoid
+		// recursively decoding their history under the route plan lock.
+		return p, nil
+	}
 	var msgsRaw []json.RawMessage
 	if err := json.Unmarshal(p.Root["messages"], &msgsRaw); err != nil || len(msgsRaw) == 0 {
 		p.CanRewrite = false
@@ -608,6 +618,11 @@ func parseResponses(raw []byte, modelHint string) (*parsedRequest, error) {
 	}
 	p.Model = extractModel(p.Root, modelHint)
 	p.Main = classifyMain(p.Model)
+	if !p.Main {
+		// Auxiliary model requests are metered but never rewritten. Avoid
+		// recursively decoding their history under the route plan lock.
+		return p, nil
+	}
 	if rawString(p.Root, "previous_response_id") != "" {
 		p.CanRewrite = false
 		p.Reason = "incremental previous_response_id"
@@ -751,6 +766,11 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 		}
 	}
 	p.Main = classifyMain(p.Model)
+	if !p.Main {
+		// Auxiliary model requests are metered but never rewritten. Avoid
+		// recursively decoding their history under the route plan lock.
+		return p, nil
+	}
 	var contentsRaw []json.RawMessage
 	if err := json.Unmarshal(p.Root["contents"], &contentsRaw); err != nil || len(contentsRaw) == 0 {
 		p.CanRewrite = false

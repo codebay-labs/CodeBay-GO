@@ -65,6 +65,8 @@ type Reading struct {
 	Folds        int
 	StorageBytes int64
 	Health       string
+	Reason       string
+	ProxyUsage   string
 	Window       int
 
 	Input       uint64
@@ -239,19 +241,35 @@ func (e *Engine) ClearSession(sessionID string) error {
 
 // Usage returns the last main request snapshot and turn cumulative estimates.
 func (e *Engine) Usage(ctx context.Context, q UsageQuery) Reading {
-	if e.store == nil || !e.store.available() {
-		return Reading{}
-	}
-	row, ok := e.store.lastUsage(ctx, q.SessionID, q.ProviderID, q.Start, q.End)
-	var out Reading
-	if ok {
-		out.Input = uint64(max(row.Input, 0))
-		out.Output = uint64(max(row.Output, 0))
-	}
-	out.Compression, out.Recovery = e.store.usageWindowStats(ctx, q.SessionID, q.ProviderID, q.Start, q.End)
+	out := Reading{ProxyUsage: "unknown"}
 	e.mu.Lock()
 	rt := e.bySess[q.SessionID]
 	e.mu.Unlock()
+	// The provider may report prompt completion before the proxy receives
+	// EOF and persists the terminal SSE usage. Wait only for this turn's
+	// pending main exchange, not arbitrary requests or a streaming timeout.
+	var metered bool
+	if rt != nil {
+		out.Input, out.Output, out.ProxyUsage, metered = rt.readMainMeter(ctx, q)
+	}
+	if e.store == nil || !e.store.available() {
+		if out.ProxyUsage != "measured" {
+			out.ProxyUsage = "store_unavailable"
+		}
+		out.Health, out.Reason = "storage", "storage_unavailable"
+		return out
+	}
+	if !metered {
+		row, ok := e.store.lastUsage(ctx, q.SessionID, q.ProviderID, q.Start, q.End)
+		if ok && row.Input > 0 {
+			out.Input = uint64(row.Input)
+			out.Output = uint64(max(row.Output, 0))
+			out.ProxyUsage = "measured"
+		} else if ok {
+			out.ProxyUsage = "missing_sample"
+		}
+	}
+	out.Compression, out.Recovery = e.store.usageWindowStats(ctx, q.SessionID, q.ProviderID, q.Start, q.End)
 	if rt != nil {
 		rt.mu.Lock()
 		provider := rt.providerID
@@ -263,16 +281,21 @@ func (e *Engine) Usage(ctx context.Context, q UsageQuery) Reading {
 			out.StorageBytes = e.store.dirSizeLocked()
 			switch {
 			case st.Storage != "ok":
-				out.Health = "storage"
+				out.Health, out.Reason = "storage", "storage_unavailable"
 			case !st.Tools:
-				out.Health = "tools"
+				out.Health, out.Reason = "tools", "recovery_tools_unavailable"
 			case st.OverBudget:
-				out.Health = "budget"
+				out.Health, out.Reason = "budget", "over_budget"
 			case st.LastReason != "":
-				out.Health = "observe"
+				out.Health, out.Reason = "observe", builtinReason(st.LastReason)
 			default:
 				out.Health = "ok"
 			}
+			if out.ProxyUsage == "unknown" || out.ProxyUsage == "no_main_request" {
+				out.ProxyUsage = "missing_sample"
+			}
+		} else if out.ProxyUsage == "no_main_request" {
+			out.Health, out.Reason = "observe", "no_main_request"
 		}
 	}
 	return out

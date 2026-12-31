@@ -57,6 +57,8 @@ type ContextReading struct {
 	Folds        int
 	StorageBytes int64
 	Health       string
+	Reason       string
+	ProxyUsage   string
 	Window       int
 
 	Input       uint64

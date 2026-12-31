@@ -8,6 +8,7 @@ import com.codebay.chat.core.ChatRepository
 import com.codebay.chat.core.DraftImage
 import com.codebay.chat.core.JValue
 import com.codebay.chat.core.Json
+import com.codebay.chat.core.Loc
 import com.codebay.chat.core.Markdown
 import com.codebay.chat.core.MemberView
 import com.codebay.chat.core.MentionLogic
@@ -468,7 +469,7 @@ class CoreTest {
               "work_action":"member_assign","dispatch_mode":"assign_review",
               "tools":[{"name":"bash","kind":"execute","status":"completed","command":"ls -la","output":"a\nb","started_ms":10,"ended_ms":90,"saved_tokens":120,"phase_idx":1,"phase":"检查"}],
               "images":[{"mime_type":"image/png","data":"aGk="}],
-              "context":{"used":1200,"size":8000,"managed":true,"proxy_input":1300,"proxy_output":50,"compact":"compacted","after_used":300,"after_size":8000}
+              "context":{"used":1200,"size":8000,"managed":true,"proxy_input":1300,"proxy_output":50,"compact":"compacted","after_used":300,"after_size":8000,"builtin_health":"observe","builtin_reason":"unsupported_request","proxy_usage":"measured","folded_items":2,"saved_tokens":42,"storage_bytes":2048}
             }]}
         """.trimIndent()))
         val message = page.messages.single()
@@ -489,6 +490,18 @@ class CoreTest {
         assertEquals(1200L, message.context?.used)
         assertEquals(8000L, message.context?.size)
         assertEquals("compacted", message.context?.compact)
+        assertEquals("observe", message.context?.builtinHealth)
+        assertEquals("unsupported_request", message.context?.builtinReason)
+        assertEquals("measured", message.context?.proxyUsage)
+        assertEquals(2L, message.context?.foldedItems)
+        assertEquals(42L, message.context?.savedTokens)
+        assertEquals(2048L, message.context?.storageBytes)
+        assertEquals(false, ChatFormat.contextWarning(message.context!!))
+        assertTrue(ChatFormat.contextDetails(message.context!!).contains(Loc.t("本次请求格式不支持改写。", "This request format does not support rewriting.")))
+        val fallback = message.context!!.copy(proxyUsage = "missing_sample", proxyInput = 0L, proxyOutput = 0L)
+        assertEquals(1200L, ChatFormat.contextUsed(fallback))
+        assertEquals(Loc.t("客户端 ", "Client "), ChatFormat.contextSource(fallback))
+        assertTrue(ChatFormat.contextDetails(fallback).contains(Loc.t("请求未返回可识别的用量。", "Request returned no recognizable usage.")))
         assertEquals("bash", message.toolNames.single())
         assertEquals(16, ChatFormat.contextPercent(message.context!!))
         assertEquals("8.7s", ChatFormat.duration(8700))

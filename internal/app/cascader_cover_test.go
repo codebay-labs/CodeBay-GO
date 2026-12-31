@@ -158,6 +158,9 @@ func TestCatalogCoverAllowsPickingModelAndThought(t *testing.T) {
 func TestCascaderShowsSetupPromptInsteadOfSpinning(t *testing.T) {
 	t.Run("failed cover", func(t *testing.T) {
 		state := homeTestApp(t)
+		// Resolve the isolated daemon before any render-triggered worker can
+		// race TempDir cleanup or observe a subsequent test HOME.
+		wireTestRPC(t, state)
 		state.toggleAgent("codex")
 		state.coverFails = 3
 		state.coverError = "authentication required (-32000)"
@@ -192,6 +195,9 @@ func TestCascaderShowsSetupPromptInsteadOfSpinning(t *testing.T) {
 
 	t.Run("ready without models", func(t *testing.T) {
 		state := homeTestApp(t)
+		// Resolve the isolated daemon before any render-triggered worker can
+		// race TempDir cleanup or observe a subsequent test HOME.
+		wireTestRPC(t, state)
 		state.toggleAgent("codex")
 		state.ensureBlankTab()
 		tab := state.runs.Get(state.activeTab)
@@ -220,6 +226,9 @@ func TestCascaderShowsSetupPromptInsteadOfSpinning(t *testing.T) {
 		t.Cleanup(func() { coverModelLoadTimeout = oldTimeout })
 
 		state := homeTestApp(t)
+		// Resolve the isolated daemon before any render-triggered worker can
+		// race TempDir cleanup or observe a subsequent test HOME.
+		wireTestRPC(t, state)
 		state.toggleAgent("codex")
 		state.coverStartedAt = time.Now().Add(-200 * time.Millisecond)
 		state.cascaderOpen = true

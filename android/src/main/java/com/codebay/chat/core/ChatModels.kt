@@ -457,7 +457,70 @@ object ChatFormat {
     }
 
     fun contextUsed(ctx: TurnContextDto): Long =
-        if (ctx.proxyInput > 0L) ctx.proxyInput + ctx.proxyOutput else ctx.used
+        if (contextMeasured(ctx)) ctx.proxyInput + ctx.proxyOutput else ctx.used
+
+    fun contextMeasured(ctx: TurnContextDto): Boolean =
+        ctx.proxyUsage == "measured" || (ctx.proxyUsage.isEmpty() && ctx.proxyInput > 0L)
+
+    fun contextSource(ctx: TurnContextDto): String = if (contextMeasured(ctx)) Loc.t("实测 ", "Measured ")
+        else Loc.t("客户端 ", "Client ")
+
+    fun contextWarning(ctx: TurnContextDto): Boolean =
+        ctx.builtinHealth in setOf("budget", "storage", "tools")
+
+    fun contextDetails(ctx: TurnContextDto): String = buildString {
+        val pct = contextPercent(ctx)
+        append(contextSource(ctx))
+        append(Loc.t("上下文 $pct% (${tokenCount(contextUsed(ctx))} / ${tokenCount(ctx.size)} tokens，模型有效窗口)",
+            "Context $pct% (${tokenCount(contextUsed(ctx))} / ${tokenCount(ctx.size)} tokens, effective model window)"))
+        append("\n")
+        if (contextMeasured(ctx)) {
+            append(Loc.t("代理实际输入 ${ctx.proxyInput}，输出 ${ctx.proxyOutput}。客户端记录 ${ctx.used} tokens。",
+                "Proxy input ${ctx.proxyInput}, output ${ctx.proxyOutput}. Client history ${ctx.used} tokens."))
+        } else if (ctx.managed || ctx.proxyUsage.isNotEmpty()) {
+            append(Loc.t("本轮缺少代理用量，仅显示客户端记录。", "No proxy sample for this turn. Showing client history."))
+            append(when (ctx.proxyUsage) {
+                "no_main_request" -> Loc.t("未观察到主模型请求。", " No main model request observed.")
+                "missing_sample" -> Loc.t("请求未返回可识别的用量。", " Request returned no recognizable usage.")
+                "store_unavailable" -> Loc.t("代理用量存储不可用。", " Proxy usage store unavailable.")
+                else -> ""
+            })
+        } else {
+            append(Loc.t("客户端记录。", "Client record."))
+        }
+        if (ctx.managed) {
+            append("\n")
+            append(Loc.t("内置引擎可管理更长历史，不扩大模型有效窗口。", "The built-in engine can manage longer history; it does not enlarge the effective model window."))
+        }
+        if (ctx.builtinHealth.isNotEmpty()) {
+            val storage = String.format(java.util.Locale.ROOT, "%.1f", ctx.storageBytes / 1048576.0)
+            append("\n")
+            append(Loc.t("内置引擎：末次请求折叠 ${ctx.foldedItems} 项，本轮累计预计节省 ${ctx.savedTokens} tokens。引擎存储占用 $storage MiB。",
+                "Built-in engine: last request folded ${ctx.foldedItems} items. Estimated turn savings: ${ctx.savedTokens} tokens. Engine storage: $storage MiB."))
+            val reason = when (ctx.builtinReason) {
+                "unknown_window" -> Loc.t("尚未确认模型有效窗口。", "Effective model window has not been confirmed.")
+                "unsupported_request" -> Loc.t("本次请求格式不支持改写。", "This request format does not support rewriting.")
+                "unparsable_request" -> Loc.t("无法解析本次请求格式。", "The request format could not be parsed.")
+                "recovery_tools_unavailable" -> Loc.t("恢复工具不可用，已暂停新增折叠。", "Recovery tools unavailable. New folds paused.")
+                "reserve_exceeds_window" -> Loc.t("预留输出预算超过模型窗口。", "Reserved output budget exceeds the model window.")
+                "storage_unavailable" -> Loc.t("存储不足或写入失败，下次请求会重试。", "Storage is full or unavailable. Retrying on the next request.")
+                "over_budget" -> Loc.t("折叠后仍超过预估输入预算。", "Still above estimated input budget after folding.")
+                "plan_conflict" -> Loc.t("折叠计划冲突，本次保留原始请求。", "Folding plan conflicted. Original request retained.")
+                "no_main_request" -> Loc.t("本轮未观察到可识别的主模型请求。", "No identifiable main model request this turn.")
+                else -> ""
+            }
+            val status = when (ctx.builtinHealth) {
+                "observe" -> Loc.t("仅观察，未执行改写。", "Observing only. No request rewrite.") +
+                    reason.ifEmpty { Loc.t("原因未上报。", "Reason not reported.") }
+                "budget" -> reason.ifEmpty { Loc.t("折叠后仍超出预估输入预算。", "Still above estimated input budget.") }
+                "storage" -> reason.ifEmpty { Loc.t("存储不足或写入失败，下次请求会重试。", "Storage is full or unavailable. Retrying on the next request.") }
+                "tools" -> reason.ifEmpty { Loc.t("恢复工具不可用，已暂停新增折叠。", "Recovery tools unavailable. New folds paused.") }
+                "missing" -> Loc.t("未收到本轮内置引擎状态。", "No built-in status for this turn.")
+                else -> reason
+            }
+            if (status.isNotEmpty()) append("\n$status")
+        }
+    }
 
     fun contextPercent(ctx: TurnContextDto): Int {
         if (ctx.size <= 0L) return 0

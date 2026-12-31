@@ -1354,7 +1354,7 @@ func (a *App) channelMemberStatusCard(ch channels.Channel, top channels.Topic, m
 				}
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(t("上下文用量", "Context usage")).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.NoShrink(true))
+				ui.Text(t("客户端上下文", "Client context")).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.NoShrink(true))
 				ui.Text(usageVal).Style(s.FontSize(metaFont), s.TextColor(usageInk), s.Grow(1), s.MinWidth(0), s.TextAlign(s.End), s.SingleLine(true), s.Ellipsis("…")).Tooltip(usageVal)
 			})
 		}

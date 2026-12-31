@@ -1330,9 +1330,8 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 						}
 					})
 					var usageText string
-					source := ""
+					source := t("客户端 ", "Client ")
 					if mem.BillionContext {
-						source = t("ACP ", "ACP ")
 						if last := latestMeasuredContext(a.channels.messages[top.ID], mem.ID); last != nil {
 							snap.UsageUsed, snap.UsageSize = last.WindowUsed(), last.Size
 							source = t("上轮实测 ", "Last measured ")
@@ -1347,7 +1346,7 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 							pct = 1
 						}
 						usageText = fmt.Sprintf("%s / %s (%.0f%%)", formatTokenCount(snap.UsageUsed), formatTokenCount(snap.UsageSize), pct*100)
-						if mem.BillionContext && source == "ACP " {
+						if mem.BillionContext && source == t("客户端 ", "Client ") {
 							usageTint = p.Muted
 						} else if pct >= 0.90 {
 							usageTint = p.Red

@@ -224,29 +224,25 @@ private fun toolGroupSummary(tools: List<ToolDto>): List<String> {
 fun ContextBadge(ctx: TurnContextDto) {
     val palette = LocalPalette.current
     val pct = ChatFormat.contextPercent(ctx)
-    val used = ChatFormat.contextUsed(ctx)
     var ringPct = pct.toFloat()
     var ink = when {
         pct >= 90 -> palette.red
         pct >= 75 -> palette.warning
         else -> palette.text3
     }
-    var prefix = ""
-    if (ctx.proxyInput > 0L) prefix = Loc.t("实测 ", "Measured ")
-    else if (ctx.managed) {
-        prefix = "ACP "
-        ink = palette.text3
-    }
+    var prefix = ChatFormat.contextSource(ctx)
+    if (ChatFormat.contextWarning(ctx) && pct < 90) ink = palette.warning
     var extra = ""
     when (ctx.compact) {
         "compacted" -> if (ctx.afterSize > 0L) {
             ringPct = 100f * ctx.afterUsed / ctx.afterSize
             ink = palette.green
-            val pct0 = pct
+            prefix = Loc.t("客户端 ", "Client ")
+            val pct0 = (100.0 * ctx.used / ctx.size).toInt()
             val pct1 = ringPct.toInt()
             extra = "\n" + Loc.t(
-                "已自动压缩：$pct0% → $pct1%（${ChatFormat.tokenCount(ctx.used)} → ${ChatFormat.tokenCount(ctx.afterUsed)} / ${ChatFormat.tokenCount(ctx.afterSize)} tokens）",
-                "Auto-compacted: $pct0% → $pct1% (${ChatFormat.tokenCount(ctx.used)} → ${ChatFormat.tokenCount(ctx.afterUsed)} / ${ChatFormat.tokenCount(ctx.afterSize)} tokens)",
+                "已自动压缩（客户端记录）：$pct0% → $pct1%（${ChatFormat.tokenCount(ctx.used)} → ${ChatFormat.tokenCount(ctx.afterUsed)} / ${ChatFormat.tokenCount(ctx.afterSize)} tokens）",
+                "Auto-compacted (client record): $pct0% → $pct1% (${ChatFormat.tokenCount(ctx.used)} → ${ChatFormat.tokenCount(ctx.afterUsed)} / ${ChatFormat.tokenCount(ctx.afterSize)} tokens)",
             )
         }
         "sent" -> extra = "\n" + Loc.t("已发送 /compact，尚未确认用量下降", "/compact sent. No reduction reported yet.")
@@ -257,19 +253,7 @@ fun ContextBadge(ctx: TurnContextDto) {
         }
     }
     val label = prefix + Loc.t("上下文 ", "Context ") + "${ringPct.toInt()}%"
-    val details = buildString {
-        append(Loc.t("上下文 ", "Context "))
-        append("${pct}% (${ChatFormat.tokenCount(used)} / ${ChatFormat.tokenCount(ctx.size)} tokens)")
-        if (ctx.proxyInput > 0L) {
-            append("\n")
-            append(Loc.t("代理实际输入 ${ctx.proxyInput}，输出 ${ctx.proxyOutput}。客户端记录 ${ctx.used} tokens。",
-                "Proxy input ${ctx.proxyInput}, output ${ctx.proxyOutput}. Client history ${ctx.used} tokens."))
-        } else if (ctx.managed) {
-            append("\n")
-            append(Loc.t("本轮缺少代理用量，仅显示客户端记录。", "No proxy sample for this turn. Showing client history."))
-        }
-        append(extra)
-    }
+    val details = ChatFormat.contextDetails(ctx) + extra
     var visible by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -298,7 +282,7 @@ fun ContextBadge(ctx: TurnContextDto) {
                     )
                 }
             }
-            AppText("${ringPct.toInt()}%", color = ink, size = 10.5.sp, maxLines = 1)
+            AppText(prefix + "${ringPct.toInt()}%", color = ink, size = 10.5.sp, maxLines = 1)
         }
         DropdownMenu(
             expanded = visible,
@@ -309,7 +293,7 @@ fun ContextBadge(ctx: TurnContextDto) {
             shadowElevation = 6.dp,
         ) {
             AppText(
-                prefix + details, color = palette.text, size = 13.sp, lineHeight = 19.sp,
+                details, color = palette.text, size = 13.sp, lineHeight = 19.sp,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
             )
         }

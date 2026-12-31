@@ -233,6 +233,12 @@ internal data class WireMobileContextUsage(
     val `compact`: String?,
     val `after_used`: Long?,
     val `after_size`: Long?,
+    val `builtin_health`: String?,
+    val `builtin_reason`: String?,
+    val `proxy_usage`: String?,
+    val `folded_items`: Long?,
+    val `saved_tokens`: Long?,
+    val `storage_bytes`: Long?,
 ) {
     companion object {
         fun decode(value: JValue): WireMobileContextUsage {
@@ -246,6 +252,12 @@ internal data class WireMobileContextUsage(
                 (obj.get("compact") as? JValue.Str)?.value,
                 (obj.get("after_used") as? JValue.Num)?.longOrNull(),
                 (obj.get("after_size") as? JValue.Num)?.longOrNull(),
+                (obj.get("builtin_health") as? JValue.Str)?.value,
+                (obj.get("builtin_reason") as? JValue.Str)?.value,
+                (obj.get("proxy_usage") as? JValue.Str)?.value,
+                (obj.get("folded_items") as? JValue.Num)?.longOrNull(),
+                (obj.get("saved_tokens") as? JValue.Num)?.longOrNull(),
+                (obj.get("storage_bytes") as? JValue.Num)?.longOrNull(),
             )
         }
     }

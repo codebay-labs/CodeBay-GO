@@ -46,7 +46,10 @@ func TestChannelIdleProgressAndApproval(t *testing.T) {
 		time.Sleep(channelIdleTimeout - time.Second)
 		s.onUpdate(sess, acp.Update{SessionUpdate: "usage_update"})
 		synctest.Wait()
-		if sess.closed {
+		sess.mu.Lock()
+		closed := sess.closed
+		sess.mu.Unlock()
+		if closed {
 			t.Fatal("early timeout")
 		}
 		time.Sleep(time.Second)

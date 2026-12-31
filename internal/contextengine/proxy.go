@@ -72,6 +72,9 @@ func removeSocket(path string) error {
 // The returned needAbort reports an upstream stream error after headers were
 // sent: direct callers abort the connection while MITM callers close it.
 func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, meta *prepareResult, publicOnly bool) (needAbort bool) {
+	meter := rt.beginMainMeter(meta)
+	var sample usageSample
+	defer func() { rt.finishMainMeter(meter, sample) }()
 	start := meta.At
 	if start.IsZero() {
 		start = time.Now()
@@ -103,6 +106,12 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 			upReq.Header.Add(k, v)
 		}
 	}
+	// The transport relays upstream bytes without automatic decompression.
+	// Negotiate identity for metered responses when the downstream client
+	// permits it, otherwise compression can hide otherwise valid SSE usage.
+	if !meta.SkipMeter && meta.Main && acceptsIdentity(strings.Join(upReq.Header.Values("Accept-Encoding"), ",")) {
+		upReq.Header.Set("Accept-Encoding", "identity")
+	}
 	if parsed, err := url.Parse(target); err == nil && parsed.Host != "" {
 		upReq.Host = parsed.Host
 	}
@@ -111,9 +120,33 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 	if publicOnly {
 		client = rt.engine.publicHTTPClient()
 	}
+	upstreamStarted := time.Now()
+	var headersAt, firstByteAt time.Duration
+	var outcome = "complete"
+	reportTiming := func(outcome string) {
+		if meta.SkipMeter {
+			return
+		}
+		// Report startup latency only when it warrants investigation. Never log
+		// URLs, headers, model input, response content, or raw session identifiers.
+		if outcome != "first_byte" || meta.BodyRead+meta.PrepareWait+meta.PrepareTime+max(headersAt, firstByteAt) >= 2*time.Second {
+			log.Printf("context-engine timing: session=%s request=%s body_ms=%d plan_wait_ms=%d prepare_ms=%d upstream_headers_ms=%d upstream_first_byte_ms=%d outcome=%s",
+				shortHash(rt.sessionID, 12), shortHash(meta.RequestID, 12), meta.BodyRead.Milliseconds(), meta.PrepareWait.Milliseconds(), meta.PrepareTime.Milliseconds(), headersAt.Milliseconds(), firstByteAt.Milliseconds(), outcome)
+		}
+	}
+	defer func() {
+		if outcome != "complete" {
+			reportTiming(outcome)
+		} else if firstByteAt == 0 {
+			reportTiming("empty_body")
+		}
+	}()
 	resp, err := client.Do(upReq)
+	headersAt = time.Since(upstreamStarted)
 	if err != nil {
+		outcome = "upstream_error"
 		if r.Context().Err() != nil || reqCtx.Err() != nil {
+			outcome = "cancelled"
 			return true
 		}
 		logContextProxyFailure("upstream", http.StatusBadGateway, err)
@@ -160,7 +193,9 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 		if n > 0 {
 			if firstBody {
 				firstBody = false
+				firstByteAt = time.Since(upstreamStarted)
 				ttftMs = int(time.Since(start).Milliseconds())
+				reportTiming("first_byte")
 			}
 			chunk := buf[:n]
 			if !meta.SkipMeter && isSSE {
@@ -192,18 +227,27 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 		}
 	}
 
+	if reqCtx.Err() != nil || r.Context().Err() != nil {
+		outcome = "cancelled"
+	}
 	if isSSE {
 		parser.finish()
 	}
-	var sample usageSample
 	if isSSE {
 		sample = parser.sample
 	} else if !jsonOverflow && jsonBuf.Len() > 0 {
 		sample = usageSample{proto: meta.Protocol}
 		absorbJSON(jsonBuf.Bytes(), &sample)
 	}
+	if !meta.SkipMeter && meta.Main && sample.input <= 0 {
+		encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding"))
+		log.Printf("context-engine metering: session=%s request=%s status=%d sse=%t encoded=%t capture_limited=%t usage_found=%t", shortHash(rt.sessionID, 12), shortHash(meta.RequestID, 12), resp.StatusCode, isSSE, encoding != "" && !strings.EqualFold(encoding, "identity"), jsonOverflow, sample.found)
+	}
 	rt.recordUsage(meta, sample, ttftMs, time.Now())
 	if upstreamErr {
+		if outcome != "cancelled" {
+			outcome = "stream_error"
+		}
 		return true
 	}
 	return false
@@ -725,7 +769,9 @@ func (e *Engine) handleMITMConn(conn net.Conn) {
 		_, _ = io.WriteString(tlsConn, "HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
+	readStarted := time.Now()
 	body, err := readBodyLimit(inner.Body, 64<<20)
+	readTime := time.Since(readStarted)
 	if err != nil {
 		_, _ = io.WriteString(tlsConn, "HTTP/1.1 413 Request Entity Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		return
@@ -734,6 +780,7 @@ func (e *Engine) handleMITMConn(conn net.Conn) {
 	// requests, and native compaction) retain the exact body and do not
 	// enter folding, retrieval or usage accounting.
 	meta := rt.requestMeta(inner, path, protocolForRequest(rt.protocol, path), body)
+	meta.BodyRead = readTime
 	rw := newRawResponseWriter(tlsConn, method)
 	aborted := rt.forward(rw, inner, target, meta, rt.mitmPublicOnly(hostport))
 	rw.finish(!aborted)

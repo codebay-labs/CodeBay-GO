@@ -1309,6 +1309,12 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		images = append(images, msg.Images...)
 		maxSeen = max(maxSeen, msg.ID)
 	}
+	// A warm session with a confirmed channel MCP can recover the exact
+	// source report by ID. Never abbreviate the user root or a full dispatch.
+	canReadRelay := mcpAttached && !includeRoster && !reset && !replay && ch.Collaboration.SharedChatEnabled()
+	for i := range filtered {
+		filtered[i] = shortenRelayReport(w, work, filtered[i], canReadRelay)
+	}
 	filtered = boundedTurnHistory(filtered, work)
 	if skipped[w.GoalID] {
 		w.GoalID, w.Goal = 0, ""

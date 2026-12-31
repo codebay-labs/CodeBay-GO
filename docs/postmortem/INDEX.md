@@ -40,3 +40,4 @@
 | [034](034-ssh-read-data-plane.md) | 基础文件/Git 读取被远端 daemon 部署阻塞 | `ssh-remote`、`git`、`mygo-ui` | `internal/hostrouter`、`internal/files`、`internal/gitapi`、`internal/app` | 本机授权、共享 SSH 连接、闭集只读分流，有界取消；写入与运行态单一 daemon 协调 |
 | [035](035-ssh-checking-stale-clock.md) | SSH checking 耗时不增长及控制通道失败 | `ssh-remote`、`mygo-ui` | `internal/hostrouter`、`internal/app` | 真实 attempt 时间和实例 epoch、终态过滤；SSH master 活性不等于 channel 可用，单次有界探测保留诊断 |
 | [036](036-component-upload-failure-and-budget.md) | 远端组件校验失败被误判为需要重传 | `ssh-remote` | `internal/hostrouter`、`internal/app` | hash异常不上传、单次上传后验证、独立有界升级预算与准确进度 |
+| [037](037-cascader-fixture-home-lifecycle.md) | 模型选择器测试后台 RPC 与临时 HOME 清理竞态 | `mygo-ui`、`ci-flaky` | `internal/app/cascader_cover_test.go` | 渲染前显式绑定隔离测试 daemon，保留所有界面断言与重复回归 |

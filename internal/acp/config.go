@@ -276,6 +276,8 @@ type TurnContext struct {
 	ProxyInput    uint64 `json:"proxy_input,omitempty"`
 	ProxyOutput   uint64 `json:"proxy_output,omitempty"`
 	BuiltinHealth string `json:"builtin_health,omitempty"`
+	BuiltinReason string `json:"builtin_reason,omitempty"`
+	ProxyUsage    string `json:"proxy_usage,omitempty"`
 	FoldedItems   int    `json:"folded_items,omitempty"`
 	SavedTokens   int    `json:"saved_tokens,omitempty"`
 	StorageBytes  int64  `json:"storage_bytes,omitempty"`
@@ -288,7 +290,7 @@ type TurnContext struct {
 
 // WindowUsed is the occupied window, independent of cumulative turn costs.
 func (u TurnContext) WindowUsed() uint64 {
-	if u.ProxyInput > 0 {
+	if u.ProxyUsage == "measured" || (u.ProxyUsage == "" && u.ProxyInput > 0) {
 		return u.ProxyInput + u.ProxyOutput
 	}
 	return u.Used

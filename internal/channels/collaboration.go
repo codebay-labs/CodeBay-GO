@@ -101,6 +101,52 @@ func (w Workspace) stopped(root int64) bool {
 	return false
 }
 
+// dispatchTaskInDelta only recognizes the exact wire format emitted by
+// structured dispatch. Never normalize task text: case, punctuation, numbers,
+// line breaks and code may carry requirements.
+func dispatchTaskInDelta(r WorkTurn, delta []Message) bool {
+	task := strings.TrimSpace(r.Task)
+	if task == "" || r.Trigger <= 0 {
+		return false
+	}
+	for _, msg := range delta {
+		if msg.ID != r.Trigger || msg.SenderType != SenderMember {
+			continue
+		}
+		text := strings.TrimSpace(msg.Text)
+		return text == task || (r.Author != "" && text == r.Author+" · "+task)
+	}
+	return false
+}
+
+// shortenRelayReport limits only the narrative attached to an explicit
+// assignment. The root user request and full structured assignment remain
+// authoritative; reports without a separately recoverable assignment stay
+// inline. A changed/new session cannot assume the channel MCP is attached.
+func shortenRelayReport(w Workspace, r WorkTurn, msg Message, canRead bool) Message {
+	if !canRead || msg.ID == r.Root || msg.ID != r.Trigger || msg.SenderType != SenderMember || msg.Status != MessageDone || len(msg.Images) > 0 || utf8.RuneCountInString(msg.Text) <= 2400 {
+		return msg
+	}
+	parent := w.Turn(msg.ID)
+	if parent.Status != MessageDone || parent.Action != "" || parent.Verdict != "" || parent.Stop != "" || len(parent.Notes) > 0 || parent.PatchID != 0 || parent.Reference != 0 || parent.RepeatOf != 0 {
+		return msg
+	}
+	assigned := false
+	for _, request := range parent.Requests {
+		if request.Member == r.Member && request.Text == r.Task && strings.TrimSpace(request.Text) != "" {
+			assigned = true
+			break
+		}
+	}
+	if !assigned || dispatchTaskInDelta(r, []Message{msg}) {
+		return msg
+	}
+	// Keep a deterministic excerpt rather than inventing a summary; the full
+	// original remains in the topic and is available even after acknowledgement.
+	msg.Text = handoffExcerpt(msg.Text, 1200) + fmt.Sprintf("\n[上游长报告仅摘录。完整原文可用 channel_messages(mode=get,id=%d) 查看。下方/工作区完整派发任务和用户原话仍有效。若任务依赖报告中的约束、决定、证据、命令、参数或文件等细节，执行前必须读取原文。]", msg.ID)
+	return msg
+}
+
 func (w Workspace) context(ch Channel, r WorkTurn, delta []Message, mcpAttached, includeProtocol bool) string {
 	included := map[int64]bool{}
 	for _, msg := range delta {
@@ -109,6 +155,10 @@ func (w Workspace) context(ch Channel, r WorkTurn, delta []Message, mcpAttached,
 	task := r.Task
 	if r.Trigger == r.Root {
 		task = "按本轮用户原话处理"
+	} else if utf8.RuneCountInString(task) > 180 && dispatchTaskInDelta(r, delta) {
+		// Structured dispatch publications contain the full task after the
+		// target label. Refer to that exact copy instead of appending it twice.
+		task = fmt.Sprintf("按下方 #%d 的完整派发任务执行", r.Trigger)
 	}
 	var b strings.Builder
 	if includeProtocol {

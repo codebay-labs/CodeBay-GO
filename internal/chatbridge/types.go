@@ -64,14 +64,20 @@ type Image struct {
 
 // ContextUsage is the numeric token-window snapshot of one reply turn.
 type ContextUsage struct {
-	Used        uint64 `json:"used"`
-	Size        uint64 `json:"size"`
-	Managed     bool   `json:"managed,omitempty"`
-	ProxyInput  uint64 `json:"proxy_input,omitempty"`
-	ProxyOutput uint64 `json:"proxy_output,omitempty"`
-	Compact     string `json:"compact,omitempty"`
-	AfterUsed   uint64 `json:"after_used,omitempty"`
-	AfterSize   uint64 `json:"after_size,omitempty"`
+	Used          uint64 `json:"used"`
+	Size          uint64 `json:"size"`
+	Managed       bool   `json:"managed,omitempty"`
+	ProxyInput    uint64 `json:"proxy_input,omitempty"`
+	ProxyOutput   uint64 `json:"proxy_output,omitempty"`
+	Compact       string `json:"compact,omitempty"`
+	AfterUsed     uint64 `json:"after_used,omitempty"`
+	AfterSize     uint64 `json:"after_size,omitempty"`
+	BuiltinHealth string `json:"builtin_health,omitempty"`
+	BuiltinReason string `json:"builtin_reason,omitempty"`
+	ProxyUsage    string `json:"proxy_usage,omitempty"`
+	FoldedItems   int    `json:"folded_items,omitempty"`
+	SavedTokens   int    `json:"saved_tokens,omitempty"`
+	StorageBytes  int64  `json:"storage_bytes,omitempty"`
 }
 
 // Message is the public message shape. Only whitelisted fields are exposed.

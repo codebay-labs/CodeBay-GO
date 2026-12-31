@@ -51,52 +51,16 @@ import com.codebay.chat.core.Screen
 import kotlin.math.roundToInt
 
 @Composable
-internal fun InkHeader() {
-    val palette = LocalPalette.current
-    val resources = LocalContext.current.resources
-    val id = if (palette.dark) R.drawable.ink_dark else R.drawable.ink_light
-    val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, id) {
-        value = null
-        value = withContext(Dispatchers.Default) {
-            BitmapFactory.decodeResource(resources, id, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
-        }
-    }
-    image?.let { art ->
-        Box(Modifier.fillMaxWidth().height(108.dp)) {
-            Image(
-                art, null, Modifier.matchParentSize(),
-                contentScale = ContentScale.Crop,
-                alpha = if (palette.dark) 0.16f else 0.11f,
-            )
-            Box(
-                Modifier.matchParentSize().background(
-                    Brush.verticalGradient(0f to palette.bg, 0.25f to Color.Transparent, 1f to palette.bg),
-                ),
-            )
-        }
-    }
-}
-
-@Composable
-private fun Modifier.glass(elevation: Dp): Modifier {
+private fun Modifier.nightSurface(): Modifier {
     val p = LocalPalette.current
-    val rim = Color.White.copy(alpha = if (p.dark) 0.14f else 0.92f)
-    return dropShadow(
-        CircleShape,
-        Shadow(radius = elevation * 2, color = Color.Black.copy(alpha = 0.11f), offset = DpOffset(0.dp, elevation / 2)),
-    )
-        .background(
-            Brush.verticalGradient(listOf(p.surface.copy(alpha = 0.96f), p.surface2.copy(alpha = 0.48f))),
-            CircleShape,
-        )
-        .border(1.dp, rim, CircleShape)
+    return background(p.surface, CircleShape)
 }
 
 @Composable
 internal fun GlassAction(icon: String, busy: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val palette = LocalPalette.current
     Box(modifier.size(44.dp).clip(CircleShape).tap(onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(38.dp).glass(2.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(38.dp).nightSurface(), contentAlignment = Alignment.Center) {
             if (busy) {
                 androidx.compose.material3.CircularProgressIndicator(
                     Modifier.size(18.dp).testTag("inbox-refresh"), color = palette.primary, strokeWidth = 2.dp,
@@ -116,8 +80,8 @@ internal fun GlassNavButton(
     tint: Color = LocalPalette.current.text,
     filled: Boolean = false,
     enabled: Boolean = true,
-    size: Dp = 40.dp,
-    iconSize: Dp = 19.dp,
+    size: Dp = 39.dp,
+    iconSize: Dp = 22.dp,
     contentDescription: String? = null,
 ) {
     val palette = LocalPalette.current
@@ -134,10 +98,9 @@ internal fun GlassNavButton(
         val surface = if (filled) {
             Modifier
                 .matchParentSize()
-                .background(Brush.verticalGradient(listOf(Color(0xFF1594FF), palette.primary)), CircleShape)
-                .border(1.dp, palette.primary, CircleShape)
+                .background(palette.primary, CircleShape)
         } else {
-            Modifier.matchParentSize().glass(2.dp)
+            Modifier.matchParentSize().nightSurface()
         }
         Box(surface, contentAlignment = Alignment.Center) {
             UiIcon(
@@ -174,8 +137,7 @@ internal fun GlassSaveButton(
         Box(
             Modifier
                 .matchParentSize()
-                .background(Brush.verticalGradient(listOf(Color(0xFF1594FF), palette.primary)), CircleShape)
-                .border(1.dp, palette.primary, CircleShape),
+                .background(palette.primary, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             if (busy) {
@@ -220,9 +182,9 @@ internal fun TabBar(state: ChatUiState, vm: ChatViewModel) {
         if (drag == null) spring(dampingRatio = 0.84f, stiffness = 480f) else snap(),
         label = "Tab position",
     )
-    Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier.widthIn(max = 480.dp).fillMaxWidth().glass(7.dp).padding(4.dp)
+    Box(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, top = 5.dp, bottom = 11.dp), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(
+            Modifier.widthIn(max = 480.dp).fillMaxWidth().nightSurface().padding(5.dp)
                 .testTag("tab-bar").selectableGroup()
                 .pointerInput(vm, rtl) {
                     detectHorizontalDragGestures(
@@ -239,18 +201,21 @@ internal fun TabBar(state: ChatUiState, vm: ChatViewModel) {
                     }
                 },
         ) {
+            val lens = minOf(105.dp, maxWidth / 3)
+            val inactive = minOf(80.dp, (maxWidth - lens) / 2)
+            val gap = (maxWidth - lens - inactive * 2) / 3
             Box(Modifier.matchParentSize()) {
                 Box(
-                    Modifier.fillMaxHeight().fillMaxWidth(1f / tabs.size)
+                    Modifier.fillMaxHeight().width(lens)
                         .graphicsLayer {
-                            translationX = position * size.width * if (rtl) -1f else 1f
+                            translationX = (gap.toPx() / 2f + position * (inactive + gap).toPx()) * if (rtl) -1f else 1f
                             scaleY = if (drag == null) 1f else 1.06f
                         }
                         .testTag("tab-lens")
-                        .background(palette.text.copy(alpha = if (palette.dark) 0.14f else 0.07f), CircleShape),
+                        .background(palette.primary, CircleShape),
                 )
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceAround) {
                 tabs.forEachIndexed { index, tab ->
                     val selected = index == active
                     val source = remember { MutableInteractionSource() }
@@ -258,32 +223,34 @@ internal fun TabBar(state: ChatUiState, vm: ChatViewModel) {
                     val scale by animateFloatAsState(
                         if (pressed) 0.90f else 1f, spring(0.72f, 750f), label = "Tab press",
                     )
-                    val tint by animateColorAsState(if (selected) palette.primary else palette.text, label = "Tab tint")
-                    Column(
-                        Modifier.weight(1f).heightIn(min = 54.dp).testTag("tab-${tab.key}")
-                            .selectable(selected, source, null, role = Role.Tab) { select(index) }
-                            .graphicsLayer { scaleX = scale; scaleY = scale }
-                            .padding(vertical = 5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
+                    val tint by animateColorAsState(if (selected) palette.onPrimary else palette.text2, label = "Tab tint")
+                    val tabModifier = Modifier.width(if (selected) lens else inactive).heightIn(min = 43.dp).testTag("tab-${tab.key}")
+                        .selectable(selected, source, null, role = Role.Tab) { select(index) }
+                        .graphicsLayer { scaleX = scale; scaleY = scale }
+                        .padding(vertical = 3.dp)
+                    val glyph: @Composable () -> Unit = {
                         Box {
-                            UiIcon(if (selected) "${tab.icon}-filled" else tab.icon, 24.dp, tint, strokeWidth = 1.65f)
-                            if (tab.screen == Screen.Home && total > 0) {
-                                UnreadBadge(
-                                    count = total,
-                                    size = 16.dp,
-                                    fontSize = 10.sp,
-                                    background = palette.red,
-                                    contentColor = Color.White,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 10.dp, y = (-3).dp)
-                                        .testTag("unread-badge-tab"),
-                                )
+                            UiIcon(tab.icon, 22.dp, tint, strokeWidth = 1.65f)
+                            if (!selected && tab.screen == Screen.Home && total > 0) {
+                                UnreadBadge(total, size = 16.dp, fontSize = 10.sp, background = if (selected) palette.onPrimary else palette.primary, contentColor = if (selected) palette.primary else palette.onPrimary,
+                                    modifier = Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-3).dp).testTag("unread-badge-tab"))
                             }
                         }
-                        AppText(tab.label, color = tint, size = 11.sp, weight = FontWeight.Medium, maxLines = 1)
+                    }
+                    if (selected) {
+                        Row(tabModifier, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                            glyph()
+                            AppText(tab.label, color = tint, size = 11.sp, weight = FontWeight.Bold, maxLines = 1)
+                            if (tab.screen == Screen.Home && total > 0) {
+                                UnreadBadge(total, size = 15.dp, fontSize = 9.sp, background = palette.onPrimary, contentColor = palette.primary,
+                                    modifier = Modifier.testTag("unread-badge-tab"))
+                            }
+                        }
+                    } else {
+                        Column(tabModifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            glyph()
+                            AppText(tab.label, color = tint, size = 11.sp, weight = FontWeight.Medium, maxLines = 1)
+                        }
                     }
                 }
             }

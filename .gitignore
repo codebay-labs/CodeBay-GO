@@ -8,6 +8,7 @@ dist/
 !internal/app/assets/menubaricon*@2x.png
 !docs/images/*.png
 !android/src/main/res/drawable-nodpi/launcher_foreground.png
+!android/src/main/res/drawable/night_avatar_*.png
 /codebay
 /codebayd
 /codebayctl

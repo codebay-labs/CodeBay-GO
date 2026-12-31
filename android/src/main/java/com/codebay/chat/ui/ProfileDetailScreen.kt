@@ -54,7 +54,7 @@ fun ProfileDetailScreen(state: ChatUiState, vm: ChatViewModel) {
     Box(Modifier.fillMaxSize().background(palette.grouped).testTag("screen-profile-detail")) {
         Column(Modifier.fillMaxSize()) {
             NavBar(
-                title = Loc.t("机器人档案", "Bot profile"),
+                title = Loc.t("成员资料", "Member profile"),
                 subtitle = "",
                 onBack = vm::goBack,
                 onMenu = { if (profile != null) menuOpen = true },
@@ -101,144 +101,18 @@ fun ProfileDetailScreen(state: ChatUiState, vm: ChatViewModel) {
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(bottom = 28.dp),
                 ) {
-                    // Identity card.
                     item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(palette.surface)
-                                .border(1.dp, palette.hairline, RoundedCornerShape(18.dp))
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                Avatar("dm", avatarModel.key, 56.dp, state, modelOverride = avatarModel)
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    AppText(
-                                        profile.name,
-                                        color = palette.text,
-                                        size = 19.sp,
-                                        weight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (profile.handle.isNotEmpty()) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            UiIcon("lock", 12.dp, palette.text3)
-                                            AppText(
-                                                "@${profile.handle}",
-                                                color = palette.text3,
-                                                size = 12.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                            )
-                                        }
-                                    }
-                                    AppText(
-                                        listOf(
-                                            MemberConstants.envLabel(profile.remote),
-                                            MemberConstants.engineName(profile.agentKind),
-                                            MemberConstants.memberKindLabel(profile.kind),
-                                        ).joinToString(" · "),
-                                        color = palette.text2,
-                                        size = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(42.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(palette.primary)
-                                        .tap(enabled = !mgmt.busy) { actions.openDmByProfile(profile.id) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AppText(
-                                        if (dmMember != null) Loc.t("打开私聊", "Open DM") else Loc.t("发私聊", "Message"),
-                                        color = palette.onPrimary,
-                                        size = 14.5.sp,
-                                        weight = FontWeight.SemiBold,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(42.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(palette.surface2)
-                                        .testTag("profile-detail-edit")
-                                        .tap { actions.openEditProfile(profile, state.screen) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AppText(Loc.t("编辑", "Edit"), color = palette.text, size = 14.5.sp, weight = FontWeight.SemiBold)
-                                }
-                            }
+                        Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, top = 22.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Avatar("dm", avatarModel.key, 84.dp, state, modelOverride = avatarModel)
+                            AppText(profile.name, size = 22.sp, weight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+                            AppText(profile.role.ifBlank { MemberConstants.engineName(profile.agentKind) }, size = 15.sp, color = palette.text, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
+                            if (profile.handle.isNotEmpty()) AppText("@${profile.handle}", color = palette.text2, size = 12.sp, modifier = Modifier.padding(top = 5.dp))
+                            PrimaryButton(if (dmMember != null) Loc.t("打开私聊", "Open DM") else Loc.t("发起私聊", "Start DM"), { actions.openDmByProfile(profile.id) }, modifier = Modifier.fillMaxWidth().padding(top = 24.dp), enabled = !mgmt.busy)
                         }
-                    }
-
-                    // Config summary card.
-                    item {
-                        SectionLabel(Loc.t("配置摘要", "Configuration"))
                         ListCard {
-                            ProfileInfoRow(Loc.t("工作目录", "Working dir"), profile.workDir.ifEmpty { "—" }, mono = true)
-                            HLine(modifier = Modifier.padding(start = 14.dp))
-                            ProfileInfoRow(Loc.t("模型与推理", "Model & effort"), modelText, mono = true)
-                            HLine(modifier = Modifier.padding(start = 14.dp))
-                            ProfileInfoRow(Loc.t("上下文", "Context"), ctxText)
-                            HLine(modifier = Modifier.padding(start = 14.dp))
-                            ProfileInfoRow(Loc.t("权限与技能", "Permissions"), permText)
-                        }
-                    }
-
-                    // Role & persona.
-                    item {
-                        SectionLabel(Loc.t("职责与指令", "Role & instructions"))
-                        ListCard {
-                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                AppText(
-                                    profile.role.trim().ifEmpty { Loc.t("暂未填写职责说明。", "No role description yet.") },
-                                    color = if (profile.role.isBlank()) palette.text3 else palette.text,
-                                    size = 13.5.sp,
-                                    lineHeight = 20.sp,
-                                )
-                                if (profile.persona.isNotBlank()) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Box(Modifier.width(2.dp).height(36.dp).background(palette.line))
-                                        AppText(
-                                            profile.persona.trim(),
-                                            color = palette.text2,
-                                            size = 12.5.sp,
-                                            lineHeight = 18.sp,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                                if (profile.skills.isNotEmpty()) {
-                                    val label = if (mgmt.profileSkillsExpanded) Loc.t("收起技能", "Hide skills")
-                                    else Loc.t("查看已关联技能 (${profile.skills.size})", "Show linked skills (${profile.skills.size})")
-                                    AppText(
-                                        label,
-                                        color = palette.primary,
-                                        size = 12.5.sp,
-                                        weight = FontWeight.Medium,
-                                        modifier = Modifier.tap { actions.toggleProfileSkills() },
-                                    )
-                                    if (mgmt.profileSkillsExpanded) {
-                                        AppText(
-                                            profile.skills.joinToString("  ·  "),
-                                            color = palette.text2,
-                                            size = 12.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            lineHeight = 18.sp,
-                                        )
-                                    }
-                                }
-                            }
+                            IosRow(title = Loc.t("编辑成员", "Edit member"), titleWeight = FontWeight.Bold, modifier = Modifier.testTag("profile-detail-edit"), onClick = { actions.openEditProfile(profile, state.screen) })
+                            HLine()
+                            IosRow(title = Loc.t("更多档案操作", "Profile actions"), titleWeight = FontWeight.Bold, onClick = { menuOpen = true })
                         }
                     }
 
@@ -306,6 +180,69 @@ fun ProfileDetailScreen(state: ChatUiState, vm: ChatViewModel) {
                             }
                         }
                     }
+
+                    // Config summary card.
+                    item {
+                        SectionLabel(Loc.t("配置摘要", "Configuration"))
+                        ListCard {
+                            ProfileInfoRow(Loc.t("工作目录", "Working dir"), profile.workDir.ifEmpty { "—" }, mono = true)
+                            HLine(modifier = Modifier.padding(start = 14.dp))
+                            ProfileInfoRow(Loc.t("模型与推理", "Model & effort"), modelText, mono = true)
+                            HLine(modifier = Modifier.padding(start = 14.dp))
+                            ProfileInfoRow(Loc.t("上下文", "Context"), ctxText)
+                            HLine(modifier = Modifier.padding(start = 14.dp))
+                            ProfileInfoRow(Loc.t("权限与技能", "Permissions"), permText)
+                        }
+                    }
+
+                    // Role & persona.
+                    item {
+                        SectionLabel(Loc.t("职责与指令", "Role & instructions"))
+                        ListCard {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                AppText(
+                                    profile.role.trim().ifEmpty { Loc.t("暂未填写职责说明。", "No role description yet.") },
+                                    color = if (profile.role.isBlank()) palette.text3 else palette.text,
+                                    size = 13.5.sp,
+                                    lineHeight = 20.sp,
+                                )
+                                if (profile.persona.isNotBlank()) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Box(Modifier.width(2.dp).height(36.dp).background(palette.line))
+                                        AppText(
+                                            profile.persona.trim(),
+                                            color = palette.text2,
+                                            size = 12.5.sp,
+                                            lineHeight = 18.sp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                if (profile.skills.isNotEmpty()) {
+                                    val label = if (mgmt.profileSkillsExpanded) Loc.t("收起技能", "Hide skills")
+                                    else Loc.t("查看已关联技能 (${profile.skills.size})", "Show linked skills (${profile.skills.size})")
+                                    AppText(
+                                        label,
+                                        color = palette.primary,
+                                        size = 12.5.sp,
+                                        weight = FontWeight.Medium,
+                                        modifier = Modifier.tap { actions.toggleProfileSkills() },
+                                    )
+                                    if (mgmt.profileSkillsExpanded) {
+                                        AppText(
+                                            profile.skills.joinToString("  ·  "),
+                                            color = palette.text2,
+                                            size = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            lineHeight = 18.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+
                 }
             }
         }

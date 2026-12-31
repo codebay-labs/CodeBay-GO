@@ -6,7 +6,7 @@ import java.time.ZoneId
 
 enum class Screen {
     Connect, Scan, Pairing, Denied, Failed, Home, Contacts, Me, Group, TopicChat, DmChat, NewTopic,
-    ConnectionSettings, AboutUpdate, ManualRelay, UpdateProxy, FilePreview, ProfileDetail, MemberEditor,
+    AppSettings, ConnectionSettings, AboutUpdate, ManualRelay, UpdateProxy, FilePreview, ProfileDetail, MemberEditor,
     GroupSettings, TopicSettings, MessageSearch, WorkspaceOutputs, SnapshotDiff, Quota,
 }
 

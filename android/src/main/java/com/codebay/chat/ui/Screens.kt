@@ -18,6 +18,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -133,37 +136,19 @@ fun ConnectScreen(state: ChatUiState, vm: ChatViewModel) {
             .fillMaxSize()
             .background(palette.bg)
             .testTag("screen-connect")
+            .verticalScroll(rememberScrollState())
             .padding(start = 24.dp, end = 24.dp, bottom = 30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(
             modifier = Modifier
-                .weight(1f)
                 .fillMaxWidth()
-                .padding(top = if (compact) 24.dp else 4.dp),
+                .padding(top = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.Top,
         ) {
-            Image(
-                painter = painterResource(R.drawable.brand),
-                contentDescription = null,
-                modifier = Modifier.size(86.dp),
-            )
-            AppText(
-                "CodeBay",
-                size = 28.sp,
-                weight = FontWeight.Bold,
-                letterSpacing = (-0.5f).sp,
-                modifier = Modifier.padding(top = 24.dp),
-            )
-            AppText(
-                Loc.t("群聊、话题与私聊，", "Groups, topics and chats") + "\n" + Loc.t("随身在线。", "on the go."),
-                color = palette.text2,
-                size = 15.5.sp,
-                lineHeight = 24.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 10.dp),
-            )
+            AppText("NIGHT / MOBILE", color = palette.primary, size = 12.sp, letterSpacing = 2.sp, fontFamily = FontFamily.Monospace, weight = FontWeight.Bold, modifier = Modifier.fillMaxWidth())
+            AppText(Loc.t("连接电脑，\n接着上次的对话。", "Connect your computer.\nResume your chats."), size = if (compact) 24.sp else 31.sp, weight = FontWeight.Bold, lineHeight = 38.sp, modifier = Modifier.fillMaxWidth().padding(top = 9.dp))
             if (!compact || state.restoreNotice.isNotEmpty()) {
                 AppText(
                     if (state.restoreNotice.isNotEmpty()) {
@@ -171,13 +156,37 @@ fun ConnectScreen(state: ChatUiState, vm: ChatViewModel) {
                     } else if (state.pairedBefore) {
                         Loc.t("上次配对已失效，请在电脑端打开手机配对并重新扫码。", "Previous pairing expired. Open pairing on your computer and scan again.")
                     } else {
-                        Loc.t("当前未配对。请在电脑端打开手机配对并扫码。", "Not paired. Open pairing on your computer and scan the code.")
+                        Loc.t("在电脑端打开手机配对，用相机扫描二维码。", "Open phone pairing on the computer and scan its QR code.")
                     },
-                    color = palette.text3,
+                    color = palette.text2,
                     size = 13.sp,
                     lineHeight = 19.5.sp,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                )
+            }
+            if (!compact) NightOrbit(Modifier.fillMaxWidth().height(194.dp).padding(top = 14.dp), glow = true)
+            Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                PrimaryButton(
+                    Loc.t("扫码配对", "Scan to pair"),
+                    vm::openScan,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                AppText(
+                    Loc.t("粘贴配对链接", "Paste pairing link"),
+                    color = palette.text,
+                    size = 14.sp,
+                    weight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier
+                        .padding(top = 10.dp)
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(palette.surface)
+                        .border(1.dp, palette.line, CircleShape)
+                        .tap { vm.openManualRelay() }
+                        .padding(horizontal = 10.dp, vertical = 14.dp)
+                        .testTag("manual-relay-entry"),
                 )
             }
             lanTarget?.let { target ->
@@ -269,78 +278,22 @@ fun ConnectScreen(state: ChatUiState, vm: ChatViewModel) {
                 }
             }
             if (lanTarget == null && (state.lanScanning || state.lanServices.isNotEmpty())) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    AppText(
-                        if (state.lanServices.isEmpty()) {
-                            Loc.t("正在查找同一局域网的电脑…", "Looking for computers on this network…")
-                        } else {
-                            Loc.t("同一局域网，免扫码配对", "On this network · no scan needed")
-                        },
-                        color = palette.text3,
-                        size = 12.5.sp,
-                    )
-                    state.lanServices.take(if (compact) 1 else 3).forEach { service ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.surface)
-                                .border(Dp.Hairline, palette.line, RoundedCornerShape(14.dp))
-                                .tap {
-                                    lanTarget = service
-                                    lanPassword = ""
-                                    vm.clearLanPairError()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            UiIcon("shield", 17.dp, palette.primary)
-                            Column(Modifier.weight(1f)) {
-                                AppText(
-                                    service.name,
-                                    size = 14.sp,
-                                    weight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                AppText(
-                                    service.endpoint,
-                                    color = palette.text3,
-                                    size = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                AppText(if (state.lanServices.isEmpty()) Loc.t("正在查找同一局域网的电脑…", "Looking for computers on this network…") else Loc.t("同一局域网 · 免扫码", "On this network · no scan needed"), color = palette.text2, size = 13.sp, weight = FontWeight.Medium, modifier = Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 12.dp))
+                if (state.lanServices.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(palette.surface).border(1.dp, palette.line, RoundedCornerShape(19.dp))) {
+                    state.lanServices.take(if (compact) 1 else 3).forEachIndexed { i, service ->
+                        if (i > 0) HLine()
+                        Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).tap { lanTarget = service; lanPassword = ""; vm.clearLanPairError() }.padding(horizontal = 15.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AppText(service.name, size = 15.sp, weight = FontWeight.Bold, maxLines = 1)
+                                AppText(if (service.passwordPairing) Loc.t("需要配对密码", "Pairing password required") else service.endpoint, color = palette.text2, size = 13.sp, maxLines = 1)
                             }
-                            UiIcon("chevron-right", 16.dp, palette.text3)
+                            AppText(Loc.t("连接 ›", "Connect ›"), color = palette.text2, size = 13.sp, weight = FontWeight.Medium)
                         }
                     }
                 }
             }
         }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            PrimaryButton(
-                Loc.t("扫码配对", "Scan to pair"),
-                vm::openScan,
-                modifier = Modifier.fillMaxWidth(),
-                icon = "qr",
-            )
-            AppText(
-                Loc.t("粘贴配对链接", "Paste pairing link"),
-                color = palette.primary,
-                size = 13.5.sp,
-                weight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .tap { vm.openManualRelay() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .testTag("manual-relay-entry"),
-            )
             Row(
                 modifier = Modifier.padding(top = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -496,11 +449,7 @@ fun PairingScreen(vm: ChatViewModel) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Image(
-                painter = painterResource(R.drawable.brand),
-                contentDescription = null,
-                modifier = Modifier.size(64.dp),
-            )
+            NightOrbit(Modifier.size(184.dp), glow = true)
             Canvas(Modifier.padding(top = 22.dp).size(26.dp)) {
                 val stroke = 2.5.dp.toPx()
                 drawArc(
@@ -545,14 +494,15 @@ fun PairingScreen(vm: ChatViewModel) {
 
 @Composable
 fun DeniedScreen(vm: ChatViewModel) {
+    val palette = LocalPalette.current
     val context = LocalContext.current
-    Column(Modifier.fillMaxSize().background(Color(0xFF0B0B0D))) {
+    Column(Modifier.fillMaxSize().background(palette.bg)) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
             RoundIconButton(
                 "xmark",
                 vm::openConnect,
-                tint = Color.White,
-                background = Color.White.copy(alpha = 0.10f),
+                tint = palette.text,
+                background = palette.surface,
                 size = 40.dp,
                 iconSize = 20.dp,
             )
@@ -563,21 +513,21 @@ fun DeniedScreen(vm: ChatViewModel) {
             verticalArrangement = Arrangement.Center,
         ) {
             Box(
-                Modifier.size(76.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
+                Modifier.size(76.dp).clip(CircleShape).background(palette.surface),
                 contentAlignment = Alignment.Center,
             ) {
-                UiIcon("camera-off", 30.dp, Color.White, strokeWidth = 1.6f)
+                UiIcon("camera-off", 30.dp, palette.primary, strokeWidth = 1.6f)
             }
             AppText(
                 Loc.t("需要相机权限", "Camera permission needed"),
-                color = Color.White,
+                color = palette.text,
                 size = 21.sp,
                 weight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = 24.dp),
             )
             AppText(
                 Loc.t("请允许 CodeBay 使用相机，用于扫描电脑端配对二维码。", "Allow CodeBay to scan the pairing code on your computer."),
-                color = Color.White.copy(alpha = 0.62f),
+                color = palette.text.copy(alpha = 0.62f),
                 size = 14.5.sp,
                 lineHeight = 23.sp,
                 textAlign = TextAlign.Center,
@@ -587,9 +537,8 @@ fun DeniedScreen(vm: ChatViewModel) {
                 modifier = Modifier
                     .padding(top = 28.dp)
                     .height(46.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(13.dp))
+                    .clip(CircleShape)
+                    .background(palette.primary)
                     .tap {
                         context.startActivity(
                             Intent(
@@ -603,14 +552,14 @@ fun DeniedScreen(vm: ChatViewModel) {
             ) {
                 AppText(
                     Loc.t("打开系统设置", "Open settings"),
-                    color = Color.White,
+                    color = palette.onPrimary,
                     size = 15.sp,
                     weight = FontWeight.SemiBold,
                 )
             }
             AppText(
                 Loc.t("重试", "Retry"),
-                color = Color.White.copy(alpha = 0.86f),
+                color = palette.primary,
                 size = 15.sp,
                 weight = FontWeight.Medium,
                 modifier = Modifier.padding(top = 8.dp).tap { vm.openScan() }.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -618,7 +567,7 @@ fun DeniedScreen(vm: ChatViewModel) {
         }
         AppText(
             Loc.t("相机仅用于扫码，不会在后台使用", "The camera is only used while scanning."),
-            color = Color.White.copy(alpha = 0.38f),
+            color = palette.text3,
             size = 12.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 34.dp),
@@ -638,15 +587,11 @@ fun FailedScreen(vm: ChatViewModel) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Box(
-                Modifier
-                    .size(76.dp)
-                    .clip(CircleShape)
-                    .background(palette.surface)
-                    .border(1.dp, palette.line, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                UiIcon("alert", 30.dp, palette.warning, strokeWidth = 1.6f)
+            Box(Modifier.size(164.dp), contentAlignment = Alignment.Center) {
+                NightOrbit(Modifier.fillMaxSize(), glow = true)
+                Box(Modifier.size(45.dp).clip(CircleShape).background(palette.surface), contentAlignment = Alignment.Center) {
+                    UiIcon("alert", 25.dp, palette.warning, strokeWidth = 1.6f)
+                }
             }
             AppText(
                 Loc.t("配对未完成", "Pairing failed"),
@@ -701,200 +646,189 @@ fun HomeScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
     val unread = ChatHelpers.unreadTotal(state)
     val pendingTotal = RuntimeHelpers.totalPending(state)
+    var approvalOpen by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = approvalOpen) { approvalOpen = false }
+    var searchOpen by remember { mutableStateOf(false) }
+    val pendingConv = state.convs.firstOrNull { RuntimeHelpers.pendingForConv(state, it).isNotEmpty() }
     val filtered = ChatHelpers.filteredConvs(state, state.homeQuery)
-    Column(Modifier.fillMaxSize().testTag("screen-home")) {
-        if (state.variant == Variant.Offline) {
-            ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
-        }
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppText(Loc.t("消息", "Chats"), size = 27.sp, weight = FontWeight.Bold, letterSpacing = (-0.4f).sp)
-                    if (unread > 0) {
-                        UnreadBadge(
-                            count = unread,
-                            size = 20.dp,
-                            fontSize = 12.sp,
-                            background = palette.primarySoft,
-                            contentColor = palette.primary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.testTag("unread-badge-total"),
-                        )
-                    }
-                    if (pendingTotal > 0) {
-                        RuntimePendingBadge(pendingTotal, Modifier.testTag("runtime-pending-home"))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .tap { vm.openMe() }
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (state.variant == Variant.Offline) palette.warning else palette.green))
-                        AppText(
-                            if (state.variant == Variant.Offline) Loc.t("离线", "Offline") else Loc.t("电脑在线", "PC online"),
-                            color = palette.text2,
-                            size = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    GlassAction("refresh", onClick = vm::refreshAction, busy = state.showInboxRefresh && state.inboxLoaded)
-                    GlassAction("plus") { vm.openOverlay(Overlay.Menu) }
-                }
+    Box(Modifier.fillMaxSize().testTag("screen-home")) {
+        Column(Modifier.fillMaxSize()) {
+            if (state.variant == Variant.Offline) {
+                ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
             }
-            SearchBox(
-                value = state.homeQuery,
-                onValueChange = vm::setHomeQuery,
-                placeholder = Loc.t("搜索群聊、成员、节点或话题", "Search groups, members, hosts or topics"),
-                modifier = Modifier.padding(top = 10.dp),
-                focusId = "home-search",
-                vm = vm,
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 8.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                HomeFilter.entries.forEach { filter ->
-                    val active = state.homeFilter == filter
-                    Box(
-                        modifier = Modifier
-                            .height(38.dp)
-                            .clip(CircleShape)
-                            .tap { vm.setFilter(filter) }
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AppText(
-                            Loc.t(filter.zh, filter.en),
-                            color = if (active) palette.text else palette.text2,
-                            size = 15.sp,
-                            weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                        if (active) {
-                            Box(Modifier.align(Alignment.BottomCenter).size(29.dp, 3.dp).background(palette.text, CircleShape))
+            Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 70.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AppText(Loc.t("工作台", "Desk"), size = 27.sp, weight = FontWeight.Bold, letterSpacing = (-1).sp)
+                        if (unread > 0) {
+                            UnreadBadge(
+                                count = unread,
+                                size = 20.dp,
+                                fontSize = 12.sp,
+                                background = palette.primarySoft,
+                                contentColor = palette.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("unread-badge-total"),
+                            )
+                        }
+
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        if (state.showInboxRefresh && state.inboxLoaded) GlassAction("refresh", onClick = vm::refreshAction, busy = true)
+                        GlassNavButton("search", { searchOpen = !searchOpen }, contentDescription = Loc.t("搜索", "Search"))
+                        GlassNavButton("plus", { vm.openOverlay(Overlay.Menu) }, filled = true)
+                    }
+                }
+                NightTaskCard(pendingTotal, state.runtime.snapshots.values.flatMap { it.pending }.firstOrNull()?.title.orEmpty().ifBlank { pendingConv?.title.orEmpty() }, onClick = { approvalOpen = true })
+                if (searchOpen || state.homeQuery.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        SearchBox(value = state.homeQuery, onValueChange = vm::setHomeQuery,
+                            placeholder = Loc.t("搜索群聊、成员、节点或话题", "Search groups, members, hosts or topics"),
+                            modifier = Modifier.weight(1f), focusId = "home-search", vm = vm)
+                        GlassAction("refresh", onClick = vm::refreshAction, busy = state.showInboxRefresh && state.inboxLoaded)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    HomeFilter.entries.forEach { filter ->
+                        val active = state.homeFilter == filter
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .clip(CircleShape)
+                                .background(if (active) palette.primary else palette.bg)
+                                .border(1.dp, if (active) palette.primary else palette.line, CircleShape)
+                                .tap { vm.setFilter(filter) }
+                                .padding(horizontal = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AppText(
+                                Loc.t(filter.zh, filter.en),
+                                color = if (active) palette.onPrimary else palette.text2,
+                                size = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            )
                         }
                     }
                 }
             }
-        }
-        InsetDivider(16.dp, 16.dp)
-        val pinned = state.convs.filter { it.pinned }
-        if (pinned.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AppText(Loc.t("置顶会话", "Pinned chats"), color = palette.text3, size = 12.sp, weight = FontWeight.Medium)
-                UiIcon("chevron-down", 13.dp, palette.text3)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(15.dp),
-            ) {
-                pinned.forEach { conv ->
-                    Column(
-                        modifier = Modifier.width(58.dp).tap { openConversation(conv, vm) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Avatar(conv.type, conv.ref, 50.dp, state)
-                        AppText(
-                            shortTitle(conv.title),
-                            color = palette.text2,
-                            size = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 5.dp),
-                        )
+            val pinned = state.convs.filter { it.pinned }
+            if (pinned.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppText(Loc.t("置顶会话", "Pinned chats"), color = palette.text3, size = 12.sp, weight = FontWeight.Medium)
+                    UiIcon("chevron-down", 13.dp, palette.text3)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(15.dp),
+                ) {
+                    pinned.forEach { conv ->
+                        Column(
+                            modifier = Modifier.width(58.dp).tap { openConversation(conv, vm) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Avatar(conv.type, conv.ref, 50.dp, state)
+                            AppText(
+                                shortTitle(conv.title),
+                                color = palette.text2,
+                                size = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 5.dp),
+                            )
+                        }
                     }
                 }
             }
-        }
-        val topicTab = state.homeFilter == HomeFilter.Topic
-        val openTopics = if (topicTab) filtered.filter { it.type == "topic" && it.status != "resolved" } else emptyList()
-        val resolvedTopics = if (topicTab) filtered.filter { it.type == "topic" && it.status == "resolved" } else emptyList()
-        if (!state.inboxLoaded) {
-            LoadingMessages(
-                Modifier.weight(1f),
-                if (state.variant == Variant.Offline) Loc.t("正在重新连接…", "Reconnecting…")
-                else Loc.t("正在加载会话…", "Loading chats…"),
-            )
-        } else if (filtered.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                EmptyListCard(
-                    Loc.t("没有找到匹配的会话", "No matching chats"),
-                    Loc.t("换个关键词，或切换筛选条件试试。", "Try a different search or filter."),
+            val topicTab = state.homeFilter == HomeFilter.Topic
+            val openTopics = if (topicTab) filtered.filter { it.type == "topic" && it.status != "resolved" } else emptyList()
+            val resolvedTopics = if (topicTab) filtered.filter { it.type == "topic" && it.status == "resolved" } else emptyList()
+            if (!state.inboxLoaded) {
+                LoadingMessages(
+                    Modifier.weight(1f),
+                    if (state.variant == Variant.Offline) Loc.t("正在重新连接…", "Reconnecting…")
+                    else Loc.t("正在加载会话…", "Loading chats…"),
                 )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 4.dp),
-            ) {
-                if (topicTab) {
-                    if (openTopics.isNotEmpty()) {
-                        item(key = "home-section-open") {
-                            HomeSectionHeader(
-                                Loc.t("进行中 (${openTopics.size})", "In progress (${openTopics.size})"),
-                                "home-section-open-title",
-                            )
+            } else if (filtered.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    EmptyListCard(
+                        Loc.t("没有找到匹配的会话", "No matching chats"),
+                        Loc.t("换个关键词，或切换筛选条件试试。", "Try a different search or filter."),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 17.dp, end = 17.dp, bottom = 16.dp),
+                ) {
+                    if (topicTab) {
+                        if (openTopics.isNotEmpty()) {
+                            item(key = "home-section-open") {
+                                HomeSectionHeader(
+                                    Loc.t("进行中 (${openTopics.size})", "In progress (${openTopics.size})"),
+                                    "home-section-open-title",
+                                )
+                            }
+                            itemsIndexed(openTopics, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
+                                Column {
+                                    if (index > 0) InsetDivider(start = 53.dp, end = 0.dp)
+                                    ConversationRow(conv, state, vm, ConvAction.Resolve)
+                                }
+                            }
                         }
-                        itemsIndexed(openTopics, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
+                        if (resolvedTopics.isNotEmpty()) {
+                            item(key = "home-section-resolved") {
+                                HomeSectionHeader(
+                                    Loc.t("已完成 (${resolvedTopics.size})", "Completed (${resolvedTopics.size})"),
+                                    "home-section-resolved-title",
+                                )
+                            }
+                            itemsIndexed(resolvedTopics, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
+                                Column {
+                                    if (index > 0) InsetDivider(start = 53.dp, end = 0.dp)
+                                    ConversationRow(conv, state, vm, ConvAction.Reopen)
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(filtered, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
+                            val action = when {
+                                state.homeFilter != HomeFilter.All -> ConvAction.None
+                                conv.type != "topic" -> if (conv.hiddenInAll) ConvAction.Unhide else ConvAction.Hide
+                                conv.status == "resolved" -> ConvAction.Reopen
+                                else -> ConvAction.Resolve
+                            }
                             Column {
-                                if (index > 0) InsetDivider(start = 67.dp, end = 10.dp)
-                                ConversationRow(conv, state, vm, ConvAction.Resolve)
+                                if (index > 0) {
+                                    InsetDivider(start = 53.dp, end = 0.dp)
+                                }
+                                ConversationRow(conv, state, vm, action)
                             }
-                        }
-                    }
-                    if (resolvedTopics.isNotEmpty()) {
-                        item(key = "home-section-resolved") {
-                            HomeSectionHeader(
-                                Loc.t("已完成 (${resolvedTopics.size})", "Completed (${resolvedTopics.size})"),
-                                "home-section-resolved-title",
-                            )
-                        }
-                        itemsIndexed(resolvedTopics, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
-                            Column {
-                                if (index > 0) InsetDivider(start = 67.dp, end = 10.dp)
-                                ConversationRow(conv, state, vm, ConvAction.Reopen)
-                            }
-                        }
-                    }
-                } else {
-                    itemsIndexed(filtered, key = { _, c -> "${c.type}:${c.ref}" }) { index, conv ->
-                        val action = when {
-                            state.homeFilter != HomeFilter.All -> ConvAction.None
-                            conv.type != "topic" -> if (conv.hiddenInAll) ConvAction.Unhide else ConvAction.Hide
-                            conv.status == "resolved" -> ConvAction.Reopen
-                            else -> ConvAction.Resolve
-                        }
-                        Column {
-                            if (index > 0) {
-                                InsetDivider(start = 67.dp, end = 10.dp)
-                            }
-                            ConversationRow(conv, state, vm, action)
                         }
                     }
                 }
             }
         }
+        if (approvalOpen) NightApprovalCenter(state, vm) { approvalOpen = false }
     }
 }
 
@@ -939,83 +873,46 @@ private fun ConversationRow(
     val topicView = if (conv.type == "topic") ChatHelpers.topicOf(state, conv.ref) else null
     val resolved = conv.type == "topic" && conv.status == "resolved"
     val pendingCount = RuntimeHelpers.pendingForConv(state, conv).size
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .testTag("conv-${conv.type}-${conv.ref}")
-            .tap { openConversation(conv, vm) }
-            .padding(horizontal = 10.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
-    ) {
-        Avatar(conv.type, conv.ref, 46.dp, state)
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AppText(
-                    conv.title,
-                    color = if (resolved) palette.text3 else palette.text,
-                    size = 15.5.sp,
-                    weight = if (resolved) FontWeight.Medium else FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (resolved) {
-                    TagLabel(Loc.t("已完成", "Done"), "done", Modifier.padding(start = 6.dp))
-                }
-                if (conv.type != "topic" && conv.hiddenInAll) {
-                    TagLabel(Loc.t("已隐藏", "Hidden"), "done", Modifier.padding(start = 6.dp))
-                }
-                if (conv.type == "dm") {
-                    TagLabel(Loc.t("私聊", "DM"), "dm", Modifier.padding(start = 6.dp))
-                    val member = ChatHelpers.memberOf(state, conv.ref)
-                    if (member.host.isNotEmpty()) {
-                        TagLabel(member.host, "host", Modifier.padding(start = 6.dp))
-                    }
-                } else if (conv.type == "topic") {
-                    val topic = ChatHelpers.topicOf(state, conv.ref)
-                    val style = ChatFormat.topicKind(topic?.kind.orEmpty(), topic?.title ?: conv.title)
-                    TagLabel(Loc.t(style.zh, style.en), "topic", Modifier.padding(start = 6.dp))
-                }
-            }
-            AppText(
-                conv.preview,
-                color = palette.text2,
-                size = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        Column(
-            modifier = Modifier.widthIn(min = 34.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+    var menuOpen by remember { mutableStateOf(false) }
+    val actionLabel = when (action) {
+        ConvAction.Hide -> Loc.t("隐藏会话", "Hide chat")
+        ConvAction.Unhide -> Loc.t("显示会话", "Show chat")
+        ConvAction.Resolve -> Loc.t("完成话题", "Resolve topic")
+        ConvAction.Reopen -> Loc.t("重开话题", "Reopen topic")
+        ConvAction.None -> ""
+    }
+    val open = { openConversation(conv, vm) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp)
+                .testTag("conv-${conv.type}-${conv.ref}")
+                .combinedClickable(onClick = open, onLongClickLabel = actionLabel, onLongClick = if (action != ConvAction.None) ({ menuOpen = true }) else null)
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (conv.time.isNotEmpty()) {
-                AppText(conv.time, color = palette.text3, size = 11.sp, maxLines = 1)
-            }
-            if (pendingCount > 0) {
-                RuntimePendingBadge(
-                    pendingCount,
-                    Modifier.testTag("runtime-pending-conv-${conv.type}-${conv.ref}"),
-                )
-            }
-            when {
-                conv.unread > 0 -> UnreadBadge(
-                    count = conv.unread,
-                    size = 18.dp,
-                    fontSize = 11.sp,
-                    background = palette.red,
-                    contentColor = Color.White,
-                    modifier = Modifier.testTag("unread-badge-conv-${conv.ref}"),
-                )
-                conv.verify.isNotEmpty() -> VerifyBadge(conv.verify)
-                conv.pinned -> AppText(Loc.t("置顶", "Pinned"), color = palette.text3, size = 10.5.sp)
+            Avatar(conv.type, conv.ref, 41.dp, state)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppText(if (conv.type == "topic") "# ${conv.title}" else conv.title,
+                        color = if (resolved) palette.text3 else palette.text, size = 15.sp, weight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (conv.time.isNotEmpty()) AppText(conv.time, color = palette.text2, size = 12.sp, maxLines = 1)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppText(conv.preview, color = palette.text2, size = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (resolved) TagLabel(Loc.t("已完成", "Done"), "done")
+                    if (conv.hiddenInAll) TagLabel(Loc.t("已隐藏", "Hidden"), "done")
+                    if (pendingCount > 0) RuntimePendingBadge(pendingCount, Modifier.testTag("runtime-pending-conv-${conv.type}-${conv.ref}"))
+                    when {
+                        conv.unread > 0 -> UnreadBadge(conv.unread, size = 18.dp, fontSize = 11.sp, background = palette.primary, contentColor = palette.onPrimary, modifier = Modifier.testTag("unread-badge-conv-${conv.ref}"))
+                        conv.verify.isNotEmpty() -> VerifyBadge(conv.verify)
+                        conv.pinned -> AppText(Loc.t("置顶", "Pinned"), color = palette.text3, size = 10.5.sp)
+                    }
+                }
             }
         }
-        if (action != ConvAction.None) {
+        if (action != ConvAction.None) DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             val tag = when (action) {
                 ConvAction.Hide -> "conv-hide-${conv.type}-${conv.ref}"
                 ConvAction.Unhide -> "conv-unhide-${conv.type}-${conv.ref}"
@@ -1023,42 +920,19 @@ private fun ConversationRow(
                 ConvAction.Reopen -> "conv-reopen-${conv.ref}"
                 ConvAction.None -> ""
             }
-            val icon = when (action) {
-                ConvAction.Reopen, ConvAction.Unhide -> "rotate-back"
-                else -> "check"
-            }
-            val tint = if (action == ConvAction.Reopen || action == ConvAction.Unhide) palette.text3 else palette.text2
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(palette.surface2)
-                    .testTag(tag)
-                    .tap {
-                        when (action) {
-                            ConvAction.Hide -> vm.setChannelHiddenInAll(conv, true)
-                            ConvAction.Unhide -> vm.setChannelHiddenInAll(conv, false)
-                            ConvAction.Resolve -> {
-                                if (topicView != null) {
-                                    vm.setTopicStatus(topicView.groupId, topicView.rawId, topicView.id, "resolved")
-                                } else {
-                                    vm.setTopicStatus(conv.channelId, conv.topicRaw, conv.ref, "resolved")
-                                }
-                            }
-                            ConvAction.Reopen -> {
-                                if (topicView != null) {
-                                    vm.setTopicStatus(topicView.groupId, topicView.rawId, topicView.id, "open")
-                                } else {
-                                    vm.setTopicStatus(conv.channelId, conv.topicRaw, conv.ref, "open")
-                                }
-                            }
-                            ConvAction.None -> Unit
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                UiIcon(icon, if (icon == "check") 15.dp else 14.dp, tint)
-            }
+            DropdownMenuItem(text = { AppText(actionLabel) }, modifier = Modifier.testTag(tag), onClick = {
+                menuOpen = false
+                when (action) {
+                    ConvAction.Hide -> vm.setChannelHiddenInAll(conv, true)
+                    ConvAction.Unhide -> vm.setChannelHiddenInAll(conv, false)
+                    ConvAction.Resolve, ConvAction.Reopen -> {
+                        val next = if (action == ConvAction.Resolve) "resolved" else "open"
+                        if (topicView != null) vm.setTopicStatus(topicView.groupId, topicView.rawId, topicView.id, next)
+                        else vm.setTopicStatus(conv.channelId, conv.topicRaw, conv.ref, next)
+                    }
+                    ConvAction.None -> Unit
+                }
+            })
         }
     }
 }
@@ -1068,35 +942,30 @@ private fun ConversationRow(
 @Composable
 fun ContactsScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
+    var searchOpen by remember { mutableStateOf(false) }
     val groups = ChatHelpers.contactGroups(state, state.contactQuery)
     val members = ChatHelpers.contactMembers(state, state.contactQuery)
     Column(Modifier.fillMaxSize().testTag("screen-contacts")) {
         if (state.variant == Variant.Offline) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
-        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 70.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AppText(
                     Loc.t("通讯录", "Contacts"),
                     size = 27.sp,
                     weight = FontWeight.Bold,
-                    letterSpacing = (-0.4f).sp,
+                    letterSpacing = (-1).sp,
                     modifier = Modifier.weight(1f),
                 )
-                RoundIconButton(
-                    icon = "plus",
-                    onClick = { vm.memberActions.openCreateProfile() },
-                    tint = palette.primary,
-                    background = palette.primarySoft,
-                    size = 34.dp,
-                    iconSize = 19.dp,
-                    modifier = Modifier.testTag("contacts-add-profile"),
-                )
+                GlassNavButton("search", { searchOpen = !searchOpen }, contentDescription = Loc.t("搜索", "Search"))
+                Spacer(Modifier.width(9.dp))
+                GlassNavButton("plus", { vm.memberActions.openCreateProfile() }, filled = true, modifier = Modifier.testTag("contacts-add-profile"))
             }
-            SearchBox(
+            if (searchOpen || state.contactQuery.isNotEmpty()) SearchBox(
                 value = state.contactQuery,
                 onValueChange = vm::setContactQuery,
                 placeholder = Loc.t("搜索群组、成员或节点", "Search groups, members or hosts"),
@@ -1253,6 +1122,7 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
         if (!tabMessages) {
             GroupTopics(state, vm, group, Modifier.weight(1f))
         } else {
+            NightRuntimeRail(state, vm, group.id, route?.topicId.orEmpty(), group.memberKeys.mapNotNull { state.members[it] })
             SearchContextBanner(state, vm)
             ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
             if (route != null) {
@@ -1487,18 +1357,12 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
     val route = state.routes[key]
     val runtimeGroupId = group?.id.orEmpty()
     val runtimeTopicId = topic?.rawId ?: state.topicId
-    val statusAccessory: (@Composable () -> Unit)? = if (runtimeGroupId.isNotEmpty()) {
-        { RuntimeStatusAccessory(state, vm, runtimeGroupId, runtimeTopicId) }
-    } else {
-        null
-    }
     Column(Modifier.fillMaxSize().background(palette.chatBg).testTag("screen-topic-chat")) {
         NavBar(
-            title = topic?.title?.ifEmpty { Loc.t("话题", "Topic") } ?: Loc.t("话题", "Topic"),
-            subtitle = "${group?.name ?: ""} · ${Loc.t("话题", "Topic")}",
+            title = topic?.title?.let { "# $it" }?.ifEmpty { Loc.t("话题", "Topic") } ?: Loc.t("话题", "Topic"),
+            subtitle = group?.name.orEmpty(),
             onBack = { vm.goBack() },
             onMenu = { vm.openOverlay(Overlay.GroupInfo) },
-            subtitleAccessory = statusAccessory,
         )
         if (topic != null && (topic.doneMeans.isNotEmpty() || topic.verify.isNotEmpty())) {
             Row(
@@ -1525,7 +1389,7 @@ fun TopicChatScreen(state: ChatUiState, vm: ChatViewModel) {
         }
         SearchContextBanner(state, vm)
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
-        RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)
+        NightRuntimeRail(state, vm, runtimeGroupId, runtimeTopicId, group?.memberKeys?.mapNotNull { state.members[it] }.orEmpty())
         if (route != null && group != null) {
             MessageArea(state, vm, route, key, "group", Modifier.weight(1f))
             RuntimePendingCards(state, vm, runtimeGroupId, runtimeTopicId)
@@ -1549,22 +1413,16 @@ fun DmChatScreen(state: ChatUiState, vm: ChatViewModel) {
     val route = state.routes[chatKey]
     val runtimeGroupId = peer.dmId.orEmpty()
     val runtimeTopicId = route?.topicId.orEmpty()
-    val statusAccessory: (@Composable () -> Unit)? = if (runtimeGroupId.isNotEmpty()) {
-        { RuntimeStatusAccessory(state, vm, runtimeGroupId, runtimeTopicId) }
-    } else {
-        null
-    }
     Column(Modifier.fillMaxSize().background(palette.chatBg).testTag("screen-dm-chat")) {
         NavBar(
             title = peer.name,
             subtitle = "${peer.host} · ${peer.model}",
             onBack = vm::openHome,
             onMenu = { vm.openOverlay(Overlay.DmInfo) },
-            subtitleAccessory = statusAccessory,
         )
         SearchContextBanner(state, vm)
         ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
-        RuntimeBar(state, vm, runtimeGroupId, runtimeTopicId)
+        NightRuntimeRail(state, vm, runtimeGroupId, runtimeTopicId, listOf(peer))
         if (route != null) {
             MessageArea(state, vm, route, chatKey, "dm", Modifier.weight(1f))
             RuntimePendingCards(state, vm, runtimeGroupId, runtimeTopicId)
@@ -1591,33 +1449,13 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
         if (state.variant == Variant.Offline) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().height(56.dp).background(palette.bg).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            AppText(
-                Loc.t("取消", "Cancel"),
-                color = palette.text2,
-                size = 14.5.sp,
-                weight = FontWeight.Medium,
-                modifier = Modifier.tap { vm.goBack() }.padding(horizontal = 8.dp, vertical = 8.dp),
-            )
-            AppText(Loc.t("新建话题", "New topic"), size = 16.sp, weight = FontWeight.SemiBold)
-            AppText(
-                Loc.t("创建", "Create"),
-                color = if (empty) palette.text3.copy(alpha = 0.55f) else palette.primary,
-                size = 14.5.sp,
-                weight = FontWeight.SemiBold,
-                modifier = Modifier.tap(enabled = !empty) { vm.workspaceActions.createTopic() }.padding(horizontal = 8.dp, vertical = 8.dp),
-            )
-        }
+        IosSettingsBar(Loc.t("新建话题", "New topic"), vm::goBack)
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 24.dp),
+                .padding(start = 17.dp, end = 17.dp, top = 12.dp, bottom = 24.dp),
         ) {
             if (group != null) {
                 Row(
@@ -1699,6 +1537,7 @@ fun NewTopicScreen(state: ChatUiState, vm: ChatViewModel) {
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp),
             )
             NewTopicOptionsSection(state, vm)
+            PrimaryButton(Loc.t("创建话题", "Create topic"), vm.workspaceActions::createTopic, modifier = Modifier.fillMaxWidth().padding(top = 12.dp).testTag("new-topic-create"), enabled = !empty)
         }
     }
 }

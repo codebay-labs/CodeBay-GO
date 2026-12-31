@@ -79,13 +79,27 @@ class ProfileRuntimeUiCheck {
             val context = LocalContext.current
             AppAssets.init(context)
             val vm = remember {
+                // The runtime menu refreshes its data. A missing session makes the
+                // fixture correctly transition to Unauthorized, not a UI failure.
                 val sessions = object : SessionStore {
                     override fun save(endpoint: String, token: String, tlsFingerprint: String?) = false
-                    override fun load(): SavedSession? = null
+                    override fun load() = SavedSession("https://relay.example.com/r/device-12345678", "a".repeat(64), "b".repeat(64))
                     override fun clear() = Unit
                 }
-                ChatViewModel(context.getSharedPreferences("group_layout_fixture", Context.MODE_PRIVATE), sessions)
-                    .also { it.updateMemberState { initial } }
+                val transport = com.codebay.chat.core.ChatTransport { _, action, _ ->
+                    com.codebay.chat.core.Json.parse(when (action) {
+                        "runtime" -> """{"group_id":"g1","topics":{"main":{"members":{"m1":{"state":"error"}}}}}"""
+                        "inbox" -> """{"groups":[{"id":"g1","kind":"group","name":"Sample group","members":[{"id":"m1","name":"Agent","remote":"dev-server","enabled":true}]}],"topics":{"g1":[{"id":"main","title":"Main","is_main":true}]},"previews":{}}"""
+                        else -> """{}"""
+                    })
+                }
+                val noPairing = object : com.codebay.chat.core.PairingOperations {
+                    override fun pairQr(qr: String, proof: PairingProof?): Bridge = error("Fixture must not pair")
+                    override fun pairLan(endpoint: String, password: String, fingerprint: String, proof: PairingProof?): Bridge = error("Fixture must not pair")
+                }
+                ChatViewModel(context.getSharedPreferences("group_layout_fixture", Context.MODE_PRIVATE), sessions,
+                    null, null, null, null, com.codebay.chat.core.HttpUpdateClient(), transport, noPairing,
+                    null, kotlinx.coroutines.Dispatchers.Default, null).also { it.updateMemberState { initial } }
             }
             CodeBayTheme(ThemeMode.Light) {
                 Box(Modifier.fillMaxSize()) {
@@ -104,7 +118,7 @@ class ProfileRuntimeUiCheck {
     }
 
     @Test
-    fun groupTabsAreFlatSelectableAndRetainActualTopicCount() {
+    fun groupTabsUseNightPillsAndRetainActualTopicCount() {
         rule.setContent {
             AppAssets.init(LocalContext.current)
             CodeBayTheme(ThemeMode.Dark) {

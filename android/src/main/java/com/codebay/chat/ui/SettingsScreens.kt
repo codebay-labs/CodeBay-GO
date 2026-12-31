@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +49,7 @@ import com.codebay.chat.BuildConfig
 import com.codebay.chat.core.ChatUiState
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.Loc
+import com.codebay.chat.core.RuntimeHelpers
 import com.codebay.chat.core.QuotaHelpers
 import com.codebay.chat.core.RoutePreference
 import com.codebay.chat.core.Screen
@@ -100,7 +102,7 @@ private fun ConnectionSummaryCard(state: ChatUiState, vm: ChatViewModel) {
         Loc.t("后台同步已关闭", "Background sync off")
     }
     val summary = "${routeName(state.route, state.computer)} · $syncText"
-    val avatarBrush = Brush.linearGradient(listOf(Color(0xFF71C8FF), palette.primary))
+    val avatarBrush = Brush.linearGradient(listOf(palette.primarySoft, palette.primary))
     Box(
         Modifier
             .fillMaxWidth()
@@ -121,7 +123,7 @@ private fun ConnectionSummaryCard(state: ChatUiState, vm: ChatViewModel) {
                 Modifier.size(46.dp).clip(CircleShape).background(avatarBrush),
                 contentAlignment = Alignment.Center,
             ) {
-                UiIcon("system", 23.dp, Color.White, strokeWidth = 1.8f)
+                UiIcon("system", 23.dp, palette.onPrimary, strokeWidth = 1.8f)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 AppText(
@@ -165,6 +167,8 @@ private fun ConnectionSummaryCard(state: ChatUiState, vm: ChatViewModel) {
 @Composable
 fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
     val palette = LocalPalette.current
+    var showApprovals by remember { mutableStateOf(false) }
+    BackHandler(enabled = showApprovals) { showApprovals = false }
     var showAppearance by remember { mutableStateOf(false) }
     BackHandler(enabled = showAppearance) { showAppearance = false }
     val update = state.update
@@ -172,13 +176,10 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
         if (state.variant == Variant.Offline) {
             ChatBanner(Variant.Offline, state.pageError, vm::retryConnection, vm::openConnect)
         }
-        AppText(
-            Loc.t("我的", "Me"),
-            size = 32.sp,
-            weight = FontWeight.Bold,
-            letterSpacing = (-0.5f).sp,
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
-        )
+        Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).padding(horizontal = 17.dp), verticalAlignment = Alignment.CenterVertically) {
+            AppText(Loc.t("我的", "Me"), size = 27.sp, weight = FontWeight.Bold, letterSpacing = (-1).sp, modifier = Modifier.weight(1f))
+            GlassNavButton("gear", vm::openSettings, filled = true, contentDescription = Loc.t("设置", "Settings"), modifier = Modifier.testTag("me-open-settings"))
+        }
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -186,66 +187,32 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 12.dp),
         ) {
-            ConnectionSummaryCard(state, vm)
-            SectionLabel(Loc.t("常用", "Common"))
+            Column(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Avatar("self", "self", 84.dp, state)
+                AppText(Loc.t("我的工作区", "My workspace"), size = 22.sp, weight = FontWeight.Bold)
+                if (state.computer.isNotBlank()) AppText(state.computer, size = 13.sp, color = palette.text2)
+            }
             ListCard {
-                val peakHint = state.quota.snapshot?.let { snap ->
-                    if (snap.peakKnown) {
-                        Loc.t(
-                            "峰值 ${QuotaHelpers.formatPercent(snap.peakPercent)}",
-                            "Peak ${QuotaHelpers.formatPercent(snap.peakPercent)}",
-                        )
-                    } else {
-                        Loc.t("查看额度", "View quota")
-                    }
-                } ?: Loc.t("查看额度", "View quota")
-                IosRow(
-                    title = Loc.t("订阅与额度", "Quota"),
-                    value = peakHint,
-                    leadingIcon = "gauge",
-                    iconBackground = palette.primary,
-                    modifier = Modifier.testTag("me-open-quota"),
-                    onClick = { vm.quotaActions.open(Screen.Me) },
-                )
-                HLine(modifier = Modifier.padding(start = 58.dp))
-                IosRow(
-                    title = Loc.t("外观", "Appearance"),
-                    value = themeModeLabel(state.themeMode),
-                    leadingIcon = when (state.themeMode) {
-                        ThemeMode.Dark -> "moon"
-                        ThemeMode.Light -> "sun"
-                        ThemeMode.System -> "system"
-                    },
-                    iconBackground = Color(0xFF8E8E93),
-                    modifier = Modifier.testTag("me-open-appearance"),
-                    onClick = { showAppearance = true },
-                )
+                IosRow(title = Loc.t("连接与配对", "Connection & pairing"), subtitle = "${state.computer.ifBlank { routeName(state.route, state.computer) }} · ${if (state.variant == Variant.Offline) Loc.t("离线", "Offline") else Loc.t("在线", "Online")}", modifier = Modifier.testTag("me-open-connection"), onClick = vm::openConnectionSettings, titleWeight = FontWeight.Bold)
+                HLine()
+                val pending = RuntimeHelpers.totalPending(state)
+                IosRow(title = Loc.t("工具与审批", "Tools & approvals"), subtitle = Loc.t("查看待执行申请", "Review pending requests"), value = if (pending > 0) Loc.t("$pending 待处理", "$pending pending") else "", titleWeight = FontWeight.Bold, onClick = { showApprovals = true })
+                HLine()
+                val snap = state.quota.snapshot
+                val summary = if (snap?.peakKnown == true) Loc.t("本机 · 峰值 ${QuotaHelpers.formatPercent(snap.peakPercent)}", "Local · Peak ${QuotaHelpers.formatPercent(snap.peakPercent)}") else Loc.t("查看额度", "View quota")
+                IosRow(title = Loc.t("订阅与额度", "Quota"), subtitle = summary, modifier = Modifier.testTag("me-open-quota"), titleWeight = FontWeight.Bold, onClick = { vm.quotaActions.open(Screen.Me) })
             }
             SectionLabel(Loc.t("设置", "Settings"))
             ListCard {
-                IosRow(
-                    title = Loc.t("连接与配对", "Connection & pairing"),
-                    value = routePreferenceLabel(state.routePreference),
-                    leadingIcon = "link",
-                    iconBackground = palette.primary,
-                    modifier = Modifier.testTag("me-open-connection"),
-                    onClick = vm::openConnectionSettings,
-                )
-                HLine(modifier = Modifier.padding(start = 58.dp))
+                IosRow(title = Loc.t("外观", "Appearance"), value = themeModeLabel(state.themeMode), modifier = Modifier.testTag("me-open-appearance"), onClick = { showAppearance = true })
+                HLine()
                 val hasUpdate = update.info != null
-                IosRow(
-                    title = Loc.t("关于与更新", "About & updates"),
-                    value = if (hasUpdate) Loc.t("有新版本", "Update available") else BuildConfig.VERSION_NAME,
-                    valueColor = if (hasUpdate) palette.primary else palette.text3,
-                    leadingIcon = "info",
-                    iconBackground = if (hasUpdate) palette.green else palette.primary,
-                    modifier = Modifier.testTag("me-open-about"),
-                    onClick = vm::openAboutUpdate,
-                )
+                IosRow(title = Loc.t("关于与更新", "About & updates"), value = if (hasUpdate) Loc.t("有新版本", "Update available") else BuildConfig.VERSION_NAME, valueColor = if (hasUpdate) palette.primary else palette.text3, modifier = Modifier.testTag("me-open-about"), onClick = vm::openAboutUpdate)
             }
             IosFootnote(Loc.t("消息、话题和私聊与已配对的电脑同步。", "Chats, topics and DMs sync with your paired computer."))
         }
     }
+    if (showApprovals) NightApprovalCenter(state, vm) { showApprovals = false }
     if (showAppearance) {
         IosSheet(
             title = Loc.t("外观", "Appearance"),
@@ -258,6 +225,40 @@ fun MeScreen(state: ChatUiState, vm: ChatViewModel) {
                 ThemePicker(state.themeMode, vm::setThemeMode)
                 IosFootnote(Loc.t("跟随系统会随设备的深浅色外观自动切换。", "System follows your device appearance."))
             }
+        }
+    }
+}
+
+/** Real application preferences; only settings backed by the native app are exposed. */
+@Composable
+fun AppSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
+    val palette = LocalPalette.current
+    var themeOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = themeOpen) { themeOpen = false }
+    Column(Modifier.fillMaxSize().background(palette.bg).testTag("screen-app-settings")) {
+        IosSettingsBar(Loc.t("设置", "Settings"), vm::goBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            SectionLabel(Loc.t("消息与同步", "Messaging & sync"))
+            ListCard {
+                IosRow(title = Loc.t("后台保持同步", "Background sync"), subtitle = Loc.t("切换应用时继续同步会话", "Keep chats synced in background"), titleWeight = FontWeight.Bold, showChevron = false, trailing = { IosSwitch(checked = state.backgroundSyncEnabled, onCheckedChange = vm::setBackgroundSyncEnabled, modifier = Modifier.testTag("settings-background-sync")) })
+                HLine()
+                IosRow(title = Loc.t("连接与配对", "Connection & pairing"), subtitle = state.computer.ifBlank { routeName(state.route, state.computer) }, titleWeight = FontWeight.Bold, onClick = vm::openConnectionSettings)
+            }
+            SectionLabel(Loc.t("外观", "Appearance"))
+            ListCard {
+                IosRow(title = Loc.t("主题模式", "Theme mode"), subtitle = themeModeLabel(state.themeMode), titleWeight = FontWeight.Bold, modifier = Modifier.testTag("settings-theme"), onClick = { themeOpen = true })
+            }
+            if (themeOpen) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 10.dp)) {
+                    ThemePicker(state.themeMode, vm::setThemeMode)
+                    IosFootnote(Loc.t("跟随系统会随设备外观自动切换。", "System follows device appearance."))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            ListCard {
+                IosRow(title = Loc.t("关于与更新", "About & updates"), subtitle = "v${BuildConfig.VERSION_NAME}", value = if (state.update.info != null) Loc.t("新版本", "Update") else "", titleWeight = FontWeight.Bold, onClick = vm::openAboutUpdate)
+            }
+            IosFootnote(Loc.t("Agent 的模型与审批权限由已连接的电脑管理。", "Agent models and approval permissions are managed by the paired computer."))
         }
     }
 }
@@ -280,25 +281,20 @@ fun ConnectionSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(top = 4.dp, bottom = 28.dp),
+                .padding(top = 12.dp, bottom = 28.dp),
         ) {
             ListCard {
-                IosInfoRow(
-                    Loc.t("工作电脑", "Work computer"),
-                    if (offline) Loc.t("离线", "Offline") else Loc.t("已连接", "Connected"),
-                    valueColor = if (offline) palette.warning else palette.green,
-                    dotColor = if (offline) palette.warning else palette.green,
-                )
-                HLine(modifier = Modifier.padding(start = 16.dp))
-                IosInfoRow(
-                    Loc.t("当前线路", "Current route"),
-                    if (offline) {
-                        Loc.t("离线 · ${routeName(state.route, state.computer)}", "Offline · ${routeName(state.route, state.computer)}")
-                    } else {
-                        routeName(state.route, state.computer)
-                    },
-                    valueColor = palette.text2,
-                )
+                Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(if (offline) palette.warning else palette.green))
+                        AppText(if (offline) Loc.t("离线", "Offline") else Loc.t("已连接", "Connected"), color = if (offline) palette.warning else palette.green, size = 12.sp)
+                    }
+                    AppText(state.computer.ifBlank { Loc.t("工作电脑", "Work computer") }, size = 22.sp, weight = FontWeight.Bold)
+                    AppText("${Loc.t("当前线路", "Current route")}    ${routeName(state.route, state.computer)}", size = 14.sp, color = palette.text)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            ListCard {
                 if (state.route.reason.isNotBlank()) {
                     HLine(modifier = Modifier.padding(start = 16.dp))
                     Column(
@@ -319,10 +315,10 @@ fun ConnectionSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
                         )
                     }
                 }
-                HLine(modifier = Modifier.padding(start = 16.dp))
                 IosRow(
                     title = Loc.t("线路偏好", "Route preference"),
-                    value = routePreferenceLabel(state.routePreference),
+                    subtitle = routePreferenceLabel(state.routePreference),
+                    titleWeight = FontWeight.Bold,
                     modifier = Modifier.testTag("connection-route-pref"),
                     onClick = { showRouteSheet = true },
                 )
@@ -367,22 +363,16 @@ fun ConnectionSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
                 HLine(modifier = Modifier.padding(start = 16.dp))
                 IosRow(
                     title = Loc.t("重新配对", "Pair again"),
+                    subtitle = Loc.t("扫码、粘贴链接或局域网连接", "Scan, paste a link or connect over LAN"),
+                    titleWeight = FontWeight.Bold,
                     modifier = Modifier.testTag("connection-repair"),
                     onClick = { vm.openConfirm(true) },
                 )
             }
             IosFootnote(Loc.t("配对凭据已加密保存在系统密钥库中。", "Pairing credentials are encrypted in the system keystore."))
             Spacer(Modifier.height(12.dp))
-            ListCard {
-                IosRow(
-                    title = Loc.t("取消配对", "Unpair"),
-                    danger = true,
-                    centered = true,
-                    titleWeight = FontWeight.Medium,
-                    showChevron = false,
-                    modifier = Modifier.testTag("connection-unpair"),
-                    onClick = { vm.openConfirm(false) },
-                )
+            Box(Modifier.fillMaxWidth().padding(horizontal = 17.dp).heightIn(min = 46.dp).clip(CircleShape).background(palette.redSoft).testTag("connection-unpair").tap { vm.openConfirm(false) }, contentAlignment = Alignment.Center) {
+                AppText(Loc.t("取消配对", "Unpair"), color = palette.red, weight = FontWeight.Bold, size = 15.sp)
             }
             IosFootnote(Loc.t("取消后，需要重新配对才能继续同步。", "After unpairing, pair again to resume syncing."))
         }

@@ -31,6 +31,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +63,8 @@ import com.codebay.chat.core.GroupDto
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.MemberConstants
 import com.codebay.chat.core.MemberDto
+import com.codebay.chat.core.MemberSheetState
+
 import com.codebay.chat.core.MemberView
 import com.codebay.chat.core.Screen
 import com.codebay.chat.core.TopicView
@@ -355,15 +359,7 @@ fun GroupSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
     }
     Box(Modifier.fillMaxSize().background(palette.grouped).testTag("screen-group-settings")) {
         Column(Modifier.fillMaxSize()) {
-            IosFormBar(
-                title = if (draft.editing) Loc.t("群聊设置", "Group settings") else Loc.t("新建群聊", "New group"),
-                onClose = vm::goBack,
-                onSave = actions::saveGroup,
-                saveEnabled = !draft.saving && !draft.loading,
-                saveBusy = draft.saving,
-                saveLabel = Loc.t("保存", "Save"),
-                saveTag = "group-settings-save",
-            )
+            IosSettingsBar(if (draft.editing) Loc.t("管理群聊", "Manage group") else Loc.t("新建群聊", "New group"), vm::goBack)
             if (draft.loading) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(Modifier.size(24.dp), color = palette.primary, strokeWidth = 2.dp)
@@ -377,7 +373,30 @@ fun GroupSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
                         .padding(bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Spacer(Modifier.height(4.dp))
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 12.dp)) {
+                        WorkspaceTextField(draft.name, { name -> actions.updateGroupForm { it.copy(name = name) } }, Loc.t("群聊名称", "Group name"), "group-name-row", minHeight = 52.dp, nightField = true)
+                    }
+                    if (draft.editing) {
+                        val existingGroup = state.groups.firstOrNull { it.id == draft.groupId }
+                        val selected = existingGroup?.memberKeys?.mapNotNull { state.members[it] }.orEmpty()
+                        LaunchedEffect(draft.groupId) { vm.memberActions.ensureDirectoryLoaded() }
+                        SectionLabel(Loc.t("群成员 · ${selected.size}", "Members · ${selected.size}"))
+                        ListCard {
+                            selected.forEachIndexed { index, member ->
+                                if (index > 0) HLine()
+                                val detail = state.memberMgmt.membersOfGroup(draft.groupId).firstOrNull { it.id == member.id }
+                                IosRow(title = member.name, subtitle = detail?.role?.ifBlank { member.model } ?: member.model, titleWeight = FontWeight.Bold,
+                                    leading = { Avatar("dm", member.key, 35.dp, state, modelOverride = member) }, value = if (member.enabled) Loc.t("✓ 已加入", "Joined") else Loc.t("已停用", "Disabled"),
+                                    valueColor = if (member.enabled) palette.green else palette.text3,
+                                    onClick = { vm.memberActions.openSheet(MemberSheetState.MemberQuickActions(member.id, draft.groupId)) })
+                            }
+                            if (selected.isNotEmpty()) HLine()
+                            IosRow(title = Loc.t("添加成员", "Add member"), subtitle = Loc.t("成员调整即时生效", "Membership changes apply immediately"), leadingIcon = "plus", titleWeight = FontWeight.Bold, onClick = { vm.memberActions.openSheet(MemberSheetState.AddMemberMode(draft.groupId)) })
+                        }
+                    }
+                    PrimaryButton(if (draft.editing) Loc.t("保存修改", "Save changes") else Loc.t("创建群聊", "Create group"), actions::saveGroup,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 12.dp).testTag("group-settings-save"), enabled = !draft.saving && !draft.loading)
+                    SectionLabel(Loc.t("详细配置", "Detailed configuration"))
                     ListCard {
                         IosRow(
                             title = Loc.t("群头像", "Group avatar"),
@@ -388,13 +407,6 @@ fun GroupSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
                                     st.copy(workspaceMgmt = st.workspaceMgmt.copy(sheet = WorkspaceSheetState.GroupAvatarPicker))
                                 }
                             },
-                        )
-                        HLine(modifier = Modifier.padding(start = 16.dp))
-                        IosRow(
-                            title = Loc.t("群聊名称", "Group name"),
-                            value = draft.name.trim().ifEmpty { Loc.t("未填写", "Not set") },
-                            modifier = Modifier.testTag("group-name-row"),
-                            onClick = { sheet = GroupEditorSheet.Name },
                         )
                         HLine(modifier = Modifier.padding(start = 16.dp))
                         IosRow(
@@ -1252,6 +1264,7 @@ private fun WorkspaceTextField(
     placeholder: String,
     tag: String,
     minHeight: Dp = 36.dp,
+    nightField: Boolean = false,
 ) {
     val palette = LocalPalette.current
     BasicTextField(
@@ -1260,11 +1273,12 @@ private fun WorkspaceTextField(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = minHeight)
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.surface2)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(if (nightField) 15.dp else 10.dp))
+            .background(if (nightField) palette.surface else palette.surface2)
+            .then(if (nightField) Modifier.border(1.dp, palette.line, RoundedCornerShape(15.dp)) else Modifier)
+            .padding(horizontal = if (nightField) 15.dp else 10.dp, vertical = if (nightField) 12.dp else 8.dp)
             .testTag(tag),
-        textStyle = TextStyle(color = palette.text, fontSize = 14.sp, lineHeight = 20.sp),
+        textStyle = TextStyle(color = palette.text, fontSize = if (nightField) 15.sp else 14.sp, lineHeight = 20.sp),
         cursorBrush = SolidColor(palette.primary),
         decorationBox = { inner ->
             Box {

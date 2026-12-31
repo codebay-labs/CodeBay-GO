@@ -646,6 +646,7 @@ class ChatCheck {
             rule.onNodeWithTag("conv-group-g").performClick()
             waitTag("screen-group")
             waitText("batch")
+            if (rule.onAllNodesWithTag("mention-dev").fetchSemanticsNodes().isEmpty()) rule.onNodeWithTag("night-mention-toggle").performClick()
             waitTag("mention-dev")
             val keys = rule.runOnIdle {
                 mapOf(
@@ -896,6 +897,7 @@ class ChatCheck {
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         rule.waitForIdle()
         rule.onAllNodesWithTag("context-details").assertCountEquals(0)
+        if (rule.onAllNodesWithTag("mention-dev").fetchSemanticsNodes().isEmpty()) rule.onNodeWithTag("night-mention-toggle").performClick()
         waitTag("mention-dev")
         waitTag("mention-local-02")
         waitText("@Mac1")
@@ -911,11 +913,13 @@ class ChatCheck {
         waitText("older")
         waitText(Loc.t("派单 · 回复后自动验收", "Assignment · Review on reply"))
         rule.onNodeWithTag("message-list").performScrollToKey("m-2")
+        rule.onNodeWithTag("message-bubble-2").performClick()
         waitTag("self-avatar")
         waitText(Loc.t("引用 Dev", "Quoting Dev"))
         rule.onNodeWithTag("mention-dev").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("message-list").performScrollToKey("m-3")
+        rule.onNodeWithTag("message-bubble-3").performClick()
         rule.onNodeWithTag("msg-quote-3").performClick()
         waitTag("quote-bar")
         rule.runOnIdle {

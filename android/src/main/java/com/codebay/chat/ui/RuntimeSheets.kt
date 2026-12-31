@@ -2,7 +2,9 @@ package com.codebay.chat.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +30,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -267,6 +271,34 @@ fun RuntimeStatusAccessory(state: ChatUiState, vm: ChatViewModel, groupId: Strin
     )
 }
 
+/** Compact horizontally scrolling controls matching the night reference. */
+@Composable
+internal fun NightRuntimeRail(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: String, members: List<MemberView>) {
+    if (groupId.isBlank()) return
+    val p = LocalPalette.current
+    val actions = vm.runtimeActions
+    LaunchedEffect(groupId, topicId) { actions.ensure(groupId, topicId) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            NightRailChip(Loc.t("运行管理", "Runtime"), onClick = { actions.openActions(groupId, topicId) }, modifier = Modifier.testTag("night-runtime-actions"))
+            val byMember = RuntimeHelpers.topicMembers(state, groupId, topicId)
+            members.filter { it.enabled }.forEach { member ->
+                val runtime = byMember[member.id]
+                val label = RuntimeHelpers.stateLabel(runtime?.state.orEmpty())
+                val pending = RuntimeHelpers.pendingForTopic(state, groupId, topicId).any { it.memberId == member.id }
+                Row(Modifier.heightIn(min = 35.dp).clip(CircleShape).background(p.surface).border(1.dp, p.line, CircleShape)
+                    .tap { actions.openMemberActions(groupId, topicId, member.id) }.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Avatar("dm", member.key, 22.dp, state, modelOverride = member, runtimeRoute = Route(groupId, topicId))
+                    AppText("${member.name} · ${if (pending) Loc.t("待审批", "Pending") else Loc.t(label.first, label.second)}", color = p.text, size = 12.sp, weight = FontWeight.SemiBold)
+                }
+            }
+        }
+        HLine()
+    }
+}
+
 @Composable
 fun RuntimeBar(state: ChatUiState, vm: ChatViewModel, groupId: String, topicId: String) {
     if (groupId.isEmpty()) return
@@ -330,8 +362,6 @@ fun RuntimePendingCards(state: ChatUiState, vm: ChatViewModel, groupId: String, 
     val pending = RuntimeHelpers.pendingForTopic(state, groupId, topicId)
     if (pending.isEmpty()) return
     val palette = LocalPalette.current
-    val actions = vm.runtimeActions
-    val busy = state.runtime.busy
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -339,124 +369,130 @@ fun RuntimePendingCards(state: ChatUiState, vm: ChatViewModel, groupId: String, 
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        pending.take(4).forEach { item ->
-            val memberName = state.members.values
-                .firstOrNull { (it.group == groupId || it.dmId == groupId) && it.id == item.memberId }?.name
-                ?: item.memberId
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(palette.surface)
-                    .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
-                    .padding(12.dp)
-                    .testTag("runtime-pending-${item.kind}-${item.requestId}"),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val permission = item.kind == "permission"
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (permission) palette.warningSoft else palette.primarySoft)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        AppText(
-                            if (permission) Loc.t("权限审批", "Approval") else Loc.t("Agent 提问", "Agent question"),
-                            color = if (permission) palette.warning else palette.primary,
-                            size = 11.sp,
-                            weight = FontWeight.SemiBold,
-                        )
-                    }
-                    AppText(
-                        memberName,
-                        color = palette.text2,
-                        size = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                AppText(
-                    item.title.ifEmpty {
-                        if (item.kind == "permission") Loc.t("工具调用审批", "Tool approval")
-                        else Loc.t("需要你的回答", "Needs your answer")
-                    },
-                    color = palette.text,
-                    size = 14.sp,
-                    weight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (item.detail.isNotBlank()) {
-                    AppText(
-                        item.detail,
-                        color = palette.text2,
-                        size = 12.sp,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (item.locations.isNotEmpty()) {
-                    AppText(
-                        item.locations.take(2).joinToString("\n"),
-                        color = palette.text3,
-                        size = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (item.kind == "permission") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        val options = item.options.take(4)
-                        val primaryIndex = options.indexOfFirst {
-                            it.kind.equals("allow_once", true) || it.id.equals("allow_once", true)
-                        }.takeIf { it >= 0 } ?: options.indexOfFirst {
-                            it.kind.contains("allow", true) || it.name.contains("允许")
-                        }
-                        options.forEachIndexed { index, option ->
-                            val danger = option.kind.contains("reject", true) ||
-                                option.kind.contains("deny", true) || option.name.contains("拒绝")
-                            val primary = index == primaryIndex && !danger
-                            RuntimePillButton(
-                                text = option.name.ifEmpty { option.id },
-                                testTag = "runtime-approve-${item.requestId}-${option.id}",
-                                danger = danger,
-                                primary = primary,
-                                enabled = !busy,
-                            ) { actions.approve(item, option.id) }
-                        }
-                    }
-                } else {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        RuntimePillButton(
-                            text = Loc.t("回答", "Answer"),
-                            testTag = "runtime-elicit-open-${item.requestId}",
-                            primary = true,
-                            enabled = !busy,
-                        ) { actions.openElicit(item) }
-                        RuntimePillButton(
-                            text = Loc.t("拒绝", "Decline"),
-                            testTag = "runtime-elicit-decline-${item.requestId}",
-                            danger = true,
-                            enabled = !busy,
-                        ) { actions.answerElicit(item, "decline") }
-                    }
-                }
-            }
-        }
+        pending.take(4).forEach { item -> RuntimePendingCard(state, vm, groupId, item) }
         if (pending.size > 4) {
             AppText(
                 Loc.t("还有 ${pending.size - 4} 项待响应", "${pending.size - 4} more pending"),
                 color = palette.text3,
                 size = 11.5.sp,
             )
+        }
+    }
+}
+
+@Composable
+internal fun RuntimePendingCard(state: ChatUiState, vm: ChatViewModel, groupId: String, item: RuntimePendingDto, beforeElicit: () -> Unit = {}) {
+    val palette = LocalPalette.current
+    val actions = vm.runtimeActions
+    val busy = state.runtime.busy || state.variant == com.codebay.chat.core.Variant.Unauthorized
+    val memberName = state.members.values
+        .firstOrNull { (it.group == groupId || it.dmId == groupId) && it.id == item.memberId }?.name
+        ?: item.memberId
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface)
+            .border(1.dp, palette.hairline, RoundedCornerShape(14.dp))
+            .padding(12.dp)
+            .testTag("runtime-pending-${item.kind}-${item.requestId}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val permission = item.kind == "permission"
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (permission) palette.warningSoft else palette.primarySoft)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                AppText(
+                    if (permission) Loc.t("权限审批", "Approval") else Loc.t("Agent 提问", "Agent question"),
+                    color = if (permission) palette.warning else palette.primary,
+                    size = 11.sp,
+                    weight = FontWeight.SemiBold,
+                )
+            }
+            AppText(
+                memberName,
+                color = palette.text2,
+                size = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        AppText(
+            item.title.ifEmpty {
+                if (item.kind == "permission") Loc.t("工具调用审批", "Tool approval")
+                else Loc.t("需要你的回答", "Needs your answer")
+            },
+            color = palette.text,
+            size = 14.sp,
+            weight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (item.detail.isNotBlank()) {
+            AppText(
+                item.detail,
+                color = palette.text2,
+                size = 12.sp,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (item.locations.isNotEmpty()) {
+            AppText(
+                item.locations.take(2).joinToString("\n"),
+                color = palette.text3,
+                size = 11.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (item.kind == "permission") {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val options = item.options.take(4)
+                val primaryIndex = options.indexOfFirst {
+                    it.kind.equals("allow_once", true) || it.id.equals("allow_once", true)
+                }.takeIf { it >= 0 } ?: options.indexOfFirst {
+                    it.kind.contains("allow", true) || it.name.contains("允许")
+                }
+                options.forEachIndexed { index, option ->
+                    val danger = option.kind.contains("reject", true) ||
+                        option.kind.contains("deny", true) || option.name.contains("拒绝")
+                    val primary = index == primaryIndex && !danger
+                    RuntimePillButton(
+                        text = option.name.ifEmpty { option.id },
+                        testTag = "runtime-approve-${item.requestId}-${option.id}",
+                        danger = danger,
+                        primary = primary,
+                        enabled = !busy,
+                    ) { actions.approve(item, option.id) }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                RuntimePillButton(
+                    text = Loc.t("回答", "Answer"),
+                    testTag = "runtime-elicit-open-${item.requestId}",
+                    primary = true,
+                    enabled = !busy,
+                ) { beforeElicit(); actions.openElicit(item) }
+                RuntimePillButton(
+                    text = Loc.t("拒绝", "Decline"),
+                    testTag = "runtime-elicit-decline-${item.requestId}",
+                    danger = true,
+                    enabled = !busy,
+                ) { actions.answerElicit(item, "decline") }
+            }
         }
     }
 }
@@ -501,45 +537,18 @@ private fun RuntimeActionsSheet(state: ChatUiState, vm: ChatViewModel) {
     val queued = runtimeMembers.values.sumOf { it.queue.size.coerceAtLeast(it.queued) }
     val pendingCount = RuntimeHelpers.pendingForTopic(state, groupId, topicId).size
     val active = running > 0 || needs > 0 || errors > 0 || queued > 0 || pendingCount > 0
-    MgmtSheetContainer(
-        title = Loc.t("运行控制", "Runtime controls"),
-        subtitle = subtitle.ifEmpty { null },
-        onDismiss = actions::closeSheet,
-    ) {
-        IosRow(
-            title = Loc.t("自动接力", "Auto relay"),
-            value = if (paused) Loc.t("恢复接力", "Resume relay") else Loc.t("暂停接力", "Pause relay"),
-            valueColor = palette.primary,
-            showChevron = false,
-            enabled = topicId.isNotEmpty() && !rt.busy,
-            modifier = Modifier.testTag("runtime-pause"),
-            onClick = {
-                if (topicId.isNotEmpty()) actions.pauseTopic(groupId, topicId, !paused)
-            },
-        )
-        if (active) {
-            HLine(modifier = Modifier.padding(start = 16.dp))
-            IosRow(
-                title = Loc.t("中断当前话题生成", "Stop topic generation"),
-                danger = true,
-                showChevron = false,
-                enabled = !rt.busy,
-                modifier = Modifier.testTag("runtime-stop"),
-                onClick = {
-                    actions.closeSheet()
-                    actions.requestCancelTopic(groupId, topicId)
-                },
-            )
-        }
-        IosSheetGroupLabel(Loc.t("成员 · ${members.size} 人", "Members · ${members.size}"))
-        if (members.isEmpty()) {
-            AppText(
-                Loc.t("暂无可控制的成员", "No members to control"),
-                color = palette.text3,
-                size = 13.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-            )
-        }
+    Column(Modifier.fillMaxSize().background(palette.bg).pointerInput(Unit) { detectTapGestures {} }.testTag("screen-runtime-actions")) {
+        IosSettingsBar(Loc.t("运行管理", "Runtime"), actions::closeSheet)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 12.dp, bottom = 24.dp)) {
+            if (subtitle.isNotEmpty()) AppText(subtitle, color = palette.text2, size = 12.sp, modifier = Modifier.padding(horizontal = 17.dp, vertical = 4.dp))
+            ListCard {
+                IosRow(title = if (paused) Loc.t("恢复接力", "Resume relay") else Loc.t("暂停接力", "Pause relay"), subtitle = if (paused) Loc.t("恢复自动协作", "Resume automatic collaboration") else Loc.t("暂停后保留队列中的任务", "Keep queued tasks while paused"), titleWeight = FontWeight.Bold, enabled = topicId.isNotEmpty() && !rt.busy, modifier = Modifier.testTag("runtime-pause"), onClick = { if (topicId.isNotEmpty()) actions.pauseTopic(groupId, topicId, !paused) })
+                HLine()
+                IosRow(title = Loc.t("中断当前话题生成", "Stop topic generation"), titleWeight = FontWeight.Bold, danger = active, enabled = active && !rt.busy && topicId.isNotEmpty(), modifier = Modifier.testTag("runtime-stop"), onClick = { actions.closeSheet(); actions.requestCancelTopic(groupId, topicId) })
+            }
+            SectionLabel(Loc.t("当前会话 · 成员状态", "Current chat · members"))
+            ListCard {
+                if (members.isEmpty()) AppText(Loc.t("暂无可控制的成员", "No members to control"), color = palette.text2, size = 13.sp, modifier = Modifier.padding(16.dp))
         members.forEachIndexed { index, member ->
             if (index > 0) HLine(modifier = Modifier.padding(start = 16.dp))
             val runtime = runtimeMembers[member.id]
@@ -547,18 +556,23 @@ private fun RuntimeActionsSheet(state: ChatUiState, vm: ChatViewModel) {
             val queueSize = maxOf(runtime?.queue?.size ?: 0, runtime?.queued ?: 0)
             val detail = buildString {
                 append(Loc.t(statePair.first, statePair.second))
-                if (queueSize > 0) append(" · ${Loc.t("排队", "Queued")} $queueSize")
+                append(" · ${Loc.t("排队", "Queued")} $queueSize")
             }
             val displayName = MemberConstants.memberDisplayName(member.name, member.handle, member.key)
                 .ifEmpty { Loc.t("未命名成员", "Unnamed member") }
             IosRow(
                 title = displayName,
-                value = detail,
-                valueColor = runtimeStatusColor(palette, runtime),
+                subtitle = detail,
+                titleWeight = FontWeight.Bold,
                 leading = { Avatar("dm", member.key, 36.dp, state, modelOverride = member) },
                 modifier = Modifier.testTag("runtime-member-${member.id}"),
                 onClick = { actions.openMemberActions(groupId, topicId, member.id) },
             )
+        }
+            }
+            SectionLabel(Loc.t("排队任务 · $queued", "Queued tasks · $queued"))
+            if (queued == 0) AppText(Loc.t("暂无排队任务", "No queued tasks"), color = palette.text2, size = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp))
+            else IosFootnote(Loc.t("点击成员查看并管理该成员的任务队列。", "Select a member to manage their queued tasks."))
         }
     }
 }

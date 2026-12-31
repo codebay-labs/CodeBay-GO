@@ -117,17 +117,25 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
 
     Box(Modifier.fillMaxSize().background(palette.grouped).testTag("screen-member-editor")) {
         Column(Modifier.fillMaxSize()) {
-            // Top bar: glass close on the left, glass save check on the right.
-            IosFormBar(
-                title = title,
-                onClose = actions::closeEditor,
-                onSave = actions::saveEditor,
-                saveEnabled = !draft.saving && !draft.loadingAvatar,
-                saveBusy = draft.saving || draft.loadingAvatar,
-                saveLabel = saveLabel,
-                saveTag = "member-editor-save",
-            )
+            IosSettingsBar(title, actions::closeEditor)
 
+            // Scrollable form body.
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FieldLabelRow(Loc.t("名称", "Name"), overrideKeys, "display_name")
+                    EditorTextInput(draft.name, { v -> actions.updateDraft { it.copy(name = v) } }, Loc.t("名称", "Name"), tag = "member-editor-name")
+                    Spacer(Modifier.height(5.dp))
+                    FieldLabelRow(Loc.t("职责", "Role"), overrideKeys, "role")
+                    EditorTextInput(draft.role, { v -> actions.updateDraft { it.copy(role = v) } }, Loc.t("职责描述", "Role description"), singleLine = false, minLines = 1, tag = "member-editor-role")
+                    PrimaryButton(saveLabel, actions::saveEditor, modifier = Modifier.fillMaxWidth().testTag("member-editor-save"), enabled = !draft.saving && !draft.loadingAvatar)
+                }
             // Sticky sync status bar.
             if (draft.mode == MemberEditorMode.EditProfile && draft.profileId.isNotEmpty()) {
                 val linked = mgmt.linkedMembersOfProfile(draft.profileId)
@@ -222,15 +230,7 @@ fun MemberEditorScreen(state: ChatUiState, vm: ChatViewModel) {
                 tagFor = { key -> "editor-tab-$key" },
             )
 
-            // Scrollable form body.
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+                SectionLabel(Loc.t("详细配置", "Detailed configuration"))
                 when (draft.tab) {
                     MemberEditorTab.Environment -> EnvironmentTab(
                         draft = draft,
@@ -538,7 +538,7 @@ private fun LinkSummaryCard(
 ) {
     val palette = LocalPalette.current
     Box(Modifier.padding(top = 4.dp, bottom = 2.dp)) {
-        ListCard {
+        ListCard(horizontalPadding = 3.dp) {
             IosRow(
                 title = title,
                 subtitle = subtitle,
@@ -605,12 +605,12 @@ private fun EditorTextInput(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
-            .background(palette.surface2)
-            .padding(horizontal = 12.dp, vertical = if (singleLine) 10.dp else 10.dp),
+            .clip(RoundedCornerShape(15.dp))
+            .background(palette.surface).border(1.dp, palette.line, RoundedCornerShape(15.dp))
+            .heightIn(min = 46.dp).padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         if (value.isEmpty()) {
-            AppText(placeholder, color = palette.text3, size = 13.5.sp)
+            AppText(placeholder, color = palette.text3, size = 15.sp)
         }
         BasicTextField(
             value = value,
@@ -619,7 +619,7 @@ private fun EditorTextInput(
             minLines = minLines,
             textStyle = TextStyle(
                 color = palette.text,
-                fontSize = 13.5.sp,
+                fontSize = 15.sp,
                 fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
                 lineHeight = 19.sp,
             ),
@@ -843,14 +843,7 @@ private fun IdentityTab(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FieldLabelRow(Loc.t("显示名", "Display name"), overrideKeys, "display_name")
-            EditorTextInput(
-                value = draft.name,
-                onValueChange = { v -> onUpdate { it.copy(name = v) } },
-                placeholder = Loc.t("如 开发主力 / 代码评审", "e.g. Builder / Reviewer"),
-            )
-        }
+
     }
 
     EditorCard {
@@ -984,16 +977,6 @@ private fun DutiesTab(
 ) {
     val palette = LocalPalette.current
 
-    EditorCard {
-        FieldLabelRow(Loc.t("职责描述", "Role description"), overrideKeys, "role")
-        EditorTextInput(
-            value = draft.role,
-            onValueChange = { v -> onUpdate { it.copy(role = v) } },
-            placeholder = Loc.t("例如：负责编写与重构代码 / 编译验证与排查", "e.g. Code implementation / build verification"),
-            singleLine = false,
-            minLines = 3,
-        )
-    }
 
     EditorCard {
         FieldLabelRow(Loc.t("技能来源", "Skill source"), overrideKeys, "skill_mode", "skills")

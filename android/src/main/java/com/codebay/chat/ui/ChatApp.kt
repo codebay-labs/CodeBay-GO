@@ -41,7 +41,7 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
     val state = vm.state
     val dark = state.themeMode.isDark(isSystemInDarkTheme())
     val palette = if (dark) DarkPalette else LightPalette
-    val darkSystemBars = dark || state.screen == Screen.Scan || state.screen == Screen.Denied
+    val darkSystemBars = dark || state.screen == Screen.Scan
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -50,7 +50,7 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
         val controller = WindowCompat.getInsetsController(activity.window, view)
         controller.isAppearanceLightStatusBars = !darkSystemBars
         controller.isAppearanceLightNavigationBars = !darkSystemBars
-        val background = if (state.screen == Screen.Scan || state.screen == Screen.Denied) {
+        val background = if (state.screen == Screen.Scan) {
             Color(0xFF0B0B0D)
         } else {
             palette.bg
@@ -111,7 +111,7 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    if (state.screen == Screen.Scan || state.screen == Screen.Denied) Color(0xFF0B0B0D)
+                    if (state.screen == Screen.Scan) Color(0xFF0B0B0D)
                     else palette.bg,
                 )
                 .windowInsetsPadding(WindowInsets.safeDrawing),
@@ -124,7 +124,6 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.Failed -> FailedScreen(vm)
                 Screen.Home, Screen.Contacts, Screen.Me -> Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f)) {
-                        InkHeader()
                         when (state.screen) {
                             Screen.Home -> HomeScreen(state, vm)
                             Screen.Contacts -> ContactsScreen(state, vm)
@@ -138,6 +137,7 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.DmChat -> DmChatScreen(state, vm)
                 Screen.NewTopic -> NewTopicScreen(state, vm)
                 Screen.FilePreview -> FilePreviewScreen(state, vm)
+                Screen.AppSettings -> AppSettingsScreen(state, vm)
                 Screen.ConnectionSettings -> ConnectionSettingsScreen(state, vm)
                 Screen.AboutUpdate -> AboutUpdateScreen(state, vm)
                 Screen.ManualRelay -> ManualRelayScreen(state, vm)

@@ -90,9 +90,9 @@ fun IosSwitch(
     enabled: Boolean = true,
 ) {
     val palette = LocalPalette.current
-    val trackWidth = 50.dp
-    val trackHeight = 30.dp
-    val thumbSize = 26.dp
+    val trackWidth = 38.dp
+    val trackHeight = 23.dp
+    val thumbSize = 17.dp
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) trackWidth - thumbSize - 3.dp else 3.dp,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
@@ -101,7 +101,7 @@ fun IosSwitch(
     val track by animateColorAsState(
         targetValue = when {
             !enabled -> palette.surface2
-            checked -> palette.green
+            checked -> palette.primary
             else -> palette.text3.copy(alpha = 0.28f)
         },
         animationSpec = tween(180),
@@ -135,7 +135,7 @@ fun IosSwitch(
                     CircleShape,
                     Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.18f), offset = DpOffset(0.dp, 1.dp)),
                 )
-                .background(Color.White, CircleShape),
+                .background(if (checked && palette.dark) palette.onPrimary else Color.White, CircleShape),
         )
     }
 }
@@ -210,7 +210,7 @@ fun IosRow(
                     .background(iconBackground),
                 contentAlignment = Alignment.Center,
             ) {
-                UiIcon(leadingIcon, 17.dp, iconTint, strokeWidth = 1.9f)
+                UiIcon(leadingIcon, 17.dp, if (iconTint == Color.White && (iconBackground == palette.primary || iconBackground == palette.green)) palette.onPrimary else iconTint, strokeWidth = 1.9f)
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -320,22 +320,23 @@ fun IosFormBar(
     closeDescription: String = Loc.t("关闭", "Close"),
 ) {
     val palette = LocalPalette.current
+    Column(Modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(58.dp)
-            .padding(horizontal = 10.dp),
+            .height(64.dp)
+            .padding(horizontal = 17.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlassNavButton("xmark", onClose, contentDescription = closeDescription, size = 40.dp, iconSize = 18.dp)
+        GlassNavButton("chevron-left", onClose, contentDescription = closeDescription, size = 40.dp, iconSize = 18.dp)
         AppText(
             title,
             color = palette.text,
-            size = 17.sp,
-            weight = FontWeight.SemiBold,
+            size = 16.sp,
+            weight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
+            textAlign = TextAlign.Start,
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
         if (onSave != null) {
@@ -350,6 +351,8 @@ fun IosFormBar(
             Spacer(Modifier.size(40.dp))
         }
     }
+    HLine()
+    }
 }
 
 @Composable
@@ -359,8 +362,9 @@ fun IosSettingsBar(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
+    Column(modifier.fillMaxWidth()) {
     Row(
-        modifier = modifier.fillMaxWidth().height(56.dp).padding(horizontal = 10.dp),
+        modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 17.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlassNavButton(
@@ -377,10 +381,12 @@ fun IosSettingsBar(
             weight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
+            textAlign = TextAlign.Start,
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
         Spacer(Modifier.size(40.dp))
+    }
+    HLine()
     }
 }
 
@@ -398,7 +404,7 @@ fun IosSheet(
     var shown by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) { shown = true }
-    val sheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+    val sheetShape = RoundedCornerShape(topStart = 23.dp, topEnd = 23.dp)
     BoxWithConstraints(modifier.fillMaxSize()) {
         val maxSheet = maxHeight * maxHeightFraction
         Box(
@@ -421,19 +427,8 @@ fun IosSheet(
                     .heightIn(max = maxSheet)
                     .offset { IntOffset(0, dragOffset.roundToInt()) }
                     .clip(sheetShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                palette.surface.copy(alpha = if (palette.dark) 0.98f else 0.97f),
-                                palette.surface.copy(alpha = if (palette.dark) 0.94f else 0.92f),
-                            ),
-                        ),
-                    )
-                    .border(
-                        1.dp,
-                        Color.White.copy(alpha = if (palette.dark) 0.10f else 0.72f),
-                        sheetShape,
-                    )
+                    .background(palette.surface)
+                    .border(1.dp, palette.line, sheetShape)
                     .pointerInput(Unit) { detectTapGestures { } }
                     .imePadding()
                     .padding(bottom = 18.dp),
@@ -534,19 +529,17 @@ fun IosSegmented(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     tagFor: (String) -> String? = { null },
-    selectedTextColor: Color = LocalPalette.current.text,
+    selectedTextColor: Color = LocalPalette.current.onPrimary,
 ) {
     val palette = LocalPalette.current
-    val gap = 3.dp
+    val gap = 5.dp
     val selectedIndex = options.indexOfFirst { it.first == selectedKey }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
-            .background(palette.surface2.copy(alpha = if (palette.dark) 0.9f else 1f))
-            .padding(3.dp),
+            .padding(vertical = 2.dp),
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().height(34.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(38.dp)) {
             val count = options.size
             val segmentWidth = if (count > 0) {
                 ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
@@ -563,10 +556,9 @@ fun IosSegmented(
                     modifier = Modifier
                         .offset(x = pillOffset)
                         .width(segmentWidth)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(palette.surface)
-                        .border(0.5.dp, palette.hairline, RoundedCornerShape(9.dp))
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(palette.primary)
                         .testTag("ios-segmented-pill"),
                 )
             }
@@ -582,9 +574,10 @@ fun IosSegmented(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
+                            .height(38.dp)
                             .then(if (tag != null) Modifier.testTag(tag) else Modifier)
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(CircleShape)
+                            .border(1.dp, if (active) palette.primary else palette.line, CircleShape)
                             .selectable(active, interaction, null, role = Role.Tab) { onSelect(key) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -614,7 +607,7 @@ fun IosHero(
     iconBackground: Brush? = null,
 ) {
     val palette = LocalPalette.current
-    val resolvedBackground = iconBackground ?: Brush.linearGradient(listOf(Color(0xFF71C8FF), palette.primary))
+    val resolvedBackground = iconBackground ?: Brush.linearGradient(listOf(palette.primarySoft, palette.primary))
     Row(
         modifier = modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -627,7 +620,7 @@ fun IosHero(
                 .background(resolvedBackground),
             contentAlignment = Alignment.Center,
         ) {
-            UiIcon(icon, 27.dp, Color.White, strokeWidth = 1.9f)
+            UiIcon(icon, 27.dp, if (iconBackground == null) palette.onPrimary else Color.White, strokeWidth = 1.9f)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AppText(

@@ -70,44 +70,10 @@ fun LazyListScope.contactsManagementItems(
         else "${m.name} ${m.handle} ${m.groupName} ${m.remote} ${m.agentKind} ${m.model}".lowercase().contains(query)
     }
 
-    item {
-        val palette = LocalPalette.current
-        SectionLabel(Loc.t("群组", "Groups"), "${groups.size} ${Loc.t("个", "")}")
-        ListCard {
-            if (groups.isEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
-                    AppText(Loc.t("没有匹配的群组", "No matching groups"), color = palette.text3, size = 12.sp)
-                }
-            } else {
-                groups.forEachIndexed { index, group ->
-                    if (index > 0) HLine(modifier = Modifier.padding(start = 68.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().tap { vm.openGroup(group.id) }.padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(11.dp),
-                    ) {
-                        Avatar("group", group.id, 46.dp, state)
-                        Column(Modifier.weight(1f)) {
-                            AppText(group.name, color = palette.text, size = 15.sp, weight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            AppText(
-                                "${group.memberKeys.count { ChatHelpers.memberOf(state, it).enabled }} ${Loc.t("位成员 · 点击进入群聊", "members · Open group")}",
-                                color = palette.text3,
-                                size = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                        UiIcon("chevron-right", 17.dp, palette.text3.copy(alpha = 0.7f))
-                    }
-                }
-            }
-        }
-    }
 
     item {
         val palette = LocalPalette.current
-        SectionLabel(Loc.t("机器人档案", "Bot profiles"), "${filteredProfiles.size} ${Loc.t("位", "")}")
+        SectionLabel(Loc.t("成员", "Members"), "${filteredProfiles.size} ${Loc.t("位", "")}")
         ListCard {
             if (!mgmt.loaded && mgmt.loading) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
@@ -134,6 +100,41 @@ fun LazyListScope.contactsManagementItems(
                     if (idx > 0) HLine(modifier = Modifier.padding(start = 68.dp))
                     val linkCount = mgmt.linkedMembersOfProfile(profile.id).count { !it.isDm() }
                     ContactsProfileRow(profile, linkCount, state, vm)
+                }
+            }
+        }
+    }
+
+    item {
+        val palette = LocalPalette.current
+        SectionLabel(Loc.t("群聊", "Groups"), "${groups.size} ${Loc.t("个", "")}")
+        Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp)) {
+            if (groups.isEmpty()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
+                    AppText(Loc.t("没有匹配的群组", "No matching groups"), color = palette.text3, size = 12.sp)
+                }
+            } else {
+                groups.forEachIndexed { index, group ->
+                    if (index > 0) HLine(modifier = Modifier.padding(start = 53.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().tap { vm.openGroup(group.id) }.heightIn(min = 68.dp).padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                    ) {
+                        Avatar("group", group.id, 41.dp, state)
+                        Column(Modifier.weight(1f)) {
+                            AppText(group.name, color = palette.text, size = 15.sp, weight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            AppText(
+                                state.convs.firstOrNull { it.type == "group" && it.ref == group.id }?.preview.orEmpty().ifBlank { "${group.memberKeys.count { ChatHelpers.memberOf(state, it).enabled }} ${Loc.t("位成员", "members")}" },
+                                color = palette.text3,
+                                size = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        UiIcon("chevron-right", 17.dp, palette.text3.copy(alpha = 0.7f))
+                    }
                 }
             }
         }
@@ -193,32 +194,31 @@ private fun ContactsProfileRow(profile: ProfileDto, groupCount: Int, state: Chat
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Avatar("dm", model.key, 46.dp, state, modelOverride = model)
+        Avatar("dm", model.key, 35.dp, state, modelOverride = model)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppText(
                     profile.name,
                     color = palette.text,
                     size = 15.sp,
-                    weight = FontWeight.SemiBold,
+                    weight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                TagLabel(MemberConstants.envLabel(profile.remote), "host", Modifier.padding(start = 6.dp))
+
             }
             val sub = buildString {
-                append(ChatFormat.modelDisplay(profile.model).ifEmpty { MemberConstants.engineName(profile.agentKind) })
+                append(profile.role.ifBlank { ChatFormat.modelDisplay(profile.model).ifEmpty { MemberConstants.engineName(profile.agentKind) } })
                 if (profile.handle.isNotEmpty()) append(" · @").append(profile.handle)
                 if (groupCount > 0) append(Loc.t(" · ${groupCount}群", " · ${groupCount}g"))
             }
             AppText(
                 sub,
                 color = palette.text3,
-                size = 12.sp,
+                size = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }

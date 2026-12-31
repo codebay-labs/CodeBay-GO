@@ -829,16 +829,24 @@ class ChatViewModel internal constructor(
         if (!guardUnauthorized()) openScreen(Screen.Me)
     }
 
+    private var settingsParent = Screen.Me
+
     fun openConnectionSettings() {
-        if (!guardUnauthorized()) openScreen(Screen.ConnectionSettings)
+        if (!guardUnauthorized()) {
+            settingsParent = if (state.screen == Screen.AppSettings) Screen.AppSettings else Screen.Me
+            openScreen(Screen.ConnectionSettings)
+        }
     }
 
     fun openAboutUpdate() {
-        if (!guardUnauthorized()) openScreen(Screen.AboutUpdate)
+        if (!guardUnauthorized()) {
+            settingsParent = if (state.screen == Screen.AppSettings) Screen.AppSettings else Screen.Me
+            openScreen(Screen.AboutUpdate)
+        }
     }
 
     fun openSettings() {
-        // Handled by the Activity through the screen callback.
+        if (!guardUnauthorized()) openScreen(Screen.AppSettings)
     }
 
     fun submitQr(qr: String) {
@@ -2752,8 +2760,12 @@ class ChatViewModel internal constructor(
             if (current.topicFromHome) openScreen(Screen.Home) else openGroupTopics(current.groupId)
             return true
         }
-        if (current.screen == Screen.ConnectionSettings || current.screen == Screen.AboutUpdate) {
+        if (current.screen == Screen.AppSettings) {
             state = current.copy(screen = Screen.Me, overlay = Overlay.None)
+            return true
+        }
+        if (current.screen == Screen.ConnectionSettings || current.screen == Screen.AboutUpdate) {
+            state = current.copy(screen = settingsParent, overlay = Overlay.None)
             return true
         }
         if (current.screen == Screen.ManualRelay) {

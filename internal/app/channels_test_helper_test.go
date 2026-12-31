@@ -126,6 +126,8 @@ func mountChannelsDaemon(t *testing.T, app *App, driver channels.Driver) *channe
 	reg := rpc.NewRegistry()
 	h.reg = reg
 	svc.Register(reg)
+	registerTestFilesAndGitRPCs(reg)
+	registerTestBili(reg)
 	reg.Use(rpc.AuthMiddleware(reg, nil))
 	idem, err := rpc.OpenIdempotencyStore(filepath.Join(t.TempDir(), "rpc-idempotency.sqlite"))
 	if err != nil {

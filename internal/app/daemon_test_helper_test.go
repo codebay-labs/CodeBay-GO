@@ -164,7 +164,6 @@ func newTestDaemon(dir string) (*testDaemon, error) {
 		return nil, err
 	}
 	reg := rpc.NewRegistry()
-	filesapi.RegisterDesktop(reg)
 	reg.Use(rpc.AuthMiddleware(reg, nil))
 
 	settingsAPI := settingsapi.New(settings.Open(paths.SettingsFile()))
@@ -212,20 +211,7 @@ func newTestDaemon(dir string) (*testDaemon, error) {
 	reg.RegisterWithMeta(protocol.MethodAgentsScan, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agentsAPI.Scan)
 	reg.RegisterWithMeta(protocol.MethodAgentsResolve, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), agentsAPI.Resolve)
 
-	filesAPI := filesapi.New(files.New())
-	reg.RegisterWithMeta(protocol.MethodFilesList, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.List)
-	reg.RegisterWithMeta(protocol.MethodFilesListDir, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.ListDir)
-	reg.RegisterWithMeta(protocol.MethodFilesSearch, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Search)
-	reg.RegisterWithMeta(protocol.MethodFilesRead, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Read)
-	reg.RegisterWithMeta(protocol.MethodFilesWrite, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Write)
-	reg.RegisterWithMeta(protocol.MethodFilesStat, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Stat)
-	reg.RegisterWithMeta(protocol.MethodFilesRemove, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Remove)
-	reg.RegisterWithMeta(protocol.MethodFilesRename, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Rename)
-	reg.RegisterWithMeta(protocol.MethodFilesMkdir, rpc.ScopedMeta(true, true, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Mkdir)
-	reg.RegisterWithMeta(protocol.MethodFilesCopy, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Copy)
-	reg.RegisterWithMeta(protocol.MethodFilesPreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Preview)
-
-	registerTestGitRPCs(reg)
+	registerTestFilesAndGitRPCs(reg)
 
 	d := &testDaemon{reg: reg, index: index, dir: indexDir, quotaDir: dir}
 	d.cache = newTestCacheStub()
@@ -362,4 +348,26 @@ func wireTestRPC(t *testing.T, a *App) *testDaemon {
 		a.remoteCache = newDaemonCache(a)
 	}
 	return d
+}
+
+// registerTestFilesAndGitRPCs wires the daemon's real files.* and git.* services
+// into reg. Both the full test daemon and the channels fixture use it: the app
+// reads and writes every file through these RPCs, so any in-process daemon an
+// App is pointed at must serve them.
+func registerTestFilesAndGitRPCs(reg *rpc.Registry) {
+	filesapi.RegisterDesktop(reg)
+	filesAPI := filesapi.New(files.New())
+	reg.RegisterWithMeta(protocol.MethodFilesList, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.List)
+	reg.RegisterWithMeta(protocol.MethodFilesListDir, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.ListDir)
+	reg.RegisterWithMeta(protocol.MethodFilesSearch, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Search)
+	reg.RegisterWithMeta(protocol.MethodFilesRead, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Read)
+	reg.RegisterWithMeta(protocol.MethodFilesWrite, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Write)
+	reg.RegisterWithMeta(protocol.MethodFilesStat, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Stat)
+	reg.RegisterWithMeta(protocol.MethodFilesRemove, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Remove)
+	reg.RegisterWithMeta(protocol.MethodFilesRename, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Rename)
+	reg.RegisterWithMeta(protocol.MethodFilesMkdir, rpc.ScopedMeta(true, true, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Mkdir)
+	reg.RegisterWithMeta(protocol.MethodFilesCopy, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Copy)
+	reg.RegisterWithMeta(protocol.MethodFilesPreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Preview)
+
+	registerTestGitRPCs(reg)
 }

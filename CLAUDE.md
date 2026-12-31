@@ -2,7 +2,7 @@
 
 ## 改前必查 Postmortem
 
-- 动 `internal/app`、`internal/channels`、`internal/acpservice`、`internal/remotessh`、`cmd/render` 前，先查 `docs/postmortem/INDEX.md` 阅读对应复盘；修复 P0/P1 竞态、崩溃或 CI flake 后必须补写复盘并更新索引。
+- 动 `internal/app`、`internal/channels`、`internal/acpservice`、`internal/remotessh`、`tools/dev/render` 前，先查 `docs/postmortem/INDEX.md` 阅读对应复盘；修复 P0/P1 竞态、崩溃或 CI flake 后必须补写复盘并更新索引。
 
 ## 文案与示例脱敏（硬性）
 

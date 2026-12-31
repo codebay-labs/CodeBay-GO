@@ -2,7 +2,7 @@
 
 > **状态**：v2 · 已实施完成（Phase 0–4 全部落地，实施记录与遗留边界见第八节）  
 > **日期**：2026-12-30（2026-12-31 补充实施状态）  
-> **适用范围**：CodeBay Go 桌面端（`internal/app`）、核心后台（`cmd/codebay --daemon` / `cmd/codebayd`）、桥接层（`internal/chatbridge`）、Android 客户端（`android/`）及后续 iOS / Web / CLI 客户端。
+> **适用范围**：CodeBay Go 桌面端（`internal/app`）、核心后台（`codebay daemon`，桌面与 headless 构建）、桥接层（`internal/chatbridge`）、Android 客户端（`android/`）及后续 iOS / Web / CLI 客户端。
 
 > **版本修订摘要（v1 → v2，对照评审 `#1564`）**
 > 1. 固化 4 项正式拍板决策（`/v2/rpc` + `/v2/blob` 主协议、取消无 Daemon 降级、移动端默认最小权限并支持按设备授权、Phase 0 → 1 → 2 严格串行推进）。
@@ -230,7 +230,7 @@ flowchart TD
 | 5. 版本与能力协商 | 新增 `daemon.describe` RPC，返回 `protocol_version`、`schema_version`、`instance_id`、`capabilities`、`granted_scopes`、`max_frame_bytes`、`min_supported_client`；握手不兼容时明确报错引导升级。 |
 
 - **跨端代码生成**：从 Schema 自动生成 Kotlin（Android）、Swift（未来 iOS）、TypeScript（未来 Web）DTO 与 WS RPC 存根，消除手工维护 `ApiParsing.kt`、`ChatModels.kt`、`MemberModels.kt` 等易漂移代码。
-- **统一 Go 客户端 `internal/client`**：合并现有 `internal/app/daemon_client.go` 与 `internal/app/agentclient.go`，内置自动重连、`instance_id/seq` 缺口恢复、`idempotency_key` 生成与 PTY 数据流封装，供 `internal/app` 与 `cmd/codebayctl` 共用。
+- **统一 Go 客户端 `internal/client`**：合并现有 `internal/app/daemon_client.go` 与 `internal/app/agentclient.go`，内置自动重连、`instance_id/seq` 缺口恢复、`idempotency_key` 生成与 PTY 数据流封装，供 `internal/app` 与 `internal/cli` 共用。
 - **架构依赖护栏 `arch_guard_test.go`**：在 CI 中校验 `internal/app` 的 import 白名单与直接 `os.*` / `exec.Command` 调用存量，建立只减不增的棘轮门禁。
 
 ### 3.4 第四层：UI 壳边界清单

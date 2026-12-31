@@ -93,7 +93,8 @@ func (a *App) editorInstalls() map[string]string {
 	if a.agentEditor.host != "" {
 		return a.agentEditor.installs
 	}
-	return settingsAgentInstalls(a.editAgentValues())
+	installs, _ := a.settingsAgentInstalls(a.editAgentValues())
+	return installs
 }
 
 func agentDefaultChoices(values map[string]any) []settingsChoice {

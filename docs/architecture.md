@@ -40,8 +40,9 @@ make build              # = go tool mygo build
 ## 架构
 
 ```
-cmd/codebay              桌面入口（mygo.App，`--daemon` 分流到 daemoncmd）
-cmd/codebayd             远端/独立 daemon 小二进制（`--daemon-stdio`、`--vfs-agent` 等）
+cmd/codebay              唯一产品入口：桌面、headless、relay 编译角色；子命令统一分流
+internal/cli, relaycmd   控制 CLI 与独立中继命令实现
+tools/dev/{render,mockrender,probe}  仅开发工具
 internal/daemoncmd       daemon：RPC 注册与元数据、事件总线、Auth/HostRoute/幂等中间件、各域服务装配
 internal/{protocol,rpc,client}
                          跨端契约（DTO/错误码/事件/OpenRPC）、注册表与中间件、桌面/远端/Android SDK
@@ -88,7 +89,7 @@ internal/app             薄 UI：状态 + 视图 + RPC 客户端（不直连 DB
   主 App 经本地 IPC 的 `chat.pair.{start,snapshot,refresh,stop,scopes.get,scopes.set}` 控制，默认端口 8787。
   移动端通过 `/v2/rpc`（WebSocket JSON-RPC）与 `/v2/blob`（HTTP 二进制）访问，只接受已配对设备令牌与设备级
   Scope；回环 TCP/WebSocket 监听即使通过普通认证也拒绝配对管理类 RPC。远端 SSH daemon、stdio daemon 和
-  独立 `codebayd` 不启动该监听。停止配对、`Serve` 异常退出或 daemon 退出都会撤销未使用配对码并关闭 listener，
+  独立 headless `codebay daemon` 不启动该监听。停止配对、`Serve` 异常退出或 daemon 退出都会撤销未使用配对码并关闭 listener，
   daemon 退出还会清空内存会话令牌。协议与安全细节见 [chatbridge.md](chatbridge.md)。
 - **数据单源**：daemon 唯一拥有全部持久化数据（`settings.json` / `projects.json` / `terminal-tabs.json` /
   `diff-notes.json` / `workspace.json` / `session-index.sqlite` / `channels.sqlite` / `remote-cache.sqlite`

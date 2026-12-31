@@ -2,6 +2,7 @@ package daemoncmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -410,5 +411,25 @@ func TestGitRPCsHostRouteAndScopeMatrix(t *testing.T) {
 	}
 	if calls := hostRoutedGitCalls(env, protocol.MethodGitRun); len(calls) != 0 {
 		t.Fatalf("local git.run was forwarded to remote daemon (%d calls)", len(calls))
+	}
+}
+
+func TestForwardedGitWriteRetryKeepsIdempotencyKey(t *testing.T) {
+	env := newHostsE2EEnv(t)
+	env.setMachineHosts(t, "devbox")
+	local := localRPCContext()
+	mustCallTestRPC(t, env.h, local, protocol.MethodHostsConnect, map[string]any{"host": "devbox"}, nil)
+	call := func(key string) {
+		raw := fmt.Sprintf(`{"id":"write","method":"git.commit","idempotency_key":%q,"params":{"host":"devbox","directory":"/repo","message":"sample"}}`, key)
+		if got := callHandlerRPC(t, env.h, local, raw); got.Error != nil {
+			t.Fatal(got.Error)
+		}
+	}
+	call("operation-one")
+	call("operation-one")
+	call("operation-two")
+	rows := hostRoutedGitCalls(env, protocol.MethodGitCommit)
+	if len(rows) != 3 || rows[0].Key == "" || rows[0].Key != rows[1].Key || rows[0].Key == rows[2].Key {
+		t.Fatalf("wrong forwarded idempotency keys: %+v", rows)
 	}
 }

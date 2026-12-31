@@ -163,7 +163,7 @@ Windows / Linux 下将 `⌘` 对应为 `Ctrl`，`⌥` 对应为 `Alt`。
 ```sh
 make run      # 编译并启动应用
 make build    # 打包当前平台到 build/<os>-<arch>/
-GOTOOLCHAIN=auto go run ./cmd/mockrender  # 用合成数据重新生成 docs/images 里的界面截图
+GOTOOLCHAIN=auto go run ./tools/dev/mockrender  # 用合成数据重新生成 docs/images 里的界面截图
 ```
 
 提交前按改动面运行对应测试并重新打包：
@@ -187,3 +187,16 @@ CodeBay Go 的超长上下文增量折叠能力使用了开源项目 [billion-co
 ---
 
 <p align="center">如果 CodeBay Go 让你的 Agent 工作流更顺手，欢迎 Star 支持。</p>
+
+
+### 命令入口与构建角色
+
+同一套 `cmd/codebay` 源码提供三种构建，分别部署、不相互混入 UI 与服务依赖：
+
+- 默认构建：桌面窗口与本机 daemon；不带参数打开窗口，使用 `codebay daemon` 启动后台。
+- `-tags codebay_headless`：无 UI 的后台与控制 CLI，远程 Linux 自动部署仍沿用原资源和路径。
+- `-tags codebay_relay`：仅公网中继，`codebay relay -listen :8787`；不携带 daemon、数据库和 UI。
+
+控制命令：`codebay session <spawn|list|attach|kill>`、`codebay rpc <method> [json]`、`codebay channel <command>`、`codebay cron <command>`。开发辅助入口集中于 `tools/dev`，不进入安装包。
+
+`make cli` 和 `make relay` 分别生成 `.build-helpers/cli/codebay` 与 `.build-helpers/relay/codebay`，并提供历史命令名的兼容链接；旧的 daemon、MCP、Git editor、VFS 参数保持兼容。不要手工替换远端运行中的程序或更改其路径。

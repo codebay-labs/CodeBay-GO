@@ -30,6 +30,8 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: darwin
           GOARCH: arm64
+      - name: Verify standalone command roles
+        run: make verify-roles
       - name: Vet
         run: go vet ./...
       - name: Test core

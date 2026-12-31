@@ -1376,7 +1376,7 @@ func (a *App) pairingRelayCard(st *pairingUIState) {
 				relayStatus = t("等待配对服务启动", "Waiting for pairing service")
 			}
 		}
-		ui.Text(t("在服务器设置 CODEBAY_RELAY_KEY，启动 codebay-relay（默认端口 8787）。用有效证书配置 HTTPS，反向代理须支持 WebSocket。下方填写公网 HTTPS 地址和相同密钥，保存后等到已连接。", "Set CODEBAY_RELAY_KEY on your server and run codebay-relay (default port 8787). Configure HTTPS with a trusted certificate and WebSocket forwarding. Save the public HTTPS origin and matching key below, then wait for Connected.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
+		ui.Text(t("在服务器设置 CODEBAY_RELAY_KEY，启动 codebay relay（默认端口 8787）。用有效证书配置 HTTPS，反向代理须支持 WebSocket。下方填写公网 HTTPS 地址和相同密钥，保存后等到已连接。", "Set CODEBAY_RELAY_KEY on your server and run codebay relay (default port 8787). Configure HTTPS with a trusted certificate and WebSocket forwarding. Save the public HTTPS origin and matching key below, then wait for Connected.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
 		ui.Text(relayStatus).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
 		urlV := bindUI(&st.relayURLDraft)
 		urlInput := ui.TextInput(urlV).OnChange(func() { st.relayURLDraft = urlV.Peek() })

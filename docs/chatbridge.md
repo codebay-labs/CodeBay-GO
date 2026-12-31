@@ -9,7 +9,7 @@
 - 面板只在内存中展示 daemon 返回的二维码载荷、剩余有效期、服务状态、过期/已配对状态和已配对设备数。刷新调用 `chat.pair.refresh`，立即废止旧码并生成新码；没有可用线路时刷新失败并提示。一键配对码与已签发设备授权由三条线路共享。
 - 关闭面板时撤销未使用的二维码，已有配对设备时保留监听。退出桌面应用才会停止已有设备的监听。
 - 本机后台服务启动或窗口重新连接时，按已保存的地址和端口恢复监听，不生成配对码；已配对的中继或局域网独立设备会在原地址或线路重连后恢复，不自动签发新二维码。Tailscale 暂未就绪时每 15 秒重试。
-- 仅本机 App 管理的本机 daemon 可以提供配对服务。远端 SSH daemon、stdio daemon 和独立 `codebayd` 不启动 Tailscale HTTP listener；对这些 daemon 调用控制 RPC 会返回错误或空快照。
+- 仅本机 App 管理的本机 daemon 可以提供配对服务。远端 SSH daemon、stdio daemon 和独立 headless `codebay daemon` 不启动 Tailscale HTTP listener；对这些 daemon 调用控制 RPC 会返回错误或空快照。
 - 即使本机 daemon 启用了可选的本地回环 TCP（`CODEBAY_RPC_ADDR`）或 WebSocket（`CODEBAY_WS_ADDR`）监听，它们也不能调用配对 RPC 或读取二维码载荷；即使已通过普通 IPC 认证，服务端也会在分派前拒绝。其他 RPC 与 Unix 本地 IPC 不受影响。
 - 扫码后手机进入“消息”首页，合并展示群聊、私聊、话题与最近消息预览；同一会话内断线自动重连继续使用会话令牌；手机端以 Android Keystore AES-GCM 加密保存会话，应用重开后自动恢复并重连，取消配对、退出连接或更换监听地址后需要重新扫码。
 
@@ -120,7 +120,7 @@
 - 仅在 `running=true` 时返回 `endpoint`；仅 `state=active` 时返回 `payload`、`expires_at`、`remaining_ms`。
 - 已停止时仍可显示已配对设备。未配对且未启动或非本机 daemon 的快照只包含 `{"state":"empty","running":false,"endpoint":"","paired_devices":0}`，省略活动字段。
 - `paired_devices` 是 当前有效会话的数量。`stop` 只关闭 listener 并撤销未使用码，不注销已配对会话；在同一端点重新启动后已有手机会话可继续重连；后台重启后保留授权。
-- 非本机 daemon（远端 SSH、stdio、独立 `codebayd`）的 `start`/`refresh`/`stop` 返回 `invalid_request`，`snapshot` 返回空快照；错误信息经过脱敏，不包含配对码、载荷、令牌或节点身份。
+- 非本机 daemon（远端 SSH、stdio、独立 headless `codebay daemon`）的 `start`/`refresh`/`stop` 返回 `invalid_request`，`snapshot` 返回空快照；错误信息经过脱敏，不包含配对码、载荷、令牌或节点身份。
 - 只有 Unix 本地 IPC 可以控制配对或读取二维码。可选的回环 TCP 和 WebSocket 监听复用同一 handler 时，会在分派前明确拒绝 `chat.pair.resume`、`chat.pair.unpair`、`chat.pair.start`、`chat.pair.snapshot`、`chat.pair.refresh`、`chat.pair.stop`，统一返回 `invalid_request`，不启动/停止 listener、不返回载荷，也不改变已有配对状态；即使这些连接已通过普通认证也一样。其他 RPC 保持原行为。
 - HTTP 监听异常退出（`Serve` 返回错误）时，daemon 按该监听实例撤销未使用配对码、关闭 listener 并清除运行状态；随后快照为 `empty`、`running=false`，`refresh` 返回 `invalid_request`，旧码不能再核销。清理只作用于对应实例，迟到的旧实例清理不会撤销新启动实例的码或状态，且 `stop`/重启不会与已退出或运行中的 `Serve` 互相等待死锁。已配对设备记录保留。
 - 参数错误返回 `invalid_params`；Tailscale 不可用、监听失败或内部错误返回 `internal`；服务未运行或当前 daemon 不可用返回 `invalid_request`。错误详情只用于服务端日志，且日志不含敏感内容。

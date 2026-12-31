@@ -37,6 +37,7 @@ import com.codebay.chat.core.ChatUiState
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.Overlay
+import com.codebay.chat.core.Screen
 
 @Composable
 fun OverlayHost(state: ChatUiState, vm: ChatViewModel) {
@@ -104,10 +105,11 @@ private fun SheetAction(
     icon: String? = null,
     danger: Boolean = false,
     trailing: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .tap { onClick() }
             .padding(horizontal = 18.dp, vertical = 13.dp),
@@ -246,6 +248,15 @@ private fun GroupInfoSheet(state: ChatUiState, vm: ChatViewModel) {
             size = 12.sp,
             modifier = Modifier.padding(top = 3.dp),
         )
+    }
+    if (state.screen == Screen.Group) {
+        SheetAction(
+            Loc.t("运行控制", "Runtime controls"),
+            onClick = { vm.openGroupRuntimeControls(group.id) },
+            icon = "workflow",
+            modifier = Modifier.testTag("group-runtime-menu"),
+        )
+        SheetDivider()
     }
     GroupMembersManagementSection(state, group, vm)
     GroupWorkspaceActionsSection(state, group, vm)

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"flag"
@@ -35,7 +35,7 @@ func cmdCron(args []string) {
 }
 
 func cronUsage() {
-	fmt.Fprint(os.Stderr, `usage: codebayctl cron <subcommand> [flags]
+	fmt.Fprint(os.Stderr, `usage: codebay cron <subcommand> [flags]
 
   list [--json] [--socket PATH]
       list scheduled cron jobs

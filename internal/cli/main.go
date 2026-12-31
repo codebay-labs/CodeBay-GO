@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -13,26 +13,29 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/paths"
 )
 
-func main() {
-	if len(os.Args) < 2 {
+// Run dispatches the command-line client without starting a daemon or window.
+func Run(args []string) {
+	if len(args) == 0 {
 		usage()
 		os.Exit(2)
 	}
-	switch os.Args[1] {
+	switch args[0] {
+	case "help", "--help", "-h":
+		usage()
 	case "spawn":
-		cmdSpawn(os.Args[2:])
+		cmdSpawn(args[1:])
 	case "list":
-		cmdList(os.Args[2:])
+		cmdList(args[1:])
 	case "attach":
-		cmdAttach(os.Args[2:])
+		cmdAttach(args[1:])
 	case "kill":
-		cmdKill(os.Args[2:])
+		cmdKill(args[1:])
 	case "rpc":
-		cmdRPC(os.Args[2:])
+		cmdRPC(args[1:])
 	case "channel":
-		cmdChannel(os.Args[2:])
+		cmdChannel(args[1:])
 	case "cron":
-		cmdCron(os.Args[2:])
+		cmdCron(args[1:])
 	default:
 		usage()
 		os.Exit(2)
@@ -40,7 +43,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `usage: codebayctl <command> [flags]
+	fmt.Fprint(os.Stderr, `usage: codebay <command> [flags]
 
   spawn --sh 'cmd' [--cwd DIR] [--rows N] [--cols N] [--agent NAME]
                                                        print the new session id

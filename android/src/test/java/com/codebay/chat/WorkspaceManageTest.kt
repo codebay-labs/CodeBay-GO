@@ -136,6 +136,11 @@ class WorkspaceManageTest {
         assertEquals("worktree", groupDetail.isolationMode)
         assertEquals("once", groupDetail.collabMode)
         assertEquals(2, groupDetail.projects.size)
+        assertEquals("m1", groupDetail.members.single().id)
+        val legacyGroup = WorkspaceManageApiParsing.parseGroupDetail(
+            Json.parse("""{"id":"g1","members":[{"ID":"m0","Handle":"old","Name":"Old","Enabled":true}]}""")
+        )
+        assertEquals("m0", legacyGroup.members.single().id)
 
         val topicDetail = WorkspaceManageApiParsing.parseTopicDetail(
             Json.parse("""{"id":"t1","group_id":"g1","title":"API review","kind":"feature","status":"open","is_main":false,"done_means":"Tests pass","read_only":true,"verify_command":"go test ./pkg","can_verify":true,"verify":{"state":"pass","exit_code":0,"output":"ok","at":1700000000000}}"""),

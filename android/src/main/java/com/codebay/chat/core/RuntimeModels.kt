@@ -130,80 +130,74 @@ data class RuntimeTopicSummary(
 }
 
 object RuntimeApiParsing {
-    private fun objOrNull(value: JValue?): JValue.Obj? = value as? JValue.Obj
-
-    private fun parseQueue(value: JValue?): List<RuntimeQueueItemDto> {
-        val items = (value as? JValue.Arr)?.items ?: return emptyList()
-        return items.mapNotNull { item ->
-            val row = objOrNull(item) ?: return@mapNotNull null
-            val id = row.optString("id")?.trim().orEmpty()
+    private fun parseQueue(items: List<WireMobileRuntimeQueueItem>?): List<RuntimeQueueItemDto> {
+        return items.orEmpty().mapNotNull { row ->
+            val id = row.id?.trim().orEmpty()
             if (id.isEmpty() || id.length > 256) return@mapNotNull null
             RuntimeQueueItemDto(
                 id = id,
-                text = row.optString("text") ?: "",
-                images = row.optLong("images", 0L).toInt().coerceAtLeast(0),
+                text = row.text ?: "",
+                images = (row.images ?: 0L).toInt().coerceAtLeast(0),
             )
         }.take(64)
     }
 
-    private fun parseMember(row: JValue.Obj): RuntimeMemberDto = RuntimeMemberDto(
-        state = row.optString("state")?.trim().orEmpty(),
-        activeMsgId = row.optLong("active_msg_id", 0L).coerceAtLeast(0L),
-        queued = row.optLong("queued", 0L).toInt().coerceAtLeast(0),
-        lastError = row.optString("last_error") ?: "",
-        queue = parseQueue(row.get("queue")),
-        startedAt = row.optLong("started_at", 0L),
-        activeTask = row.optString("active_task") ?: "",
-        activeTool = row.optString("active_tool") ?: "",
-        toolCount = row.optLong("tool_count", 0L).toInt().coerceAtLeast(0),
-        worktreeBranch = row.optString("worktree_branch") ?: "",
-        unavailableUntil = row.optLong("unavailable_until", 0L),
+    private fun parseMember(row: WireMobileRuntimeMember): RuntimeMemberDto = RuntimeMemberDto(
+        state = row.state?.trim().orEmpty(),
+        activeMsgId = (row.active_msg_id ?: 0L).coerceAtLeast(0L),
+        queued = (row.queued ?: 0L).toInt().coerceAtLeast(0),
+        lastError = row.last_error ?: "",
+        queue = parseQueue(row.queue),
+        startedAt = (row.started_at ?: 0L),
+        activeTask = row.active_task ?: "",
+        activeTool = row.active_tool ?: "",
+        toolCount = (row.tool_count ?: 0L).toInt().coerceAtLeast(0),
+        worktreeBranch = row.worktree_branch ?: "",
+        unavailableUntil = (row.unavailable_until ?: 0L),
     )
 
-    private fun parsePending(row: JValue.Obj): RuntimePendingDto? {
-        val groupId = row.optString("group_id")?.trim().orEmpty()
-        val topicId = row.optString("topic_id")?.trim().orEmpty()
-        val memberId = row.optString("member_id")?.trim().orEmpty()
-        val kind = row.optString("kind")?.trim().orEmpty()
-        val requestId = row.optLong("request_id", 0L)
+    private fun parsePending(row: WireMobileRuntimePending): RuntimePendingDto? {
+        val groupId = row.group_id?.trim().orEmpty()
+        val topicId = row.topic_id?.trim().orEmpty()
+        val memberId = row.member_id?.trim().orEmpty()
+        val kind = row.kind?.trim().orEmpty()
+        val requestId = (row.request_id ?: 0L)
         if (groupId.isEmpty() || topicId.isEmpty() || memberId.isEmpty() || requestId <= 0L) return null
         if (kind != "permission" && kind != "elicit") return null
-        val options = (row.get("options") as? JValue.Arr)?.items?.mapNotNull { item ->
-            val option = objOrNull(item) ?: return@mapNotNull null
-            val id = option.optString("id")?.trim().orEmpty()
+        val options = row.options?.mapNotNull { option ->
+            val id = option.id?.trim().orEmpty()
             if (id.isEmpty()) return@mapNotNull null
             RuntimePendingOptionDto(
                 id = id,
-                name = option.optString("name") ?: id,
-                kind = option.optString("kind") ?: "",
+                name = option.name ?: id,
+                kind = option.kind ?: "",
             )
         }.orEmpty().take(16)
-        val fields = (row.get("fields") as? JValue.Arr)?.items?.mapNotNull { item ->
-            val field = objOrNull(item) ?: return@mapNotNull null
-            val name = field.optString("name")?.trim().orEmpty()
+        val fields = row.fields?.mapNotNull { field ->
+            val name = field.name?.trim().orEmpty()
             if (name.isEmpty()) return@mapNotNull null
-            val type = field.optString("type") ?: "string"
+            val type = field.type ?: "string"
             RuntimeElicitFieldDto(
                 name = name,
-                title = field.optString("title")?.ifEmpty { null } ?: name,
-                description = field.optString("description") ?: "",
+                title = field.title?.ifEmpty { null } ?: name,
+                description = field.description ?: "",
                 type = type,
-                required = field.optBool("required", false),
-                options = (field.get("options") as? JValue.Arr)?.strings().orEmpty().take(32),
-                multi = field.optBool("multi", false) || type == "array",
+                required = (field.required ?: false),
+                options = field.options.orEmpty().take(32),
+                multi = (field.multi ?: false) || type == "array",
             )
         }.orEmpty().take(10)
-        val locations = (row.get("locations") as? JValue.Arr)?.strings().orEmpty().take(8)
+        val locations = row.locations.orEmpty().take(8)
         return RuntimePendingDto(
             groupId = groupId,
             topicId = topicId,
             memberId = memberId,
             kind = kind,
             requestId = requestId,
-            expiresAt = row.optLong("expires_at", 0L),
-            title = row.optString("title") ?: "",
-            detail = row.optString("detail") ?: "",
-            toolKind = row.optString("tool_kind") ?: "",
+            expiresAt = (row.expires_at ?: 0L),
+            title = row.title ?: "",
+            detail = row.detail ?: "",
+            toolKind = row.tool_kind ?: "",
             locations = locations,
             options = options,
             fields = fields,
@@ -211,55 +205,50 @@ object RuntimeApiParsing {
     }
 
     fun parseSnapshot(value: JValue): RuntimeSnapshotDto {
-        val root = value as? JValue.Obj ?: throw JsonException("runtime")
+        val root = WireMobileRuntimeView.decode(value)
         val topics = LinkedHashMap<String, RuntimeTopicDto>()
-        (root.get("topics") as? JValue.Obj)?.fields?.forEach { (topicId, raw) ->
-            val row = raw as? JValue.Obj ?: return@forEach
+        root.topics?.forEach { (topicId, row) ->
             val members = LinkedHashMap<String, RuntimeMemberDto>()
-            (row.get("members") as? JValue.Obj)?.fields?.forEach { (memberId, memberRaw) ->
-                val member = memberRaw as? JValue.Obj ?: return@forEach
+            row.members?.forEach { (memberId, member) ->
                 members[memberId] = parseMember(member)
             }
             if (topicId.isNotEmpty()) {
                 topics[topicId] = RuntimeTopicDto(
-                    groupId = row.optString("group_id")?.trim().orEmpty(),
-                    paused = row.optBool("paused", false),
+                    groupId = row.group_id?.trim().orEmpty(),
+                    paused = (row.paused ?: false),
                     members = members,
                 )
             }
             if (topics.size >= 64) return@forEach
         }
-        val remote = (root.get("remote") as? JValue.Arr)?.items?.mapNotNull { item ->
-            val row = objOrNull(item) ?: return@mapNotNull null
-            val host = row.optString("host")?.trim().orEmpty()
+        val remote = root.remote?.mapNotNull { row ->
+            val host = row.host?.trim().orEmpty()
             if (host.isEmpty()) return@mapNotNull null
             RuntimeRemoteHostDto(
                 host = host,
-                connected = row.optBool("connected", false),
-                reconnecting = row.optBool("reconnecting", false),
-                error = row.optString("error") ?: "",
+                connected = (row.connected ?: false),
+                reconnecting = (row.reconnecting ?: false),
+                error = row.error ?: "",
             )
         }.orEmpty().take(32)
-        val pending = (root.get("pending") as? JValue.Arr)?.items?.mapNotNull { item ->
-            objOrNull(item)?.let { parsePending(it) }
-        }.orEmpty().take(32)
+        val pending = root.pending?.mapNotNull(::parsePending).orEmpty().take(32)
         return RuntimeSnapshotDto(
-            runningCount = root.optLong("running_count", 0L).toInt().coerceAtLeast(0),
+            runningCount = (root.running_count ?: 0L).toInt().coerceAtLeast(0),
             topics = topics,
             remote = remote,
             pending = pending,
-            updatedAt = root.optLong("updated_at", 0L),
+            updatedAt = (root.updated_at ?: 0L),
         )
     }
 
     fun requireOk(value: JValue) {
-        val root = value as? JValue.Obj ?: throw JsonException("ok")
-        if (!root.optBool("ok", false)) throw JsonException("ok")
+        val root = WireMobileOkResponse.decode(value)
+        if (!(root.ok ?: false)) throw JsonException("ok")
     }
 
     fun parseMessageId(value: JValue): Long {
-        val root = value as? JValue.Obj ?: throw JsonException("message_id")
-        val id = root.optLong("message_id", 0L)
+        val root = WireMobileRuntimeEditResponse.decode(value)
+        val id = (root.message_id ?: 0L)
         if (id <= 0L) throw JsonException("message_id")
         return id
     }
@@ -331,6 +320,17 @@ object RuntimeHelpers {
         }
         return best
     }
+
+    // Current group-chat avatars reflect the selected topic rather than
+    // stale errors from another topic, channel or direct message.
+    fun avatarRuntime(state: ChatUiState, member: MemberView, route: Route?): RuntimeMemberDto? {
+        if (route == null) return memberRuntime(state, member)
+        if (member.id.isEmpty() || (member.group != route.groupId && member.dmId != route.groupId)) return null
+        return memberRuntimeInTopic(state, route.groupId, route.topicId, member.id)
+    }
+
+    fun isMemberError(runtime: RuntimeMemberDto?): Boolean =
+        runtime?.state == "error" || runtime?.state == "quota_exhausted"
 
     fun memberRuntimeInTopic(
         state: ChatUiState,

@@ -660,7 +660,7 @@ func (s *Server) callSendMessage(r *http.Request, channelID, topicID, text strin
 }
 
 func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
-	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+	if _, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.groups")); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
 	}
@@ -707,7 +707,7 @@ func (s *Server) handleGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTopics(w http.ResponseWriter, r *http.Request) {
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{"group_id": true})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.topics"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -847,12 +847,7 @@ func (s *Server) handleTopicStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"group_id": true,
-		"topic_id": true,
-		"before":   true,
-		"part":     true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.messages"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -942,12 +937,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMessageTools(w http.ResponseWriter, r *http.Request) {
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"group_id":   true,
-		"topic_id":   true,
-		"message_id": true,
-		"before":     true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.tools"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -1011,15 +1001,7 @@ func (s *Server) handleMessageTools(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFilePreview(w http.ResponseWriter, r *http.Request) {
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"channel_id": true,
-		"topic_id":   true,
-		"message_id": true,
-		"path":       true,
-		"line":       true,
-		"end_line":   true,
-		"offset":     true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.file.preview"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return

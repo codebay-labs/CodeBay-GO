@@ -6,6 +6,7 @@ package hostrouter
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/settings"
 )
 
@@ -911,7 +913,16 @@ func callHostRaw(ctx context.Context, link *hostLink, method string, params json
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		raw, err := link.callRaw(method, params)
+		key := rpc.IdempotencyKeyFromContext(ctx)
+		if key != "" {
+			// Remote tunnel callers share the local IPC identity. Namespace
+			// their keys by the original caller to avoid cross-device replay.
+			caller, _ := protocol.CallerFromContext(ctx)
+			if caller != nil {
+				key = fmt.Sprintf("host-route:%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s", caller.Kind, caller.DeviceID, key))))
+			}
+		}
+		raw, err := link.callRawWithKey(method, params, key)
 		done <- outcome{raw: raw, err: err}
 	}()
 	select {

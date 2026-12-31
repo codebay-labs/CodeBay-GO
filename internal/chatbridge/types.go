@@ -167,15 +167,15 @@ type ChannelInfo struct {
 
 // MemberInfo is the sanitized view of one channel member.
 type MemberInfo struct {
-	ProfileID string
-	Avatar    string
-	ID        string
-	Handle    string
-	Name      string
-	Remote    string
-	AgentKind string
-	Model     string
-	Enabled   bool
+	ProfileID string `json:"profile_id,omitempty"`
+	Avatar    string `json:"avatar,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Handle    string `json:"handle"`
+	Name      string `json:"name"`
+	Remote    string `json:"remote,omitempty"`
+	AgentKind string `json:"agent_kind,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Enabled   bool   `json:"enabled"`
 }
 
 // TopicInfo is the sanitized view of one topic.

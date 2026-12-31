@@ -44,6 +44,7 @@ import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.MemberConstants
 import com.codebay.chat.core.MemberView
+import com.codebay.chat.core.Route
 import com.codebay.chat.core.RuntimeConfirm
 import com.codebay.chat.core.RuntimeConfirmKind
 import com.codebay.chat.core.RuntimeElicitFieldDto
@@ -127,11 +128,11 @@ fun RuntimePendingBadge(count: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun RuntimeAvatarBadge(state: ChatUiState, model: MemberView, avatarSize: Dp) {
+fun RuntimeAvatarBadge(state: ChatUiState, model: MemberView, avatarSize: Dp, runtimeRoute: Route? = null) {
     if (model.id.isEmpty()) return
     val palette = LocalPalette.current
-    val runtime = RuntimeHelpers.memberRuntime(state, model)
-    val remoteDown = model.host.isNotEmpty() && state.runtime.snapshots.values.any { snapshot ->
+    val runtime = RuntimeHelpers.avatarRuntime(state, model, runtimeRoute)
+    val remoteDown = model.host.isNotEmpty() && (if (runtimeRoute != null) listOfNotNull(RuntimeHelpers.snapshot(state, runtimeRoute.groupId)) else state.runtime.snapshots.values).any { snapshot ->
         snapshot.remote.any { remote ->
             remote.host == model.host && (!remote.connected || remote.reconnecting)
         }
@@ -146,7 +147,11 @@ fun RuntimeAvatarBadge(state: ChatUiState, model: MemberView, avatarSize: Dp) {
         remoteDown -> palette.text3
         else -> return
     }
+    val error = RuntimeHelpers.isMemberError(runtime)
+    val compactError = error && runtimeRoute != null
     val dotSize = when {
+        compactError && avatarSize >= 28.dp -> 10.dp
+        compactError -> 7.dp
         avatarSize >= 40.dp -> 16.dp
         avatarSize >= 28.dp -> 11.dp
         else -> 8.dp
@@ -156,11 +161,12 @@ fun RuntimeAvatarBadge(state: ChatUiState, model: MemberView, avatarSize: Dp) {
             .size(dotSize)
             .clip(CircleShape)
             .background(color)
-            .border(2.dp, palette.chatBg, CircleShape)
-            .testTag("avatar-runtime-${model.id}"),
+            .border(if (compactError) 1.5.dp else 2.dp, palette.chatBg, CircleShape)
+            .testTag("avatar-runtime-${model.id}")
+            .then(if (error) Modifier.semantics { contentDescription = Loc.t("异常", "Error") } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        if (queued > 0 && avatarSize >= 40.dp) {
+        if (!compactError && queued > 0 && avatarSize >= 40.dp) {
             AppText(
                 if (queued > 99) "99" else queued.toString(),
                 color = Color.White,

@@ -4,7 +4,7 @@
 
 | 编号 | 标题 | 领域标签 | 涉及模块 | 一句话教训 |
 |---|---|---|---|---|
-| [001](001-render-oom-concurrent-lock.md) | `cmd/render` 并发执行引发 24GB 内存 OOM 与桌面卡死 | `render-oom`, `ci-flaky` | `cmd/render`, `Makefile` | 日常验证禁止全量 `make render`，仅按帧运行且严格串行加锁 |
+| [001](001-render-oom-concurrent-lock.md) | `tools/dev/render` 并发执行引发 24GB 内存 OOM 与桌面卡死 | `render-oom`, `ci-flaky` | `tools/dev/render`, `Makefile` | 日常验证禁止全量 `make render`，仅按帧运行且严格串行加锁 |
 | [002](002-mygo-beta14-goroutine-ui-context.md) | 后台回调跨 goroutine 写 UI 引发 panic 与事件丢失 | `mygo-ui`, `ci-flaky` | `internal/app` | `mygo beta.14` Context 栈非线程安全，后台回调一律走 `a.post` 回 UI 线程 |
 | [003](003-mygo-reactive-key-remount-focus-loss.md) | 响应式 Key 含临时加载标志导致整页重挂载、掉焦与滚动丢失 | `mygo-ui`, `channels-hub` | `internal/app` | 响应式 Key 只放可见内容，输入框与滚动容器避免随后台扫描重建 |
 | [004](004-acp-fail-close-race.md) | ACP 失败路径提前关闭子进程导致 `onExit` 吞掉失败态 | `acp-lifecycle`, `ci-flaky` | `internal/acpservice` | 终止路径必须先置终态并广播失败，再关闭子进程 |

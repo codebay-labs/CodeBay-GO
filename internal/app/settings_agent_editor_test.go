@@ -291,3 +291,19 @@ func TestSettingsMachineBiliInstallLocalAndRemote(tst *testing.T) {
 		tst.Fatalf("remote bili install did not update UI or forward mirror: count=%d mirror=%+v texts=%v", remoteInstalls, lastRemoteMirror, tt.Texts())
 	}
 }
+
+func TestLocalAgentInstallsUseDaemonRPC(t *testing.T) {
+	a := &App{}
+	var called bool
+	a.SetLocalRPC(func(_ context.Context, method string, params, out any) error {
+		if method != protocol.MethodAgentsList {
+			t.Fatalf("method: %s", method)
+		}
+		called = true
+		return json.Unmarshal([]byte(`{"installed":{"codex":"/test/bin/codex"}}`), out)
+	})
+	got, err := a.settingsAgentInstalls(nil)
+	if err != nil || !called || got["codex"] != "/test/bin/codex" {
+		t.Fatalf("installs = %v, called = %v, err = %v", got, called, err)
+	}
+}

@@ -241,11 +241,16 @@ func TestArchGuard(t *testing.T) {
 			if !ok {
 				return true
 			}
+			pos := fset.Position(call.Pos())
+			// No executable resolution by desktop code: agent installation
+			// detection must be backed by agents.list in the daemon.
+			if sel.Sel.Name == "Resolve" {
+				storeSites = append(storeSites, archGuardCallSite{pos: pos, what: "direct executable Resolve"})
+			}
 			ident, ok := sel.X.(*ast.Ident)
 			if !ok {
 				return true
 			}
-			pos := fset.Position(call.Pos())
 			if osName != "" && ident.Name == osName {
 				osCalls++
 				osSites = append(osSites, archGuardCallSite{pos: pos, what: "os." + sel.Sel.Name})

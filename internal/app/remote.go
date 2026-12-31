@@ -464,11 +464,7 @@ func dialHostTunnel(ctx context.Context, sock string) (net.Conn, error) {
 // closeRemotes ends the tunnels when the window quits; the server daemons keep
 // their sessions, exactly like the local one.
 func (a *App) closeRemotes() {
-	// Unmount shared directories before the tunnels drop: the remote agent
-	// exits on unmount, so nothing stays mounted against a dead socket.
-	for _, id := range a.vfsProjectIDs() {
-		a.unmountProjectVFS(id)
-	}
+	// VFS mounts belong to the daemon, not this window. Only close UI clients.
 	a.remotesMu.Lock()
 	hosts := make([]string, 0, len(a.remotes))
 	for host := range a.remotes {

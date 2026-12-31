@@ -43,6 +43,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -62,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
@@ -352,6 +355,7 @@ fun Avatar(
     state: ChatUiState,
     modifier: Modifier = Modifier,
     modelOverride: MemberView? = null,
+    runtimeRoute: Route? = null,
 ) {
     val model = when (type) {
         "group", "self", "topic" -> null
@@ -359,7 +363,7 @@ fun Avatar(
     }
     Box(modifier = modifier.size(size), contentAlignment = Alignment.TopEnd) {
         AvatarCore(type, ref, size, state, Modifier, modelOverride)
-        if (model != null) RuntimeAvatarBadge(state, model, size)
+        if (model != null) RuntimeAvatarBadge(state, model, size, runtimeRoute)
     }
 }
 
@@ -1182,7 +1186,8 @@ private fun MessageItem(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Avatar("dm", item.senderKey, 32.dp, state, modelOverride = item.sender)
+            Avatar("dm", item.senderKey, 32.dp, state, modelOverride = item.sender,
+                runtimeRoute = if (mode == "group") Route(routeGroupId, routeTopicId) else null)
             Column(
                 modifier = Modifier.widthIn(max = maxColumn - 40.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1668,7 +1673,8 @@ fun Composer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Avatar("dm", member.key, 17.dp, state, modelOverride = member)
+                        Avatar("dm", member.key, 17.dp, state, modelOverride = member,
+                            runtimeRoute = if (mode == "group") state.routes[chatKey] else null)
                         AppText(
                             "@${member.name}",
                             color = if (selected) palette.primary else palette.text2,
@@ -1946,60 +1952,59 @@ fun NavBar(
 @Composable
 fun SegTabs(tab: String, topicCount: Int, onSelect: (String) -> Unit) {
     val palette = LocalPalette.current
-    Column(Modifier.fillMaxWidth().background(palette.bg)) {
+    Column(Modifier.fillMaxWidth().background(palette.bg).padding(horizontal = 12.dp, vertical = 0.dp)) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.surface2.copy(alpha = if (palette.dark) 0.86f else 1f))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
         ) {
             listOf(
                 "messages" to Loc.t("消息", "Chats"),
                 "topics" to Loc.t("话题", "Topic"),
             ).forEach { (key, label) ->
                 val active = tab == key
+                val interaction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .height(44.dp)
                         .testTag("seg-$key")
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (active) palette.surface else Color.Transparent)
-                        .then(
-                            if (active) Modifier.border(0.5.dp, palette.hairline, RoundedCornerShape(9.dp))
-                            else Modifier,
-                        )
-                        .tap { onSelect(key) },
+                        .selectable(active, interaction, null, role = Role.Tab) { onSelect(key) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AppText(
                             label,
                             color = if (active) palette.text else palette.text3,
-                            size = 14.sp,
-                            weight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            size = 14.5.sp,
+                            weight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                         )
                         if (key == "topics" && topicCount > 0) {
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (active) palette.primarySoft else palette.surface2)
-                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette.primarySoft)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    .testTag("group-topic-count"),
                             ) {
-                                AppText("$topicCount", color = palette.primary, size = 11.sp, weight = FontWeight.SemiBold)
+                                AppText("$topicCount", color = palette.primary, size = 10.5.sp, weight = FontWeight.SemiBold)
                             }
                         }
+                    }
+                    if (active) {
+                        Box(
+                            Modifier.align(Alignment.BottomCenter)
+                                .width(30.dp).height(2.5.dp)
+                                .clip(CircleShape).background(palette.primary)
+                                .testTag("group-tab-indicator"),
+                        )
                     }
                 }
             }
         }
+        HLine()
     }
 }
 

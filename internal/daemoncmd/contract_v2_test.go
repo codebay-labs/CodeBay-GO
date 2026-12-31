@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -59,6 +61,20 @@ func TestV2Contract(t *testing.T) {
 		kt.WriteString(")\n\n")
 		models[dto.Name] = obj{"type": "object", "properties": props, "required": required}
 	}
+	seen := map[string]reflect.Type{}
+	for _, method := range chatbridge.MobileProjections {
+		for _, shape := range chatbridge.MobileResultShapes(method.Method()) {
+			collectKotlinWire(t, seen, reflect.TypeOf(shape))
+		}
+	}
+	var wireNames []string
+	for name := range seen {
+		wireNames = append(wireNames, name)
+	}
+	sort.Strings(wireNames)
+	for _, name := range wireNames {
+		writeKotlinNavigation(&kt, seen[name])
+	}
 	fmt.Fprintf(&kt, "internal object GeneratedRpc {\n    const val maxFrame = %d\n    val errors = setOf(\n", schema.MaxFrameBytes)
 	for _, code := range schema.ErrorCodes {
 		fmt.Fprintf(&kt, "        %q,\n", code)
@@ -71,6 +87,44 @@ func TestV2Contract(t *testing.T) {
 		}
 		fmt.Fprintf(&kt, "        \"%s %s\" to %q,\n", verb, m.Path, m.Method())
 	}
+	kt.WriteString("    )\n    val requiredResponseFields = mapOf(\n")
+	for _, m := range chatbridge.MobileProjections {
+		shapes := chatbridge.MobileResultShapes(m.Method())
+		if len(shapes) == 0 {
+			t.Fatalf("missing mobile response DTO: %s", m.Method())
+		}
+		fmt.Fprintf(&kt, "        %q to listOf(", m.Method())
+		for i, shape := range shapes {
+			if i > 0 {
+				kt.WriteString(", ")
+			}
+			fields := mobileResponseSchema(reflect.TypeOf(shape))["required"].([]string)
+			kt.WriteString("setOf(")
+			for j, name := range fields {
+				if j > 0 {
+					kt.WriteString(", ")
+				}
+				fmt.Fprintf(&kt, "%q", name)
+			}
+			kt.WriteString(")")
+		}
+		kt.WriteString("),\n")
+	}
+	kt.WriteString("    )\n    val requiredRequestFields = mapOf(\n")
+	for _, m := range chatbridge.MobileProjections {
+		_, _, fields, ok := chatbridge.MobileRequestShape(m.Method())
+		if !ok {
+			t.Fatalf("missing mobile request DTO: %s", m.Method())
+		}
+		fmt.Fprintf(&kt, "        %q to setOf(", m.Method())
+		for i, field := range fields {
+			if i > 0 {
+				kt.WriteString(", ")
+			}
+			fmt.Fprintf(&kt, "%q", field)
+		}
+		kt.WriteString("),\n")
+	}
 	kt.WriteString(`    )
     fun call(client: RpcSocket, path: String, body: Map<String, Any?>?, key: String? = null): JValue {
         val verb = if (body == null) "GET" else "POST"
@@ -78,7 +132,13 @@ func TestV2Contract(t *testing.T) {
         val params = body ?: path.substringAfter('?', "").split('&').filter { it.isNotEmpty() }.associate {
             it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8")
         }
-        return client.call(method, params, body != null, key)
+        if (requiredRequestFields[method]?.all { params.containsKey(it) && params[it] != null } != true)
+            throw JsonException("missing request fields: $method")
+        val response = client.call(method, params, body != null, key)
+        val obj = response as? JValue.Obj ?: throw JsonException("invalid response object: $method")
+        if (requiredResponseFields[method]?.any { fields -> fields.all { obj.get(it) != null } } != true)
+            throw JsonException("missing response fields: $method")
+        return response
     }
 }
 `)
@@ -131,7 +191,46 @@ func TestV2Contract(t *testing.T) {
 			if !strings.HasPrefix(name, "mobile.") {
 				t.Fatalf("missing contract for %s", name)
 			}
-			params = []obj{{"name": "params", "schema": obj{"type": "object"}}}
+			body, query, required, ok := chatbridge.MobileRequestShape(lookup)
+			if !ok {
+				t.Fatalf("missing mobile request contract: %s", lookup)
+			}
+			requestFields := obj{}
+			if body != nil {
+				requestFields = mobileResponseSchema(reflect.TypeOf(body))["properties"].(obj)
+			} else {
+				for _, field := range query {
+					requestFields[field] = str
+				}
+			}
+			requiredSet := map[string]bool{}
+			for _, field := range required {
+				if _, exists := requestFields[field]; !exists {
+					t.Fatalf("%s required unknown field %q", lookup, field)
+				}
+				requiredSet[field] = true
+			}
+			var fields []string
+			for field := range requestFields {
+				fields = append(fields, field)
+			}
+			sort.Strings(fields)
+			for _, field := range fields {
+				params = append(params, obj{"name": field, "schema": requestFields[field], "required": requiredSet[field]})
+			}
+			shapes := chatbridge.MobileResultShapes(lookup)
+			if len(shapes) == 0 {
+				t.Fatalf("missing mobile response DTO: %s", lookup)
+			}
+			var alternatives []obj
+			for _, shape := range shapes {
+				alternatives = append(alternatives, mobileResponseSchema(reflect.TypeOf(shape)))
+			}
+			if len(alternatives) == 1 {
+				result = alternatives[0]
+			} else {
+				result = obj{"anyOf": alternatives}
+			}
 		}
 		if dtoName != "" {
 			params = nil
@@ -168,5 +267,192 @@ func TestV2Contract(t *testing.T) {
 		if err != nil || !bytes.Equal(got, want) {
 			t.Errorf("contract drift: %s (%v)", path, err)
 		}
+	}
+}
+
+// mobileResponseSchema uses the actual public structs, not DB rows or sample
+// values. Nullable collections reflect the encoding/json representation of nil.
+func mobileResponseSchema(t reflect.Type) map[string]any {
+	type obj = map[string]any
+	null := obj{"type": "null"}
+	nullable := func(s obj) obj { return obj{"anyOf": []obj{s, null}} }
+	if t == reflect.TypeFor[time.Time]() {
+		return obj{"type": "string", "format": "date-time"}
+	}
+	if t == reflect.TypeFor[json.RawMessage]() {
+		return obj{}
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		return nullable(mobileResponseSchema(t.Elem()))
+	case reflect.Struct:
+		props := obj{}
+		required := []string{}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			tag := strings.Split(f.Tag.Get("json"), ",")
+			if tag[0] == "-" {
+				continue
+			}
+			name := tag[0]
+			if name == "" {
+				name = f.Name
+			}
+			props[name] = mobileResponseSchema(f.Type)
+			if !strings.Contains(","+strings.Join(tag[1:], ",")+",", ",omitempty,") && !strings.Contains(","+strings.Join(tag[1:], ",")+",", ",omitzero,") {
+				required = append(required, name)
+			}
+		}
+		sort.Strings(required)
+		return obj{"type": "object", "properties": props, "required": required}
+	case reflect.String:
+		return obj{"type": "string"}
+	case reflect.Bool:
+		return obj{"type": "boolean"}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return obj{"type": "integer"}
+	case reflect.Float32, reflect.Float64:
+		return obj{"type": "number"}
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return nullable(obj{"type": "string", "contentEncoding": "base64"})
+		}
+		return nullable(obj{"type": "array", "items": mobileResponseSchema(t.Elem())})
+	case reflect.Array:
+		return obj{"type": "array", "items": mobileResponseSchema(t.Elem())}
+	case reflect.Map:
+		return nullable(obj{"type": "object", "additionalProperties": mobileResponseSchema(t.Elem())})
+	case reflect.Interface:
+		return obj{} // Explicitly dynamic payload within the bounded public DTO.
+	default:
+		panic("unmapped mobile response type: " + t.String())
+	}
+}
+
+// Separate generated wire DTOs from presentation models. Nullable fields
+// preserve compatibility with older cached payloads.
+func wireFields(t reflect.Type) []reflect.StructField {
+	var fields []reflect.StructField
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() || f.Tag.Get("json") == "-" {
+			continue
+		}
+		fields = append(fields, f)
+	}
+	return fields
+}
+func wireFieldName(f reflect.StructField) string {
+	name := strings.Split(f.Tag.Get("json"), ",")[0]
+	if name == "" {
+		return f.Name
+	}
+	return name
+}
+func wireName(t reflect.Type) string {
+	return "WireMobile" + strings.ToUpper(t.Name()[:1]) + t.Name()[1:]
+}
+func collectKotlinWire(test *testing.T, seen map[string]reflect.Type, t reflect.Type) {
+	if t == reflect.TypeFor[time.Time]() || t == reflect.TypeFor[json.RawMessage]() {
+		return
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		if t.Name() == "" {
+			test.Fatalf("anonymous nested type: %v", t)
+		}
+		name := wireName(t)
+		if old, ok := seen[name]; ok {
+			if old != t {
+				test.Fatalf("wire name collision: %v and %v", old, t)
+			}
+			return
+		}
+		seen[name] = t
+		for _, f := range wireFields(t) {
+			collectKotlinWire(test, seen, f.Type)
+		}
+	case reflect.Slice, reflect.Array, reflect.Map, reflect.Pointer:
+		collectKotlinWire(test, seen, t.Elem())
+	}
+}
+func writeKotlinNavigation(kt *strings.Builder, t reflect.Type) {
+	name := wireName(t)
+	fmt.Fprintf(kt, "internal data class %s(\n", name)
+	for _, f := range wireFields(t) {
+		fmt.Fprintf(kt, "    val `%s`: %s?,\n", wireFieldName(f), kotlinNavigationType(f.Type))
+	}
+	fmt.Fprintf(kt, ") {\n    companion object {\n        fun decode(value: JValue): %s {\n            val obj = value as? JValue.Obj ?: throw JsonException(\"expected %s\")\n            return %s(\n", name, name, name)
+	for _, f := range wireFields(t) {
+		lookup := fmt.Sprintf("obj.get(%q)", wireFieldName(f))
+		// GroupDetail previously serialized untagged MemberInfo fields with
+		// their Go names. Read that legacy shape as well as snake_case.
+		if t.Name() == "MemberInfo" && wireFieldName(f) != f.Name {
+			lookup = fmt.Sprintf("(%s ?: obj.get(%q))", lookup, f.Name)
+		}
+		fmt.Fprintf(kt, "                %s,\n", kotlinNavigationDecode(f.Type, lookup))
+	}
+	kt.WriteString("            )\n        }\n    }\n}\n\n")
+}
+func kotlinNavigationType(t reflect.Type) string {
+	if t == reflect.TypeFor[time.Time]() {
+		return "String"
+	}
+	if t == reflect.TypeFor[json.RawMessage]() {
+		return "JValue"
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		return kotlinNavigationType(t.Elem())
+	case reflect.String:
+		return "String"
+	case reflect.Bool:
+		return "Boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "Long"
+	case reflect.Float32, reflect.Float64:
+		return "Double"
+	case reflect.Struct:
+		return wireName(t)
+	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return "String"
+		}
+		return "List<" + kotlinNavigationType(t.Elem()) + ">"
+	case reflect.Map:
+		return "Map<String, " + kotlinNavigationType(t.Elem()) + ">"
+	case reflect.Interface:
+		return "JValue"
+	default:
+		panic("unmapped wire type: " + t.String())
+	}
+}
+func kotlinNavigationDecode(t reflect.Type, v string) string {
+	switch kotlinNavigationType(t) {
+	case "String":
+		return "(" + v + " as? JValue.Str)?.value"
+	case "Boolean":
+		return "(" + v + " as? JValue.Bool)?.value"
+	case "Long":
+		return "(" + v + " as? JValue.Num)?.longOrNull()"
+	case "Double":
+		return "(" + v + " as? JValue.Num)?.raw?.toDoubleOrNull()"
+	case "JValue":
+		return v
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		return kotlinNavigationDecode(t.Elem(), v)
+	case reflect.Struct:
+		return "(" + v + " as? JValue.Obj)?.let { " + wireName(t) + ".decode(it) }"
+	case reflect.Slice, reflect.Array:
+		return "(" + v + " as? JValue.Arr)?.items?.mapNotNull { item -> " + kotlinNavigationDecode(t.Elem(), "item") + " }"
+	case reflect.Map:
+		return "(" + v + " as? JValue.Obj)?.fields?.mapNotNull { (key, item) -> " + kotlinNavigationDecode(t.Elem(), "item") + "?.let { key to it } }?.toMap()"
+	default:
+		panic("unmapped wire type: " + t.String())
 	}
 }

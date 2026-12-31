@@ -23,7 +23,7 @@ Android 主构建入口为 `scripts/build-android.sh`。应用名与桌面端一
 | `android/src/test/` | 纯 JVM 单元测试（JSON、二维码、Markdown、头像规则） |
 | `internal/chatbridge/` | 桌面端配对和聊天接口（含 Tailscale、局域网 TLS 密码配对与中继内层 TLS 1.3 转发） |
 | `internal/lanmdns/` | 无第三方依赖的局域网 mDNS 广告与应答 |
-| `internal/relay/`、`cmd/codebay-relay/` | 仅转发不透明加密字节流的中继服务与桌面端出站隧道客户端 |
+| `internal/relay/`、`internal/relaycmd/` | 仅转发不透明加密字节流的中继服务与桌面端出站隧道客户端 |
 
 ## 构建与安装
 
@@ -97,8 +97,8 @@ adb shell am instrument -w -e class com.codebay.chat.ChatCheck com.codebay.chat.
    中继地址可填 `https://<relay-host>`（共享密钥与中继端一致），二维码中的中继
    线路为 `https://<relay-host>/r/<电脑编号>`；手机与该端点建立 `wss://` 外层连接，
    并在其内部与桌面端直接完成标准 TLS 1.3 握手，证书公钥（SPKI）SHA-256 指纹包含在二维码和链接中。中继模式仅提供中继及可用的局域网线路。中继未连接时，面板不提供中继配对链接。
-10. 中继端可独立部署：`go build -o codebay-relay ./cmd/codebay-relay`，然后
-    `CODEBAY_RELAY_KEY=<共享密钥> ./codebay-relay -listen :8787`（必须放在支持
+10. 中继端可独立部署：`go build -tags codebay_relay -o codebay ./cmd/codebay`，然后
+    `CODEBAY_RELAY_KEY=<共享密钥> ./codebay relay -listen :8787`（必须放在支持
     WebSocket Upgrade 与长连接的 HTTPS 反向代理后，或通过 `-tls-cert`/`-tls-key`
     直接启用 TLS；反向代理空闲超时需大于 120 秒）。中继只转发双向不透明加密字节流
     （手机 `wss://<relay-host>/r/<电脑编号>/tunnel` 与桌面出站 `/ws` 之间），不解析

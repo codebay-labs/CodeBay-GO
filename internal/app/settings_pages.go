@@ -667,25 +667,13 @@ func (a *App) settingsAgentRow(kind launch.Kind, installs map[string]string, wri
 	})
 }
 
-// settingsAgentInstalls resolves each built-in's executable once per page
-// mount; an executablePath override wins over the built-in name.
-func settingsAgentInstalls(values map[string]any) map[string]string {
-	resolver := launch.Machine{}.Resolver()
-	installs := map[string]string{}
-	for _, kind := range launch.BuiltinKinds() {
-		agent, err := launch.Builtin(kind)
-		if err != nil {
-			continue
-		}
-		name := agent.Executable
-		if override := settingsString(settingsAgentEntry(values, string(kind)), "executablePath"); override != "" {
-			name = override
-		}
-		if path, err := resolver.Resolve(name); err == nil {
-			installs[string(kind)] = path
-		}
+// settingsAgentInstalls asks the daemon to resolve built-ins and overrides.
+func (a *App) settingsAgentInstalls(values map[string]any) (map[string]string, error) {
+	var result struct {
+		Installed map[string]string `json:"installed"`
 	}
-	return installs
+	err := a.daemonCallNow(protocol.MethodAgentsList, map[string]any{"agents": scanAgentSettings(values)}, &result)
+	return result.Installed, err
 }
 
 func (a *App) settingsProjectsPage(writeErr *string) {

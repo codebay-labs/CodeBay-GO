@@ -1083,7 +1083,12 @@ func (a *App) ensureMemberAgentList(st *channelsState) {
 	st.memModalAgentNotice = ""
 	if remote == "" {
 		st.memModalAgentsLoading = false
-		st.memModalAgentInstalls = settingsAgentInstalls(a.settingsValues)
+		installs, err := a.settingsAgentInstalls(a.settingsValues)
+		if err != nil {
+			st.memModalAgentsErr = err.Error()
+			return
+		}
+		st.memModalAgentInstalls = installs
 		a.ensureBiliStatus("", false)
 		a.syncMemberAgentSelection(st)
 		return

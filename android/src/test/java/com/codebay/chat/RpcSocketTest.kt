@@ -15,6 +15,14 @@ class RpcSocketTest {
     @Test fun retryRetainsKeyAndResumesCursor() = exerciseSocket(false)
     @Test fun rejectedSubscriptionClosesBeforeWrite() = exerciseSocket(true)
 
+    @Test fun generatedContractRejectsMissingRequiredInputBeforeConnecting() {
+        val paired = Bridge.restore("100.64.0.1:8787", "a".repeat(64))
+        val rpc = RpcSocket(paired) { error("invalid request must not connect") }
+        assertThrows(JsonException::class.java) {
+            GeneratedRpc.call(rpc, "messages", mapOf("text" to "sample"))
+        }
+    }
+
     private fun exerciseSocket(reject: Boolean) {
         ServerSocket(0, 2, java.net.InetAddress.getLoopbackAddress()).use { listener ->
             listener.soTimeout = 5000
@@ -81,14 +89,14 @@ class RpcSocketTest {
             try {
                 if (reject) {
                     val failure = assertThrows(HttpFailure::class.java) {
-                        GeneratedRpc.call(rpc, "messages", mapOf("text" to "sample"))
+                        GeneratedRpc.call(rpc, "messages", mapOf("group_id" to "g1", "topic_id" to "t1", "text" to "sample"))
                     }
                     assertEquals(403, failure.status)
                     server.get(6, TimeUnit.SECONDS)
                     assertFalse(rpc.connected)
                     return
                 }
-                val result = GeneratedRpc.call(rpc, "messages", mapOf("text" to "sample")) as JValue.Obj
+                val result = GeneratedRpc.call(rpc, "messages", mapOf("group_id" to "g1", "topic_id" to "t1", "text" to "sample")) as JValue.Obj
                 assertTrue(result.bool("ok"))
                 server.get(6, TimeUnit.SECONDS)
                 assertEquals(2, keys.size)

@@ -2269,6 +2269,15 @@ class ChatViewModel internal constructor(
         if (overlay == Overlay.GroupInfo) memberActions.ensureDirectoryLoaded()
     }
 
+    // Keep one runtime control flow; the group-info menu replaces the old
+    // duplicate status cards without changing runtime authorization.
+    fun openGroupRuntimeControls(groupId: String) {
+        if (guardUnauthorized() || state.screen != Screen.Group) return
+        if (state.groups.none { it.id == groupId } || state.groupId != groupId) return
+        closeOverlay()
+        runtimeActions.openActions(groupId, state.routes["group:$groupId"]?.topicId.orEmpty())
+    }
+
     fun closeOverlay() {
         state = state.copy(overlay = Overlay.None)
     }

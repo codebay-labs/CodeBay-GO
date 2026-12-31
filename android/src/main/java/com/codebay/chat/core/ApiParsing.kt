@@ -9,124 +9,96 @@ object ApiParsing {
     private fun arr(value: JValue): JValue.Arr =
         value as? JValue.Arr ?: throw ApiException("expected array")
 
-    private fun parseMember(value: JValue): MemberDto {
-        val item = obj(value)
-        return MemberDto(
-            profileId = item.optString("profile_id") ?: "",
-            avatar = item.optString("avatar") ?: "",
-            id = item.optString("id") ?: "",
-            handle = item.optString("handle") ?: "",
-            name = item.optString("name") ?: "",
-            remote = item.optString("remote") ?: "",
-            agentKind = item.optString("agent_kind") ?: "",
-            model = ChatFormat.modelDisplay(item.optString("model") ?: ""),
-            enabled = item.optBool("enabled", true),
-        )
-    }
+    private fun memberDto(item: WireMobileMember): MemberDto = MemberDto(
+        profileId = item.profile_id.orEmpty(),
+        avatar = item.avatar.orEmpty(),
+        id = item.id.orEmpty(),
+        handle = item.handle.orEmpty(),
+        name = item.name.orEmpty(),
+        remote = item.remote.orEmpty(),
+        agentKind = item.agent_kind.orEmpty(),
+        model = ChatFormat.modelDisplay(item.model.orEmpty()),
+        enabled = item.enabled ?: true,
+    )
 
-    fun parseGroup(value: JValue): GroupDto {
-        val item = obj(value)
-        val id = item.optString("id") ?: throw ApiException("group id")
-        if (id.isEmpty()) throw ApiException("group id")
-        val members = item.get("members")?.let { arr(it).items.map(::parseMember) } ?: emptyList()
+    private fun groupDto(item: WireMobileGroup): GroupDto {
+        val id = item.id?.takeIf { it.isNotEmpty() } ?: throw ApiException("group id")
         return GroupDto(
             id = id,
-            kind = item.optString("kind") ?: "",
-            pinned = item.optBool("pinned", false),
-            hiddenInAll = item.optBool("hidden_in_all", false),
-            name = item.optString("name") ?: "",
-            avatar = item.optString("avatar") ?: "",
-            createdAt = item.optLong("created_at", 0L),
-            updatedAt = item.optLong("updated_at", 0L),
-            members = members,
+            kind = item.kind.orEmpty(),
+            pinned = item.pinned ?: false,
+            hiddenInAll = item.hidden_in_all ?: false,
+            name = item.name.orEmpty(),
+            avatar = item.avatar.orEmpty(),
+            createdAt = item.created_at ?: 0L,
+            updatedAt = item.updated_at ?: 0L,
+            members = item.members.orEmpty().map(::memberDto),
         )
     }
 
-    fun parseGroups(value: JValue): List<GroupDto> {
-        val root = obj(value)
-        return root.arr("groups").items.map(::parseGroup)
-    }
+    fun parseGroup(value: JValue): GroupDto = groupDto(WireMobileGroup.decode(value))
 
-    fun parseTopic(value: JValue): TopicDto {
-        val item = obj(value)
-        val id = item.optString("id") ?: throw ApiException("topic id")
-        if (id.isEmpty()) throw ApiException("topic id")
+    fun parseGroups(value: JValue): List<GroupDto> =
+        (WireMobileGroupsResponse.decode(value).groups ?: throw ApiException("groups")).map(::groupDto)
+
+    private fun topicDto(item: WireMobileTopic): TopicDto {
+        val id = item.id?.takeIf { it.isNotEmpty() } ?: throw ApiException("topic id")
         return TopicDto(
             id = id,
-            title = item.optString("title") ?: "",
-            kind = item.optString("kind")?.ifEmpty { "general" } ?: "general",
-            status = item.optString("status")?.ifEmpty { "open" } ?: "open",
-            isMain = item.optBool("is_main", false),
-            parentMsgId = item.optLong("parent_msg_id", 0L),
-            doneMeans = item.optString("done_means") ?: "",
-            verifyState = item.optString("verify_state") ?: "",
-            createdAt = item.optLong("created_at", 0L),
-            updatedAt = item.optLong("updated_at", 0L),
+            title = item.title.orEmpty(),
+            kind = item.kind?.ifEmpty { "general" } ?: "general",
+            status = item.status?.ifEmpty { "open" } ?: "open",
+            isMain = item.is_main ?: false,
+            parentMsgId = item.parent_msg_id ?: 0L,
+            doneMeans = item.done_means.orEmpty(),
+            verifyState = item.verify_state.orEmpty(),
+            createdAt = item.created_at ?: 0L,
+            updatedAt = item.updated_at ?: 0L,
         )
     }
+
+    fun parseTopic(value: JValue): TopicDto = topicDto(WireMobileTopic.decode(value))
 
     fun parseTopics(value: JValue): List<TopicDto> =
-        obj(value).arr("topics").items.map(::parseTopic)
+        (WireMobileTopicsResponse.decode(value).topics ?: throw ApiException("topics")).map(::topicDto)
 
     fun parseInbox(value: JValue): InboxDto {
-        val root = obj(value)
-        val groups = root.get("groups")?.let { arr(it).items.map(::parseGroup) } ?: emptyList()
-        val topics = mutableMapOf<String, List<TopicDto>>()
-        root.get("topics")?.let { raw ->
-            for ((groupId, list) in obj(raw).fields) {
-                topics[groupId] = arr(list).items.map(::parseTopic)
-            }
-        }
-        val previews = mutableMapOf<String, PreviewDto>()
-        root.get("previews")?.let { raw ->
-            for ((topicId, item) in obj(raw).fields) {
-                val row = obj(item)
-                previews[topicId] = PreviewDto(
-                    id = row.optLong("id", 0L),
-                    text = row.optString("text") ?: "",
-                    createdAt = row.optLong("created_at", 0L),
-                )
-            }
-        }
+        val root = WireMobileInboxResponse.decode(value)
         return InboxDto(
-            selfAvatar = root.optString("self_avatar") ?: "",
-            groups = groups,
-            topics = topics,
-            previews = previews,
+            selfAvatar = root.self_avatar.orEmpty(),
+            groups = root.groups.orEmpty().map(::groupDto),
+            topics = root.topics.orEmpty().mapValues { (_, rows) -> rows.map(::topicDto) },
+            previews = root.previews.orEmpty().mapValues { (_, row) ->
+                PreviewDto(id = row.id ?: 0L, text = row.text.orEmpty(), createdAt = row.created_at ?: 0L)
+            },
         )
     }
 
-    private fun parseTool(row: JValue.Obj, seq: Int): ToolDto? {
-        val name = row.optString("name")?.trim().orEmpty()
+    private fun parseTool(row: WireMobileTool, seq: Int): ToolDto? {
+        val name = row.name?.trim().orEmpty()
         if (name.isEmpty()) return null
         return ToolDto(
             name = name,
-            kind = row.optString("kind") ?: "",
-            status = row.optString("status") ?: "",
-            detail = row.optString("detail") ?: "",
-            command = row.optString("command") ?: "",
-            output = row.optString("output") ?: "",
-            phaseIdx = row.optLong("phase_idx", 0L).toInt(),
-            phase = row.optString("phase") ?: "",
-            startedMs = row.optLong("started_ms", 0L),
-            endedMs = row.optLong("ended_ms", 0L),
-            savedTokens = row.optLong("saved_tokens", 0L),
+            kind = row.kind ?: "",
+            status = row.status ?: "",
+            detail = row.detail ?: "",
+            command = row.command ?: "",
+            output = row.output ?: "",
+            phaseIdx = (row.phase_idx ?: 0L).toInt(),
+            phase = row.phase ?: "",
+            startedMs = (row.started_ms ?: 0L),
+            endedMs = (row.ended_ms ?: 0L),
+            savedTokens = (row.saved_tokens ?: 0L),
             seq = seq,
         )
     }
 
-    private fun parseMessage(value: JValue): MessageDto {
-        val item = obj(value)
-        val id = item.optLong("id", 0L)
+    internal fun messageDto(item: WireMobileMessage): MessageDto {
+        val id = (item.id ?: 0L)
         if (id <= 0L) throw ApiException("message id")
-        val toolNames = item.get("tool_names")?.let { runCatching { arr(it).strings() }.getOrNull() } ?: emptyList()
-        val parsedTools = item.get("tools")?.let { raw ->
-            arr(raw).items.mapNotNull { entry ->
-                val row = entry as? JValue.Obj ?: return@mapNotNull null
-                parseTool(row, -1)
-            }
-        } ?: emptyList()
-        val declaredCount = item.optLong("tool_count", 0L).toInt().coerceAtLeast(0)
+        val toolNames = item.tool_names.orEmpty()
+        val parsedTools = item.tools.orEmpty().mapNotNull { parseTool(it, -1) }
+        val declaredCount = (item.tool_count ?: 0L).toInt().coerceAtLeast(0)
         val tools = if (parsedTools.isNotEmpty()) {
             val total = maxOf(declaredCount, parsedTools.size)
             val base = total - parsedTools.size
@@ -140,150 +112,135 @@ object ApiParsing {
         }
         val toolCount = maxOf(declaredCount, tools.size)
         val names = if (tools.isNotEmpty()) tools.map { it.name } else toolNames
-        val images = item.get("images")?.let { raw ->
-            runCatching {
-                arr(raw).items.mapNotNull { entry ->
-                    val row = entry as? JValue.Obj ?: return@mapNotNull null
-                    val mime = row.optString("mime_type")?.trim().orEmpty()
-                    val data = row.optString("data") ?: ""
-                    if (mime.isEmpty() || data.isEmpty() || data.length > 4_000_000) return@mapNotNull null
-                    MessageImageDto(mime, data)
-                }
-            }.getOrNull() ?: emptyList()
-        } ?: emptyList()
-        val mentions = item.get("mentions")?.let { raw ->
-            runCatching { arr(raw).strings().filter { it.isNotBlank() }.take(32) }.getOrNull() ?: emptyList()
-        } ?: emptyList()
-        val context = (item.get("context") as? JValue.Obj)?.let { row ->
-            val size = row.optLong("size", 0L)
+        val images = item.images.orEmpty().mapNotNull { row ->
+            val mime = row.mime_type?.trim().orEmpty()
+            val data = row.data.orEmpty()
+            if (mime.isEmpty() || data.isEmpty() || data.length > 4_000_000) null else MessageImageDto(mime, data)
+        }
+        val mentions = item.mentions.orEmpty().filter { it.isNotBlank() }.take(32)
+        val context = item.context?.let { row ->
+            val size = (row.size ?: 0L)
             if (size <= 0L) null else TurnContextDto(
-                used = row.optLong("used", 0L),
+                used = (row.used ?: 0L),
                 size = size,
-                managed = row.optBool("managed", false),
-                proxyInput = row.optLong("proxy_input", 0L),
-                proxyOutput = row.optLong("proxy_output", 0L),
-                compact = row.optString("compact") ?: "",
-                afterUsed = row.optLong("after_used", 0L),
-                afterSize = row.optLong("after_size", 0L),
+                managed = (row.managed ?: false),
+                proxyInput = (row.proxy_input ?: 0L),
+                proxyOutput = (row.proxy_output ?: 0L),
+                compact = row.compact ?: "",
+                afterUsed = (row.after_used ?: 0L),
+                afterSize = (row.after_size ?: 0L),
             )
         }
         return MessageDto(
             id = id,
-            senderId = item.optString("sender_id") ?: "",
-            sender = item.optString("sender") ?: "",
-            senderRemote = item.optString("sender_remote") ?: "",
-            kind = item.optString("kind") ?: "",
-            text = item.optString("text") ?: "",
-            status = item.optString("status") ?: "",
-            createdAt = item.optLong("created_at", 0L),
+            senderId = item.sender_id ?: "",
+            sender = item.sender ?: "",
+            senderRemote = item.sender_remote ?: "",
+            kind = item.kind ?: "",
+            text = item.text ?: "",
+            status = item.status ?: "",
+            createdAt = (item.created_at ?: 0L),
             toolNames = names,
             tools = tools,
             toolCount = toolCount,
             images = images,
             mentions = mentions,
-            triggerId = item.optLong("trigger_id", 0L),
-            durationMs = item.optLong("duration_ms", 0L),
-            workAction = item.optString("work_action") ?: "",
-            dispatchMode = item.optString("dispatch_mode") ?: "",
-            hop = item.optLong("hop", 0L).toInt(),
+            triggerId = (item.trigger_id ?: 0L),
+            durationMs = (item.duration_ms ?: 0L),
+            workAction = item.work_action ?: "",
+            dispatchMode = item.dispatch_mode ?: "",
+            hop = (item.hop ?: 0L).toInt(),
             context = context,
-            editable = item.optBool("editable", false),
-            retryable = item.optBool("retryable", false),
-            deletable = item.optBool("deletable", false),
+            editable = (item.editable ?: false),
+            retryable = (item.retryable ?: false),
+            deletable = (item.deletable ?: false),
         )
     }
 
     fun parseMessagePage(value: JValue): MessagePageDto {
-        val root = obj(value)
+        val root = WireMobileMessagesResponse.decode(value)
         return MessagePageDto(
-            split = root.optBool("split", false),
-            nextPart = root.optString("next_part") ?: "",
-            messages = root.get("messages")?.let { arr(it).items.map(::parseMessage) } ?: emptyList(),
-            hasMore = root.optBool("has_more", false),
+            split = (root.split ?: false),
+            nextPart = root.next_part ?: "",
+            messages = root.messages.orEmpty().map(::messageDto),
+            hasMore = (root.has_more ?: false),
         )
     }
 
     fun parseStoredMessages(value: JValue): List<MessageDto> =
-        arr(value).items.map(::parseMessage)
+        arr(value).items.map { messageDto(WireMobileMessage.decode(it)) }
 
     fun parseMessagePart(value: JValue): MessagePartDto {
-        val root = obj(value)
+        val root = WireMobileTextPart.decode(value)
         return MessagePartDto(
-            id = root.optLong("id", 0L),
-            text = root.optString("text") ?: "",
-            nextPart = root.optString("next_part") ?: "",
+            id = (root.id ?: 0L),
+            text = root.text ?: "",
+            nextPart = root.next_part ?: "",
         )
     }
 
     fun parseMessageTools(value: JValue): MessageToolPageDto {
-        val root = obj(value)
-        val start = root.optLong("start", 0L).toInt().coerceAtLeast(0)
-        val parsed = root.get("tools")?.let { raw ->
-            arr(raw).items.mapNotNull { entry ->
-                val row = entry as? JValue.Obj ?: return@mapNotNull null
-                parseTool(row, -1)
-            }
-        } ?: emptyList()
+        val root = WireMobileToolPageResponse.decode(value)
+        val start = (root.start ?: 0L).toInt().coerceAtLeast(0)
+        val parsed = root.tools.orEmpty().mapNotNull { parseTool(it, -1) }
         val tools = parsed.mapIndexed { index, tool -> tool.copy(seq = start + index) }
-        val total = maxOf(root.optLong("total", 0L).toInt(), start + tools.size)
+        val total = maxOf((root.total ?: 0L).toInt(), start + tools.size)
         return MessageToolPageDto(
             tools = tools,
             total = total,
             start = start,
-            hasMore = root.optBool("has_more", false),
+            hasMore = (root.has_more ?: false),
         )
     }
 
     fun parseTopicCreate(value: JValue): TopicCreateDto {
-        val root = obj(value)
-        val id = root.optString("id") ?: throw ApiException("topic id")
-        if (id.isEmpty()) throw ApiException("topic id")
+        val topic = topicDto(WireMobileTopic.decode(value))
         return TopicCreateDto(
-            id = id,
-            title = root.optString("title") ?: "",
-            kind = root.optString("kind")?.ifEmpty { "general" } ?: "general",
-            status = root.optString("status")?.ifEmpty { "open" } ?: "open",
-            createdAt = root.optLong("created_at", 0L),
-            updatedAt = root.optLong("updated_at", 0L),
+            id = topic.id,
+            title = topic.title,
+            kind = topic.kind,
+            status = topic.status,
+            createdAt = topic.createdAt,
+            updatedAt = topic.updatedAt,
         )
     }
 
     fun parseDmCreate(value: JValue): DmCreateDto {
-        val root = obj(value)
-        val id = root.optString("id") ?: throw ApiException("dm id")
+        val root = WireMobileDmResponse.decode(value)
+        val id = root.id ?: throw ApiException("dm id")
         if (id.isEmpty()) throw ApiException("dm id")
         return DmCreateDto(id)
     }
 
     fun parseFilePreview(value: JValue): FilePreviewDto {
-        val root = obj(value)
-        val kind = root.optString("kind")?.ifEmpty { "text" } ?: "text"
+        val root = WireMobileFilePreview.decode(value)
+        val kind = root.kind?.ifEmpty { "text" } ?: "text"
         return FilePreviewDto(
-            path = root.optString("path") ?: "",
-            name = root.optString("name") ?: "",
-            remote = root.optString("remote") ?: "",
+            path = root.path ?: "",
+            name = root.name ?: "",
+            remote = root.remote ?: "",
             kind = kind,
-            mimeType = root.optString("mime_type") ?: "",
-            bytes = root.optLong("bytes", 0L),
-            modTime = root.optLong("mod_time", 0L),
-            text = root.optString("text") ?: "",
-            startLine = root.optLong("start_line", 0L).toInt(),
-            endLine = root.optLong("end_line", 0L).toInt(),
-            totalLines = root.optLong("total_lines", 0L).toInt(),
-            targetLine = root.optLong("target_line", 0L).toInt(),
-            targetEndLine = root.optLong("target_end_line", 0L).toInt(),
-            truncated = root.optBool("truncated", false),
-            hasMore = root.optBool("has_more", false),
-            nextOffset = root.optLong("next_offset", 0L).toInt(),
-            data = root.optString("data") ?: "",
-            width = root.optLong("width", 0L).toInt(),
-            height = root.optLong("height", 0L).toInt(),
+            mimeType = root.mime_type ?: "",
+            bytes = (root.bytes ?: 0L),
+            modTime = (root.mod_time ?: 0L),
+            text = root.text ?: "",
+            startLine = (root.start_line ?: 0L).toInt(),
+            endLine = (root.end_line ?: 0L).toInt(),
+            totalLines = (root.total_lines ?: 0L).toInt(),
+            targetLine = (root.target_line ?: 0L).toInt(),
+            targetEndLine = (root.target_end_line ?: 0L).toInt(),
+            truncated = (root.truncated ?: false),
+            hasMore = (root.has_more ?: false),
+            nextOffset = (root.next_offset ?: 0L).toInt(),
+            data = root.data ?: "",
+            width = (root.width ?: 0L).toInt(),
+            height = (root.height ?: 0L).toInt(),
         )
     }
 
     fun parseOk(value: JValue) {
-        val root = obj(value)
-        if (!root.bool("ok")) throw ApiException("not ok")
+        val root = WireMobileOkResponse.decode(value)
+        if (root.ok != true) throw ApiException("not ok")
     }
 
     /** Parses the authenticated desktop direct-capability response. */

@@ -424,18 +424,21 @@ func (c *ControlClient) tryReconnect() bool {
 
 // CallRPC sends one request and decodes its answer into out.
 func (c *ControlClient) CallRPC(method string, params any, out any) error {
-	return c.callRPC(context.Background(), method, params, "", out)
+	return c.callRPC(context.Background(), method, params, NewIdempotencyKey(), out)
 }
 
 // CallRPCContext is CallRPC with cancellation. Cancelling closes the call
 // socket (a late reply must not be matched to the next request); the control
 // loop reconnects on its own.
 func (c *ControlClient) CallRPCContext(ctx context.Context, method string, params any, out any) error {
-	return c.callRPC(ctx, method, params, "", out)
+	return c.callRPC(ctx, method, params, NewIdempotencyKey(), out)
 }
 
 // CallRPCWithIdempotencyKey is CallRPC with an explicit idempotency key.
 func (c *ControlClient) CallRPCWithIdempotencyKey(ctx context.Context, method string, params any, key string, out any) error {
+	if key == "" {
+		key = NewIdempotencyKey()
+	}
 	return c.callRPC(ctx, method, params, key, out)
 }
 

@@ -810,8 +810,8 @@ func (a *App) cronDashboardContent() {
 				}
 				ui.Text(title).Style(panelTitle(p.Ink))
 				ui.Text(t(
-					"由后台守护进程 codebayd 按计划自动触发，将指令投递到指定群聊并同步至飞书。适合每日代码早报、CI 巡检与定期复盘。",
-					"Triggered automatically by the codebayd daemon, delivering prompts into target channels (and synced Feishu groups) for daily digests, CI audits, and recurring checks.",
+					"由后台守护进程 按计划自动触发，将指令投递到指定群聊并同步至飞书。适合每日代码早报、CI 巡检与定期复盘。",
+					"Triggered automatically by the CodeBay daemon, delivering prompts into target channels (and synced Feishu groups) for daily digests, CI audits, and recurring checks.",
 				)).Style(s.FontSize(12), s.TextColor(p.Muted), s.TextAlign(s.Center), s.MaxWidth(460))
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					panelPrimaryButton(t("+ 新建定时任务", "+ Create Scheduled Task")).Style(s.FontSize(12)).OnClick(func() {

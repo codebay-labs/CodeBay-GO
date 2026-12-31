@@ -99,98 +99,93 @@ object QuotaBridgeActions {
 }
 
 object QuotaApiParsing {
-    private fun optDouble(obj: JValue.Obj, name: String, fallback: Double = 0.0): Double {
-        val raw = (obj.get(name) as? JValue.Num)?.raw ?: return fallback
-        return raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: fallback
-    }
+    private fun finite(value: Double?): Double = value?.takeIf { it.isFinite() } ?: 0.0
 
-    private fun optObj(obj: JValue.Obj, name: String): JValue.Obj? = obj.get(name) as? JValue.Obj
-    private fun optArr(obj: JValue.Obj, name: String): JValue.Arr? = obj.get(name) as? JValue.Arr
-
-    fun parseWindow(obj: JValue.Obj): QuotaWindowDto = QuotaWindowDto(
-        label = obj.optString("label").orEmpty(),
-        usedPercent = optDouble(obj, "used_percent"),
-        resetAt = obj.optLong("reset_at", 0L),
-        detail = obj.optString("detail").orEmpty(),
+    private fun parseWindow(obj: WireMobileQuotaWindow): QuotaWindowDto = QuotaWindowDto(
+        label = obj.label.orEmpty(),
+        usedPercent = finite(obj.used_percent),
+        resetAt = (obj.reset_at ?: 0L),
+        detail = obj.detail.orEmpty(),
     )
 
-    fun parseBalance(obj: JValue.Obj): QuotaBalanceDto = QuotaBalanceDto(
-        remaining = optDouble(obj, "remaining"),
-        used = optDouble(obj, "used"),
-        total = optDouble(obj, "total"),
-        currency = obj.optString("currency").orEmpty().ifEmpty { "$" },
-        unlimited = obj.optBool("unlimited", false),
-        requestCount = obj.optLong("request_count", 0L),
-        group = obj.optString("group").orEmpty(),
+    private fun parseBalance(obj: WireMobileBalanceInfo): QuotaBalanceDto = QuotaBalanceDto(
+        remaining = finite(obj.remaining),
+        used = finite(obj.used),
+        total = finite(obj.total),
+        currency = obj.currency.orEmpty().ifEmpty { "$" },
+        unlimited = (obj.unlimited ?: false),
+        requestCount = (obj.request_count ?: 0L),
+        group = obj.group.orEmpty(),
     )
 
-    fun parseModelUsage(obj: JValue.Obj): QuotaModelUsageDto = QuotaModelUsageDto(
-        model = obj.optString("model").orEmpty(),
-        tokens = obj.optLong("tokens", 0L),
-        costUsd = optDouble(obj, "cost_usd"),
+    private fun parseModelUsage(obj: WireMobileModelUsage): QuotaModelUsageDto = QuotaModelUsageDto(
+        model = obj.model.orEmpty(),
+        tokens = (obj.tokens ?: 0L),
+        costUsd = finite(obj.cost_usd),
     )
 
-    fun parseTokenSummary(obj: JValue.Obj): QuotaTokenSummaryDto = QuotaTokenSummaryDto(
-        period = obj.optString("period").orEmpty(),
-        inputTokens = obj.optLong("input_tokens", 0L),
-        outputTokens = obj.optLong("output_tokens", 0L),
-        cacheReadTokens = obj.optLong("cache_read_tokens", 0L),
-        totalCostUsd = optDouble(obj, "total_cost_usd"),
-        messages = obj.optLong("messages", 0L),
-        topModels = optArr(obj, "top_models")?.objs()?.map(::parseModelUsage).orEmpty(),
+    private fun parseTokenSummary(obj: WireMobileTokenSummary): QuotaTokenSummaryDto = QuotaTokenSummaryDto(
+        period = obj.period.orEmpty(),
+        inputTokens = (obj.input_tokens ?: 0L),
+        outputTokens = (obj.output_tokens ?: 0L),
+        cacheReadTokens = (obj.cache_read_tokens ?: 0L),
+        totalCostUsd = finite(obj.total_cost_usd),
+        messages = (obj.messages ?: 0L),
+        topModels = obj.top_models.orEmpty().map(::parseModelUsage),
     )
 
-    fun parseProvider(obj: JValue.Obj): QuotaProviderDto {
-        val tokensMap = LinkedHashMap<String, QuotaTokenSummaryDto>()
-        optObj(obj, "tokens")?.fields?.forEach { (key, value) ->
-            if (value is JValue.Obj) tokensMap[key] = parseTokenSummary(value)
-        }
+    fun parseProvider(obj: JValue.Obj): QuotaProviderDto = providerDto(WireMobileProviderSnapshot.decode(obj))
+
+    private fun providerDto(obj: WireMobileProviderSnapshot): QuotaProviderDto {
+        val tokensMap = obj.tokens.orEmpty().mapValues { (_, value) -> parseTokenSummary(value) }
         return QuotaProviderDto(
-            id = obj.optString("id").orEmpty(),
-            kind = obj.optString("kind").orEmpty(),
-            name = obj.optString("name").orEmpty(),
-            subtitle = obj.optString("subtitle").orEmpty(),
-            plan = obj.optString("plan").orEmpty(),
-            status = obj.optString("status").orEmpty().ifEmpty { QuotaConstants.STATUS_ERROR },
-            error = obj.optString("error").orEmpty(),
-            stale = obj.optBool("stale", false),
-            updatedAt = obj.optLong("updated_at", 0L),
-            windows = optArr(obj, "windows")?.objs()?.map(::parseWindow).orEmpty(),
-            balance = optObj(obj, "balance")?.let(::parseBalance),
+            id = obj.id.orEmpty(),
+            kind = obj.kind.orEmpty(),
+            name = obj.name.orEmpty(),
+            subtitle = obj.subtitle.orEmpty(),
+            plan = obj.plan.orEmpty(),
+            status = obj.status.orEmpty().ifEmpty { QuotaConstants.STATUS_ERROR },
+            error = obj.error.orEmpty(),
+            stale = (obj.stale ?: false),
+            updatedAt = (obj.updated_at ?: 0L),
+            windows = obj.windows.orEmpty().map(::parseWindow),
+            balance = obj.balance?.let(::parseBalance),
             tokens = tokensMap,
-            loginHint = obj.optString("login_hint").orEmpty(),
-            customId = obj.optString("custom_id").orEmpty(),
-            host = obj.optString("host").orEmpty(),
+            loginHint = obj.login_hint.orEmpty(),
+            customId = obj.custom_id.orEmpty(),
+            host = obj.host.orEmpty(),
         )
     }
 
-    fun parseSource(obj: JValue.Obj): QuotaSourceDto = QuotaSourceDto(
-        id = obj.optString("id").orEmpty(),
-        name = obj.optString("name").orEmpty(),
-        protocol = obj.optString("protocol").orEmpty().ifEmpty { QuotaConstants.KIND_NEWAPI },
-        baseUrl = obj.optString("base_url").orEmpty(),
-        userId = obj.optString("user_id").orEmpty(),
-        quotaPerUnit = optDouble(obj, "quota_per_unit"),
-        currency = obj.optString("currency").orEmpty().ifEmpty { "$" },
-        remoteHost = obj.optString("remote_host").orEmpty(),
-        hasSecret = obj.optBool("has_secret", false),
+    fun parseSource(obj: JValue.Obj): QuotaSourceDto = sourceDto(WireMobileQuotaSourceView.decode(obj))
+
+    private fun sourceDto(obj: WireMobileQuotaSourceView): QuotaSourceDto = QuotaSourceDto(
+        id = obj.id.orEmpty(),
+        name = obj.name.orEmpty(),
+        protocol = obj.protocol.orEmpty().ifEmpty { QuotaConstants.KIND_NEWAPI },
+        baseUrl = obj.base_url.orEmpty(),
+        userId = obj.user_id.orEmpty(),
+        quotaPerUnit = finite(obj.quota_per_unit),
+        currency = obj.currency.orEmpty().ifEmpty { "$" },
+        remoteHost = obj.remote_host.orEmpty(),
+        hasSecret = (obj.has_secret ?: false),
     )
 
     fun parseSnapshot(value: JValue): QuotaSnapshotDto {
-        val obj = value as? JValue.Obj ?: throw JsonException("expected quota object")
-        val hosts = optArr(obj, "hosts")?.strings()?.ifEmpty { listOf("") } ?: listOf("")
+        val obj = WireMobileQuotaResponse.decode(value)
+        val hosts = obj.hosts?.ifEmpty { listOf("") } ?: listOf("")
         return QuotaSnapshotDto(
-            host = obj.optString("host").orEmpty(),
+            host = obj.host.orEmpty(),
             hosts = if (hosts.contains("")) hosts else listOf("") + hosts,
-            updatedAt = obj.optLong("updated_at", 0L),
-            providers = optArr(obj, "providers")?.objs()?.map(::parseProvider).orEmpty(),
-            sources = optArr(obj, "sources")?.objs()?.map(::parseSource).orEmpty(),
-            peakPercent = optDouble(obj, "peak_percent"),
-            peakKnown = obj.optBool("peak_known", false),
-            cached = obj.optBool("cached", false),
-            fresh = obj.optBool("fresh", false),
-            cooldownSeconds = obj.optLong("cooldown_seconds", 0L).toInt().coerceAtLeast(0),
-            fetchError = obj.optString("fetch_error").orEmpty(),
+            updatedAt = (obj.updated_at ?: 0L),
+            providers = obj.providers.orEmpty().map(::providerDto),
+            sources = obj.sources.orEmpty().map(::sourceDto),
+            peakPercent = finite(obj.peak_percent),
+            peakKnown = (obj.peak_known ?: false),
+            cached = (obj.cached ?: false),
+            fresh = (obj.fresh ?: false),
+            cooldownSeconds = (obj.cooldown_seconds ?: 0L).toInt().coerceAtLeast(0),
+            fetchError = obj.fetch_error.orEmpty(),
         )
     }
 }

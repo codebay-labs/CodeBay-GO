@@ -23,6 +23,26 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.codebay.chat.core.Loc
+import com.codebay.chat.core.ChatUiState
+import com.codebay.chat.core.ChatViewModel
+import com.codebay.chat.core.GroupDto
+import com.codebay.chat.core.PageState
+import com.codebay.chat.core.Screen
+import com.codebay.chat.core.SessionStore
+import com.codebay.chat.core.SavedSession
+import com.codebay.chat.ui.GroupScreen
+import com.codebay.chat.ui.OverlayHost
+import com.codebay.chat.ui.RuntimeOverlayHost
+import android.content.Context
+import com.codebay.chat.core.MemberView
+import com.codebay.chat.core.Route
+import com.codebay.chat.core.RuntimeMemberDto
+import com.codebay.chat.core.RuntimeTopicDto
+import com.codebay.chat.core.RuntimeUiState
+import com.codebay.chat.core.RuntimeSnapshotDto
+import com.codebay.chat.ui.Avatar
+import com.codebay.chat.ui.SegTabs
+import androidx.compose.ui.unit.dp
 import com.codebay.chat.core.ThemeMode
 import com.codebay.chat.ui.AppAssets
 import com.codebay.chat.ui.CodeBayTheme
@@ -40,6 +60,92 @@ import org.junit.runner.RunWith
 class ProfileRuntimeUiCheck {
     @get:Rule
     val rule = createComposeRule()
+
+    @Test
+    fun groupScreenHasNoStatusCardAndMoreMenuOpensRuntimeControls() {
+        val route = Route("g1", "main")
+        val member = MemberView(key = "g1:m1", group = "g1", id = "m1", name = "Agent", host = "dev-server")
+        val initial = ChatUiState(
+            screen = Screen.Group, groupId = "g1", inboxLoaded = true,
+            groups = listOf(GroupDto(id = "g1", name = "Sample group", memberKeys = listOf(member.key))),
+            members = mapOf(member.key to member), memberList = listOf(member),
+            routes = mapOf("group:g1" to route),
+            pages = mapOf("group:g1" to PageState(loaded = true)),
+            runtime = RuntimeUiState(snapshots = mapOf("g1" to RuntimeSnapshotDto(topics = mapOf(
+                "main" to RuntimeTopicDto(members = mapOf("m1" to RuntimeMemberDto(state = "error"))),
+            )))),
+        )
+        rule.setContent {
+            val context = LocalContext.current
+            AppAssets.init(context)
+            val vm = remember {
+                val sessions = object : SessionStore {
+                    override fun save(endpoint: String, token: String, tlsFingerprint: String?) = false
+                    override fun load(): SavedSession? = null
+                    override fun clear() = Unit
+                }
+                ChatViewModel(context.getSharedPreferences("group_layout_fixture", Context.MODE_PRIVATE), sessions)
+                    .also { it.updateMemberState { initial } }
+            }
+            CodeBayTheme(ThemeMode.Light) {
+                Box(Modifier.fillMaxSize()) {
+                    GroupScreen(vm.state, vm)
+                    OverlayHost(vm.state, vm)
+                    RuntimeOverlayHost(vm.state, vm)
+                }
+            }
+        }
+        rule.onNodeWithText("Sample group").assertIsDisplayed()
+        rule.onAllNodesWithTag("runtime-status", useUnmergedTree = true).assertCountEquals(0)
+        rule.onAllNodesWithTag("runtime-bar", useUnmergedTree = true).assertCountEquals(0)
+        rule.onNodeWithContentDescription(Loc.t("更多", "More")).performClick()
+        rule.onNodeWithTag("group-runtime-menu").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("runtime-pause").assertIsDisplayed()
+    }
+
+    @Test
+    fun groupTabsAreFlatSelectableAndRetainActualTopicCount() {
+        rule.setContent {
+            AppAssets.init(LocalContext.current)
+            CodeBayTheme(ThemeMode.Dark) {
+                var selected by remember { mutableStateOf("messages") }
+                SegTabs(selected, 18) { selected = it }
+            }
+        }
+        rule.onNodeWithTag("seg-messages").assertIsSelected()
+        rule.onNodeWithTag("seg-topics").assertIsNotSelected()
+        rule.onNodeWithText("18").assertIsDisplayed()
+        rule.onAllNodesWithTag("group-tab-indicator", useUnmergedTree = true).assertCountEquals(1)
+        rule.onNodeWithTag("seg-topics").performClick()
+        rule.onNodeWithTag("seg-topics").assertIsSelected()
+        rule.onNodeWithTag("seg-messages").assertIsNotSelected()
+        rule.onAllNodesWithTag("group-tab-indicator", useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun currentGroupMemberOnlyShowsItsOwnErrorDot() {
+        val bad = MemberView(key = "g1:m1", group = "g1", id = "m1", name = "Agent A")
+        val good = MemberView(key = "g1:m2", group = "g1", id = "m2", name = "Agent B")
+        val route = Route("g1", "main")
+        val state = ChatUiState(runtime = RuntimeUiState(snapshots = mapOf(
+            "g1" to RuntimeSnapshotDto(topics = mapOf(
+                "main" to RuntimeTopicDto(members = mapOf("m1" to RuntimeMemberDto(state = "error"))),
+                "other" to RuntimeTopicDto(members = mapOf("m2" to RuntimeMemberDto(state = "error"))),
+            )),
+        )))
+        rule.setContent {
+            AppAssets.init(LocalContext.current)
+            CodeBayTheme(ThemeMode.Light) {
+                Column {
+                    Avatar("dm", bad.key, 32.dp, state, modelOverride = bad, runtimeRoute = route)
+                    Avatar("dm", bad.key, 17.dp, state, modelOverride = bad, runtimeRoute = route)
+                    Avatar("dm", good.key, 32.dp, state, modelOverride = good, runtimeRoute = route)
+                }
+            }
+        }
+        rule.onAllNodesWithTag("avatar-runtime-m1", useUnmergedTree = true).assertCountEquals(2)
+        rule.onAllNodesWithTag("avatar-runtime-m2", useUnmergedTree = true).assertCountEquals(0)
+    }
 
     @Test
     fun segmentedControlKeepsSinglePillDuringRapidSwitching() {

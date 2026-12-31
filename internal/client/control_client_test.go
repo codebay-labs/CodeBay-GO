@@ -441,7 +441,7 @@ func TestControlCallRPCAndIdempotencyKey(t *testing.T) {
 		t.Fatalf("CallRPC ping = (%+v, %v)", ping, err)
 	}
 	env := waitFor(t, rig.rpcs, "ping envelope")
-	if env.Method != "ping" || env.IdempotencyKey != "" {
+	if env.Method != "ping" || env.IdempotencyKey == "" {
 		t.Fatalf("ping envelope = %+v", env)
 	}
 

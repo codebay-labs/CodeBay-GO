@@ -203,11 +203,7 @@ func (s *Server) handleQuota(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"host":        true,
-		"force":       true,
-		"cached_only": true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.quota"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return

@@ -864,11 +864,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"group_id": true,
-		"topic_id": true,
-		"q":        true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.workspace.search"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -903,11 +899,7 @@ func (s *Server) handleMessageContext(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"group_id":   true,
-		"topic_id":   true,
-		"message_id": true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.messages.context"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -941,10 +933,7 @@ func (s *Server) handleWorkspaceArtifacts(w http.ResponseWriter, r *http.Request
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"group_id": true,
-		"topic_id": true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.workspace.artifacts"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -1082,10 +1071,7 @@ func (s *Server) handleWorkspaceSnapshots(w http.ResponseWriter, r *http.Request
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"group_id": true,
-		"topic_id": true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.workspace.snapshots"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -1114,12 +1100,7 @@ func (s *Server) handleWorkspaceSnapshotDiff(w http.ResponseWriter, r *http.Requ
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"group_id":   true,
-		"topic_id":   true,
-		"message_id": true,
-		"to_current": true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.workspace.snapshot.diff"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return

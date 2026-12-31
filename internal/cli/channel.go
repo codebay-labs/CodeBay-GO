@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -40,7 +40,7 @@ func cmdChannel(args []string) {
 }
 
 func channelUsage() {
-	fmt.Fprint(os.Stderr, `usage: codebayctl channel <subcommand> [flags]
+	fmt.Fprint(os.Stderr, `usage: codebay channel <subcommand> [flags]
 
   list [--json] [--socket PATH]
       list channels and member counts

@@ -210,7 +210,7 @@ func TestSessionClientRPCAndIdempotencyKey(t *testing.T) {
 	if err := c.RPC(context.Background(), "daemon.ping", nil, &out); err != nil {
 		t.Fatalf("RPC: %v", err)
 	}
-	if !out.OK || out.Method != "daemon.ping" || gotKey.Load() != "" {
+	if !out.OK || out.Method != "daemon.ping" || gotKey.Load() == "" {
 		t.Fatalf("RPC out = %+v key = %v", out, gotKey.Load())
 	}
 	if err := c.RPCWithIdempotencyKey(context.Background(), "daemon.write", map[string]any{"n": 1}, "key-123", &out); err != nil {

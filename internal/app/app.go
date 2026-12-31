@@ -1340,18 +1340,13 @@ func enabledKindsIn(values map[string]any) []string {
 
 // installedAgents is the built-ins whose executable resolves on this machine.
 func (a *App) installedAgents() []string {
-	resolver := launch.Machine{}.Resolver()
+	paths, err := a.settingsAgentInstalls(a.settingsValues)
+	if err != nil {
+		return nil
+	}
 	var installed []string
 	for _, kind := range launch.BuiltinKinds() {
-		agent, err := launch.Builtin(kind)
-		if err != nil {
-			continue
-		}
-		name := agentSettingsFrom(a.settingsValues, string(kind)).ExecutablePath
-		if name == "" {
-			name = agent.Executable
-		}
-		if _, err := resolver.Resolve(name); err == nil {
+		if paths[string(kind)] != "" {
 			installed = append(installed, string(kind))
 		}
 	}

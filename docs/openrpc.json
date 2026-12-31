@@ -968,15 +968,40 @@
       "name": "mobile.channel.hide",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "hidden",
+          "required": true,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -996,15 +1021,40 @@
       "name": "mobile.dm",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "profile_id",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1024,15 +1074,126 @@
       "name": "mobile.file.preview",
       "params": [
         {
-          "name": "params",
+          "name": "channel_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "end_line",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "line",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "message_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "offset",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "bytes": {
+              "type": "integer"
+            },
+            "data": {
+              "type": "string"
+            },
+            "end_line": {
+              "type": "integer"
+            },
+            "has_more": {
+              "type": "boolean"
+            },
+            "height": {
+              "type": "integer"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "mod_time": {
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "next_offset": {
+              "type": "integer"
+            },
+            "path": {
+              "type": "string"
+            },
+            "remote": {
+              "type": "string"
+            },
+            "start_line": {
+              "type": "integer"
+            },
+            "target_end_line": {
+              "type": "integer"
+            },
+            "target_line": {
+              "type": "integer"
+            },
+            "text": {
+              "type": "string"
+            },
+            "total_lines": {
+              "type": "integer"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "width": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bytes",
+            "kind",
+            "mod_time",
+            "name",
+            "path"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1050,17 +1211,108 @@
     },
     {
       "name": "mobile.groups",
-      "params": [
-        {
-          "name": "params",
-          "schema": {
-            "type": "object"
-          }
-        }
-      ],
+      "params": [],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "groups": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "avatar": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "hidden_in_all": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "members": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "agent_kind": {
+                                  "type": "string"
+                                },
+                                "avatar": {
+                                  "type": "string"
+                                },
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "handle": {
+                                  "type": "string"
+                                },
+                                "id": {
+                                  "type": "string"
+                                },
+                                "model": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "profile_id": {
+                                  "type": "string"
+                                },
+                                "remote": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "handle",
+                                "name"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "pinned": {
+                        "type": "boolean"
+                      },
+                      "updated_at": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "members",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "groups"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1080,15 +1332,175 @@
       "name": "mobile.groups.create",
       "params": [
         {
-          "name": "params",
+          "name": "avatar",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "collab_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "instructions",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "isolation_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "max_auto_hops",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "pinned",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "project_key",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "avatar": {
+              "type": "string"
+            },
+            "collab_mode": {
+              "type": "string"
+            },
+            "hidden_in_all": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "isolation_mode": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "lead_member_id": {
+              "type": "string"
+            },
+            "max_auto_hops": {
+              "type": "integer"
+            },
+            "members": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "agent_kind": {
+                        "type": "string"
+                      },
+                      "avatar": {
+                        "type": "string"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "handle": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "profile_id": {
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "handle",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "pinned": {
+              "type": "boolean"
+            },
+            "project_key": {
+              "type": "string"
+            },
+            "projects": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "collab_mode",
+            "hidden_in_all",
+            "id",
+            "isolation_mode",
+            "kind",
+            "max_auto_hops",
+            "name",
+            "pinned"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1108,15 +1520,26 @@
       "name": "mobile.groups.delete",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1136,15 +1559,126 @@
       "name": "mobile.groups.detail",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "avatar": {
+              "type": "string"
+            },
+            "collab_mode": {
+              "type": "string"
+            },
+            "hidden_in_all": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "isolation_mode": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "lead_member_id": {
+              "type": "string"
+            },
+            "max_auto_hops": {
+              "type": "integer"
+            },
+            "members": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "agent_kind": {
+                        "type": "string"
+                      },
+                      "avatar": {
+                        "type": "string"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "handle": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "profile_id": {
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "handle",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "pinned": {
+              "type": "boolean"
+            },
+            "project_key": {
+              "type": "string"
+            },
+            "projects": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "collab_mode",
+            "hidden_in_all",
+            "id",
+            "isolation_mode",
+            "kind",
+            "max_auto_hops",
+            "name",
+            "pinned"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1164,15 +1698,252 @@
       "name": "mobile.groups.update",
       "params": [
         {
-          "name": "params",
+          "name": "avatar",
+          "required": false,
           "schema": {
-            "type": "object"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collab_mode",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "instructions",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "isolation_mode",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "lead_member_id",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "max_auto_hops",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pinned",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "project_key",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "avatar": {
+              "type": "string"
+            },
+            "collab_mode": {
+              "type": "string"
+            },
+            "hidden_in_all": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "isolation_mode": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "lead_member_id": {
+              "type": "string"
+            },
+            "max_auto_hops": {
+              "type": "integer"
+            },
+            "members": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "agent_kind": {
+                        "type": "string"
+                      },
+                      "avatar": {
+                        "type": "string"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "handle": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "profile_id": {
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "handle",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "pinned": {
+              "type": "boolean"
+            },
+            "project_key": {
+              "type": "string"
+            },
+            "projects": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "collab_mode",
+            "hidden_in_all",
+            "id",
+            "isolation_mode",
+            "kind",
+            "max_auto_hops",
+            "name",
+            "pinned"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1190,17 +1961,201 @@
     },
     {
       "name": "mobile.inbox",
-      "params": [
-        {
-          "name": "params",
-          "schema": {
-            "type": "object"
-          }
-        }
-      ],
+      "params": [],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "groups": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "avatar": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "hidden_in_all": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "members": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "agent_kind": {
+                                  "type": "string"
+                                },
+                                "avatar": {
+                                  "type": "string"
+                                },
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "handle": {
+                                  "type": "string"
+                                },
+                                "id": {
+                                  "type": "string"
+                                },
+                                "model": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "profile_id": {
+                                  "type": "string"
+                                },
+                                "remote": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "handle",
+                                "name"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "pinned": {
+                        "type": "boolean"
+                      },
+                      "updated_at": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "members",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "previews": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "properties": {
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "id": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "created_at",
+                      "id",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "self_avatar": {
+              "type": "string"
+            },
+            "topics": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "properties": {
+                            "created_at": {
+                              "type": "integer"
+                            },
+                            "done_means": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            },
+                            "is_main": {
+                              "type": "boolean"
+                            },
+                            "kind": {
+                              "type": "string"
+                            },
+                            "parent_msg_id": {
+                              "type": "integer"
+                            },
+                            "status": {
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "updated_at": {
+                              "type": "integer"
+                            },
+                            "verify_state": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "title"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "groups",
+            "previews",
+            "topics"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1220,15 +2175,365 @@
       "name": "mobile.member_options",
       "params": [
         {
-          "name": "params",
+          "name": "agent_kind",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "model",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "refresh",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "remote",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "work_dir",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "agent_kind": {
+              "type": "string"
+            },
+            "bili": {
+              "properties": {
+                "bili_installed": {
+                  "type": "boolean"
+                },
+                "context_engine": {
+                  "type": "string"
+                },
+                "effective_ready": {
+                  "type": "boolean"
+                },
+                "node_installed": {
+                  "type": "boolean"
+                },
+                "ready": {
+                  "type": "boolean"
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "unknown": {
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            "cached": {
+              "type": "boolean"
+            },
+            "catalog_at": {
+              "type": "integer"
+            },
+            "current_mode": {
+              "type": "string"
+            },
+            "engines": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "installed",
+                      "kind",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "engines_cached": {
+              "type": "boolean"
+            },
+            "hosts": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "connected": {
+                        "type": "boolean"
+                      },
+                      "error": {
+                        "type": "string"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "reconnecting": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "connected",
+                      "host"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "model_thoughts": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "properties": {
+                            "description": {
+                              "type": "string"
+                            },
+                            "group": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "models": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "modes": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "refresh_error": {
+              "type": "string"
+            },
+            "refreshed": {
+              "type": "boolean"
+            },
+            "remote": {
+              "type": "string"
+            },
+            "skills": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "thoughts": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "work_dir": {
+              "type": "string"
+            },
+            "workspaces": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "path"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "bili",
+            "engines",
+            "hosts",
+            "models",
+            "modes",
+            "skills",
+            "thoughts",
+            "workspaces"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1248,15 +2553,152 @@
       "name": "mobile.members",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "members": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "agent_kind": {
+                        "type": "string"
+                      },
+                      "auto_approve": {
+                        "type": "boolean"
+                      },
+                      "avatar": {
+                        "type": "string"
+                      },
+                      "billion_context": {
+                        "type": "boolean"
+                      },
+                      "compact_percent": {
+                        "type": "integer"
+                      },
+                      "config_version": {
+                        "type": "integer"
+                      },
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "group_id": {
+                        "type": "string"
+                      },
+                      "group_kind": {
+                        "type": "string"
+                      },
+                      "group_name": {
+                        "type": "string"
+                      },
+                      "handle": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "permission_mode": {
+                        "type": "string"
+                      },
+                      "persona": {
+                        "type": "string"
+                      },
+                      "profile_id": {
+                        "type": "string"
+                      },
+                      "profile_overrides": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": {
+                              "type": "boolean"
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "remote": {
+                        "type": "string"
+                      },
+                      "role": {
+                        "type": "string"
+                      },
+                      "role_kind": {
+                        "type": "string"
+                      },
+                      "skill_mode": {
+                        "type": "string"
+                      },
+                      "skills": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_level": {
+                        "type": "string"
+                      },
+                      "updated_at": {
+                        "type": "integer"
+                      },
+                      "work_dir": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "agent_kind",
+                      "enabled",
+                      "group_id",
+                      "handle",
+                      "id",
+                      "kind",
+                      "name",
+                      "work_dir"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "members"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1276,15 +2718,291 @@
       "name": "mobile.members.add",
       "params": [
         {
-          "name": "params",
+          "name": "agent_kind",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "auto_approve",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "avatar",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "billion_context",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "compact_percent",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "enabled",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "handle",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "model",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "permission_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "persona",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "profile_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "remote",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role_kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skill_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skills",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "thought_level",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "work_dir",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "agent_kind": {
+              "type": "string"
+            },
+            "auto_approve": {
+              "type": "boolean"
+            },
+            "avatar": {
+              "type": "string"
+            },
+            "billion_context": {
+              "type": "boolean"
+            },
+            "compact_percent": {
+              "type": "integer"
+            },
+            "config_version": {
+              "type": "integer"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "group_id": {
+              "type": "string"
+            },
+            "group_kind": {
+              "type": "string"
+            },
+            "group_name": {
+              "type": "string"
+            },
+            "handle": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission_mode": {
+              "type": "string"
+            },
+            "persona": {
+              "type": "string"
+            },
+            "profile_id": {
+              "type": "string"
+            },
+            "profile_overrides": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "remote": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "role_kind": {
+              "type": "string"
+            },
+            "skill_mode": {
+              "type": "string"
+            },
+            "skills": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "thought_level": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            },
+            "work_dir": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent_kind",
+            "enabled",
+            "group_id",
+            "handle",
+            "id",
+            "kind",
+            "name",
+            "work_dir"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1304,15 +3022,148 @@
       "name": "mobile.members.copy",
       "params": [
         {
-          "name": "params",
+          "name": "source_group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "source_member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "target_group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "agent_kind": {
+              "type": "string"
+            },
+            "auto_approve": {
+              "type": "boolean"
+            },
+            "avatar": {
+              "type": "string"
+            },
+            "billion_context": {
+              "type": "boolean"
+            },
+            "compact_percent": {
+              "type": "integer"
+            },
+            "config_version": {
+              "type": "integer"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "group_id": {
+              "type": "string"
+            },
+            "group_kind": {
+              "type": "string"
+            },
+            "group_name": {
+              "type": "string"
+            },
+            "handle": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission_mode": {
+              "type": "string"
+            },
+            "persona": {
+              "type": "string"
+            },
+            "profile_id": {
+              "type": "string"
+            },
+            "profile_overrides": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "remote": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "role_kind": {
+              "type": "string"
+            },
+            "skill_mode": {
+              "type": "string"
+            },
+            "skills": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "thought_level": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            },
+            "work_dir": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent_kind",
+            "enabled",
+            "group_id",
+            "handle",
+            "id",
+            "kind",
+            "name",
+            "work_dir"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1332,15 +3183,33 @@
       "name": "mobile.members.delete",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1360,15 +3229,47 @@
       "name": "mobile.members.enabled",
       "params": [
         {
-          "name": "params",
+          "name": "enabled",
+          "required": true,
           "schema": {
-            "type": "object"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1388,15 +3289,47 @@
       "name": "mobile.members.reset",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "profile_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1416,15 +3349,317 @@
       "name": "mobile.members.update",
       "params": [
         {
-          "name": "params",
+          "name": "agent_kind",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "auto_approve",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "avatar",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "billion_context",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "compact_percent",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "enabled",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "handle",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "model",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "permission_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "persona",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "profile_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "remote",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role_kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skill_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skills",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "thought_level",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "work_dir",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "endpoint_changed": {
+              "type": "boolean"
+            },
+            "member": {
+              "properties": {
+                "agent_kind": {
+                  "type": "string"
+                },
+                "auto_approve": {
+                  "type": "boolean"
+                },
+                "avatar": {
+                  "type": "string"
+                },
+                "billion_context": {
+                  "type": "boolean"
+                },
+                "compact_percent": {
+                  "type": "integer"
+                },
+                "config_version": {
+                  "type": "integer"
+                },
+                "created_at": {
+                  "type": "integer"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "group_id": {
+                  "type": "string"
+                },
+                "group_kind": {
+                  "type": "string"
+                },
+                "group_name": {
+                  "type": "string"
+                },
+                "handle": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "permission_mode": {
+                  "type": "string"
+                },
+                "persona": {
+                  "type": "string"
+                },
+                "profile_id": {
+                  "type": "string"
+                },
+                "profile_overrides": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": {
+                        "type": "boolean"
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "remote": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "role_kind": {
+                  "type": "string"
+                },
+                "skill_mode": {
+                  "type": "string"
+                },
+                "skills": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_level": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "integer"
+                },
+                "work_dir": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent_kind",
+                "enabled",
+                "group_id",
+                "handle",
+                "id",
+                "kind",
+                "name",
+                "work_dir"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "endpoint_changed",
+            "member"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1444,15 +3679,291 @@
       "name": "mobile.messages",
       "params": [
         {
-          "name": "params",
+          "name": "before",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "part",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "anyOf": [
+            {
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "messages": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "properties": {
+                          "context": {
+                            "anyOf": [
+                              {
+                                "properties": {
+                                  "after_size": {
+                                    "type": "integer"
+                                  },
+                                  "after_used": {
+                                    "type": "integer"
+                                  },
+                                  "compact": {
+                                    "type": "string"
+                                  },
+                                  "managed": {
+                                    "type": "boolean"
+                                  },
+                                  "proxy_input": {
+                                    "type": "integer"
+                                  },
+                                  "proxy_output": {
+                                    "type": "integer"
+                                  },
+                                  "size": {
+                                    "type": "integer"
+                                  },
+                                  "used": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "size",
+                                  "used"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "created_at": {
+                            "type": "integer"
+                          },
+                          "deletable": {
+                            "type": "boolean"
+                          },
+                          "dispatch_mode": {
+                            "type": "string"
+                          },
+                          "duration_ms": {
+                            "type": "integer"
+                          },
+                          "editable": {
+                            "type": "boolean"
+                          },
+                          "hop": {
+                            "type": "integer"
+                          },
+                          "id": {
+                            "type": "integer"
+                          },
+                          "images": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "properties": {
+                                    "data": {
+                                      "type": "string"
+                                    },
+                                    "mime_type": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "data",
+                                    "mime_type"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "mentions": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "retryable": {
+                            "type": "boolean"
+                          },
+                          "sender": {
+                            "type": "string"
+                          },
+                          "sender_id": {
+                            "type": "string"
+                          },
+                          "sender_remote": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "tool_count": {
+                            "type": "integer"
+                          },
+                          "tool_names": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "tools": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "properties": {
+                                    "command": {
+                                      "type": "string"
+                                    },
+                                    "detail": {
+                                      "type": "string"
+                                    },
+                                    "ended_ms": {
+                                      "type": "integer"
+                                    },
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "output": {
+                                      "type": "string"
+                                    },
+                                    "phase": {
+                                      "type": "string"
+                                    },
+                                    "phase_idx": {
+                                      "type": "integer"
+                                    },
+                                    "saved_tokens": {
+                                      "type": "integer"
+                                    },
+                                    "started_ms": {
+                                      "type": "integer"
+                                    },
+                                    "status": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "trigger_id": {
+                            "type": "integer"
+                          },
+                          "work_action": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "kind",
+                          "sender",
+                          "status",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "next_part": {
+                  "type": "string"
+                },
+                "split": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "has_more",
+                "messages"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "next_part": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1472,15 +3983,268 @@
       "name": "mobile.messages.context",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "message_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "has_more": {
+              "type": "boolean"
+            },
+            "has_newer": {
+              "type": "boolean"
+            },
+            "messages": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "context": {
+                        "anyOf": [
+                          {
+                            "properties": {
+                              "after_size": {
+                                "type": "integer"
+                              },
+                              "after_used": {
+                                "type": "integer"
+                              },
+                              "compact": {
+                                "type": "string"
+                              },
+                              "managed": {
+                                "type": "boolean"
+                              },
+                              "proxy_input": {
+                                "type": "integer"
+                              },
+                              "proxy_output": {
+                                "type": "integer"
+                              },
+                              "size": {
+                                "type": "integer"
+                              },
+                              "used": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "size",
+                              "used"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "deletable": {
+                        "type": "boolean"
+                      },
+                      "dispatch_mode": {
+                        "type": "string"
+                      },
+                      "duration_ms": {
+                        "type": "integer"
+                      },
+                      "editable": {
+                        "type": "boolean"
+                      },
+                      "hop": {
+                        "type": "integer"
+                      },
+                      "id": {
+                        "type": "integer"
+                      },
+                      "images": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "data": {
+                                  "type": "string"
+                                },
+                                "mime_type": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "data",
+                                "mime_type"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "mentions": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "retryable": {
+                        "type": "boolean"
+                      },
+                      "sender": {
+                        "type": "string"
+                      },
+                      "sender_id": {
+                        "type": "string"
+                      },
+                      "sender_remote": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "tool_count": {
+                        "type": "integer"
+                      },
+                      "tool_names": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "tools": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "command": {
+                                  "type": "string"
+                                },
+                                "detail": {
+                                  "type": "string"
+                                },
+                                "ended_ms": {
+                                  "type": "integer"
+                                },
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "output": {
+                                  "type": "string"
+                                },
+                                "phase": {
+                                  "type": "string"
+                                },
+                                "phase_idx": {
+                                  "type": "integer"
+                                },
+                                "saved_tokens": {
+                                  "type": "integer"
+                                },
+                                "started_ms": {
+                                  "type": "integer"
+                                },
+                                "status": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "trigger_id": {
+                        "type": "integer"
+                      },
+                      "work_action": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "kind",
+                      "sender",
+                      "status",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target_found": {
+              "type": "boolean"
+            },
+            "target_id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "has_more",
+            "has_newer",
+            "messages",
+            "target_found",
+            "target_id"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1500,15 +4264,40 @@
       "name": "mobile.messages.delete",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "message_id",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1528,15 +4317,101 @@
       "name": "mobile.messages.edit",
       "params": [
         {
-          "name": "params",
+          "name": "confirmed_through",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "integer"
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "images",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "items": {
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "mime_type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "mime_type"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "message_id",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "original",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "revert_workspace",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "text",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "message_id": {
+              "type": "integer"
+            },
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "message_id",
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1556,15 +4431,40 @@
       "name": "mobile.messages.resend",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "message_id",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1584,15 +4484,76 @@
       "name": "mobile.messages.send",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "images",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "items": {
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "mime_type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "mime_type"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "reply_to",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "text",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1610,17 +4571,112 @@
     },
     {
       "name": "mobile.profiles",
-      "params": [
-        {
-          "name": "params",
-          "schema": {
-            "type": "object"
-          }
-        }
-      ],
+      "params": [],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "profiles": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "agent_kind": {
+                        "type": "string"
+                      },
+                      "auto_approve": {
+                        "type": "boolean"
+                      },
+                      "avatar": {
+                        "type": "string"
+                      },
+                      "billion_context": {
+                        "type": "boolean"
+                      },
+                      "compact_percent": {
+                        "type": "integer"
+                      },
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "handle": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "permission_mode": {
+                        "type": "string"
+                      },
+                      "persona": {
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      },
+                      "role": {
+                        "type": "string"
+                      },
+                      "role_kind": {
+                        "type": "string"
+                      },
+                      "skill_mode": {
+                        "type": "string"
+                      },
+                      "skills": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "thought_level": {
+                        "type": "string"
+                      },
+                      "updated_at": {
+                        "type": "integer"
+                      },
+                      "work_dir": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "agent_kind",
+                      "handle",
+                      "id",
+                      "kind",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "profiles"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1640,15 +4696,26 @@
       "name": "mobile.profiles.delete",
       "params": [
         {
-          "name": "params",
+          "name": "id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1668,15 +4735,107 @@
       "name": "mobile.profiles.duplicate",
       "params": [
         {
-          "name": "params",
+          "name": "id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "suffix",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "agent_kind": {
+              "type": "string"
+            },
+            "auto_approve": {
+              "type": "boolean"
+            },
+            "avatar": {
+              "type": "string"
+            },
+            "billion_context": {
+              "type": "boolean"
+            },
+            "compact_percent": {
+              "type": "integer"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "handle": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission_mode": {
+              "type": "string"
+            },
+            "persona": {
+              "type": "string"
+            },
+            "remote": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "role_kind": {
+              "type": "string"
+            },
+            "skill_mode": {
+              "type": "string"
+            },
+            "skills": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "thought_level": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            },
+            "work_dir": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent_kind",
+            "handle",
+            "id",
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1696,15 +4855,242 @@
       "name": "mobile.profiles.promote",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "member": {
+              "properties": {
+                "agent_kind": {
+                  "type": "string"
+                },
+                "auto_approve": {
+                  "type": "boolean"
+                },
+                "avatar": {
+                  "type": "string"
+                },
+                "billion_context": {
+                  "type": "boolean"
+                },
+                "compact_percent": {
+                  "type": "integer"
+                },
+                "config_version": {
+                  "type": "integer"
+                },
+                "created_at": {
+                  "type": "integer"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "group_id": {
+                  "type": "string"
+                },
+                "group_kind": {
+                  "type": "string"
+                },
+                "group_name": {
+                  "type": "string"
+                },
+                "handle": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "permission_mode": {
+                  "type": "string"
+                },
+                "persona": {
+                  "type": "string"
+                },
+                "profile_id": {
+                  "type": "string"
+                },
+                "profile_overrides": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": {
+                        "type": "boolean"
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "remote": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "role_kind": {
+                  "type": "string"
+                },
+                "skill_mode": {
+                  "type": "string"
+                },
+                "skills": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_level": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "integer"
+                },
+                "work_dir": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent_kind",
+                "enabled",
+                "group_id",
+                "handle",
+                "id",
+                "kind",
+                "name",
+                "work_dir"
+              ],
+              "type": "object"
+            },
+            "profile": {
+              "properties": {
+                "agent_kind": {
+                  "type": "string"
+                },
+                "auto_approve": {
+                  "type": "boolean"
+                },
+                "avatar": {
+                  "type": "string"
+                },
+                "billion_context": {
+                  "type": "boolean"
+                },
+                "compact_percent": {
+                  "type": "integer"
+                },
+                "created_at": {
+                  "type": "integer"
+                },
+                "handle": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "permission_mode": {
+                  "type": "string"
+                },
+                "persona": {
+                  "type": "string"
+                },
+                "remote": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "role_kind": {
+                  "type": "string"
+                },
+                "skill_mode": {
+                  "type": "string"
+                },
+                "skills": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_level": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "integer"
+                },
+                "work_dir": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent_kind",
+                "handle",
+                "id",
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "member",
+            "profile"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1724,15 +5110,243 @@
       "name": "mobile.profiles.save",
       "params": [
         {
-          "name": "params",
+          "name": "agent_kind",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "auto_approve",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "avatar",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "billion_context",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "compact_percent",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "handle",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "model",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "permission_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "persona",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "remote",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role_kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skill_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skills",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "thought_level",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "work_dir",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "agent_kind": {
+              "type": "string"
+            },
+            "auto_approve": {
+              "type": "boolean"
+            },
+            "avatar": {
+              "type": "string"
+            },
+            "billion_context": {
+              "type": "boolean"
+            },
+            "compact_percent": {
+              "type": "integer"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "handle": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission_mode": {
+              "type": "string"
+            },
+            "persona": {
+              "type": "string"
+            },
+            "remote": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "role_kind": {
+              "type": "string"
+            },
+            "skill_mode": {
+              "type": "string"
+            },
+            "skills": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "thought_level": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            },
+            "work_dir": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent_kind",
+            "handle",
+            "id",
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1752,15 +5366,255 @@
       "name": "mobile.profiles.sync",
       "params": [
         {
-          "name": "params",
+          "name": "agent_kind",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "auto_approve",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "avatar",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "billion_context",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "compact_percent",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "handle",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "model",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "permission_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "persona",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "remote",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "role_kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skill_mode",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "skills",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "thought_level",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "work_dir",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "count": {
+              "type": "integer"
+            },
+            "profile": {
+              "properties": {
+                "agent_kind": {
+                  "type": "string"
+                },
+                "auto_approve": {
+                  "type": "boolean"
+                },
+                "avatar": {
+                  "type": "string"
+                },
+                "billion_context": {
+                  "type": "boolean"
+                },
+                "compact_percent": {
+                  "type": "integer"
+                },
+                "created_at": {
+                  "type": "integer"
+                },
+                "handle": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "permission_mode": {
+                  "type": "string"
+                },
+                "persona": {
+                  "type": "string"
+                },
+                "remote": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "role_kind": {
+                  "type": "string"
+                },
+                "skill_mode": {
+                  "type": "string"
+                },
+                "skills": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thought_level": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "integer"
+                },
+                "work_dir": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent_kind",
+                "handle",
+                "id",
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "count",
+            "profile"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1780,15 +5634,26 @@
       "name": "mobile.profiles.unlink",
       "params": [
         {
-          "name": "params",
+          "name": "id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "count"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1808,15 +5673,327 @@
       "name": "mobile.quota",
       "params": [
         {
-          "name": "params",
+          "name": "cached_only",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "force",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "host",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "cached": {
+              "type": "boolean"
+            },
+            "cooldown_seconds": {
+              "type": "integer"
+            },
+            "fetch_error": {
+              "type": "string"
+            },
+            "fresh": {
+              "type": "boolean"
+            },
+            "host": {
+              "type": "string"
+            },
+            "hosts": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "peak_known": {
+              "type": "boolean"
+            },
+            "peak_percent": {
+              "type": "number"
+            },
+            "providers": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "balance": {
+                        "anyOf": [
+                          {
+                            "properties": {
+                              "currency": {
+                                "type": "string"
+                              },
+                              "group": {
+                                "type": "string"
+                              },
+                              "remaining": {
+                                "type": "number"
+                              },
+                              "request_count": {
+                                "type": "integer"
+                              },
+                              "total": {
+                                "type": "number"
+                              },
+                              "unlimited": {
+                                "type": "boolean"
+                              },
+                              "used": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "currency",
+                              "remaining",
+                              "total",
+                              "used"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "custom_id": {
+                        "type": "string"
+                      },
+                      "error": {
+                        "type": "string"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "login_hint": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "plan": {
+                        "type": "string"
+                      },
+                      "stale": {
+                        "type": "boolean"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "subtitle": {
+                        "type": "string"
+                      },
+                      "tokens": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": {
+                              "properties": {
+                                "cache_read_tokens": {
+                                  "type": "integer"
+                                },
+                                "input_tokens": {
+                                  "type": "integer"
+                                },
+                                "messages": {
+                                  "type": "integer"
+                                },
+                                "output_tokens": {
+                                  "type": "integer"
+                                },
+                                "period": {
+                                  "type": "string"
+                                },
+                                "top_models": {
+                                  "anyOf": [
+                                    {
+                                      "items": {
+                                        "properties": {
+                                          "cost_usd": {
+                                            "type": "number"
+                                          },
+                                          "model": {
+                                            "type": "string"
+                                          },
+                                          "tokens": {
+                                            "type": "integer"
+                                          }
+                                        },
+                                        "required": [
+                                          "cost_usd",
+                                          "model",
+                                          "tokens"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "type": "array"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "total_cost_usd": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "cache_read_tokens",
+                                "input_tokens",
+                                "messages",
+                                "output_tokens",
+                                "period",
+                                "total_cost_usd"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "updated_at": {
+                        "type": "integer"
+                      },
+                      "windows": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "detail": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "reset_at": {
+                                  "type": "integer"
+                                },
+                                "used_percent": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "label",
+                                "used_percent"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "kind",
+                      "name",
+                      "status",
+                      "updated_at"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sources": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "base_url": {
+                        "type": "string"
+                      },
+                      "currency": {
+                        "type": "string"
+                      },
+                      "has_secret": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "protocol": {
+                        "type": "string"
+                      },
+                      "quota_per_unit": {
+                        "type": "number"
+                      },
+                      "remote_host": {
+                        "type": "string"
+                      },
+                      "user_id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "base_url",
+                      "has_secret",
+                      "id",
+                      "name",
+                      "protocol"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "updated_at": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "hosts",
+            "peak_known",
+            "peak_percent",
+            "providers",
+            "sources",
+            "updated_at"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1836,15 +6013,311 @@
       "name": "mobile.runtime",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "pending": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "detail": {
+                        "type": "string"
+                      },
+                      "expires_at": {
+                        "type": "integer"
+                      },
+                      "fields": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "description": {
+                                  "type": "string"
+                                },
+                                "multi": {
+                                  "type": "boolean"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "options": {
+                                  "anyOf": [
+                                    {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "type": "array"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                },
+                                "title": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "title",
+                                "type"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "group_id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "locations": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "member_id": {
+                        "type": "string"
+                      },
+                      "options": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "request_id": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "tool_kind": {
+                        "type": "string"
+                      },
+                      "topic_id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "group_id",
+                      "kind",
+                      "member_id",
+                      "request_id",
+                      "title",
+                      "topic_id"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "remote": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "connected": {
+                        "type": "boolean"
+                      },
+                      "error": {
+                        "type": "string"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "reconnecting": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "connected",
+                      "host"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "running_count": {
+              "type": "integer"
+            },
+            "topics": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "properties": {
+                      "group_id": {
+                        "type": "string"
+                      },
+                      "members": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": {
+                              "properties": {
+                                "active_msg_id": {
+                                  "type": "integer"
+                                },
+                                "active_task": {
+                                  "type": "string"
+                                },
+                                "active_tool": {
+                                  "type": "string"
+                                },
+                                "last_error": {
+                                  "type": "string"
+                                },
+                                "queue": {
+                                  "anyOf": [
+                                    {
+                                      "items": {
+                                        "properties": {
+                                          "id": {
+                                            "type": "string"
+                                          },
+                                          "images": {
+                                            "type": "integer"
+                                          },
+                                          "text": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "id"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "type": "array"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "queued": {
+                                  "type": "integer"
+                                },
+                                "started_at": {
+                                  "type": "integer"
+                                },
+                                "state": {
+                                  "type": "string"
+                                },
+                                "tool_count": {
+                                  "type": "integer"
+                                },
+                                "unavailable_until": {
+                                  "type": "integer"
+                                },
+                                "worktree_branch": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [],
+                              "type": "object"
+                            },
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "paused": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "members",
+                      "paused"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "updated_at": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pending",
+            "remote",
+            "running_count",
+            "topics",
+            "updated_at"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1864,15 +6337,54 @@
       "name": "mobile.runtime.approve",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "option_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "request_id",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1892,15 +6404,40 @@
       "name": "mobile.runtime.cancel",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1920,15 +6457,69 @@
       "name": "mobile.runtime.elicit",
       "params": [
         {
-          "name": "params",
+          "name": "action",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "content",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "additionalProperties": {},
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "request_id",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1948,15 +6539,40 @@
       "name": "mobile.runtime.pause",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "paused",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -1976,15 +6592,54 @@
       "name": "mobile.runtime.queue",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "item_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "op",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2004,15 +6659,40 @@
       "name": "mobile.runtime.reset",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "member_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2032,15 +6712,107 @@
       "name": "mobile.tools",
       "params": [
         {
-          "name": "params",
+          "name": "before",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "message_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "has_more": {
+              "type": "boolean"
+            },
+            "start": {
+              "type": "integer"
+            },
+            "tools": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "command": {
+                        "type": "string"
+                      },
+                      "detail": {
+                        "type": "string"
+                      },
+                      "ended_ms": {
+                        "type": "integer"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "output": {
+                        "type": "string"
+                      },
+                      "phase": {
+                        "type": "string"
+                      },
+                      "phase_idx": {
+                        "type": "integer"
+                      },
+                      "saved_tokens": {
+                        "type": "integer"
+                      },
+                      "started_ms": {
+                        "type": "integer"
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "total": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "has_more",
+            "start",
+            "tools",
+            "total"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2060,15 +6832,72 @@
       "name": "mobile.topics",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "topics": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "done_means": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "is_main": {
+                        "type": "boolean"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "parent_msg_id": {
+                        "type": "integer"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "updated_at": {
+                        "type": "integer"
+                      },
+                      "verify_state": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "title"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "topics"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2088,15 +6917,53 @@
       "name": "mobile.topics.clear",
       "params": [
         {
-          "name": "params",
+          "name": "backup",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "title",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "archive_id": {
+              "type": "string"
+            },
+            "archive_title": {
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2116,15 +6983,75 @@
       "name": "mobile.topics.create",
       "params": [
         {
-          "name": "params",
+          "name": "done_means",
+          "required": false,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "title",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "created_at": {
+              "type": "integer"
+            },
+            "done_means": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "is_main": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "parent_msg_id": {
+              "type": "integer"
+            },
+            "status": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            },
+            "verify_state": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2144,15 +7071,33 @@
       "name": "mobile.topics.delete",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2172,15 +7117,107 @@
       "name": "mobile.topics.detail",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "can_verify": {
+              "type": "boolean"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "done_means": {
+              "type": "string"
+            },
+            "group_id": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "is_main": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "read_only": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            },
+            "verify": {
+              "properties": {
+                "at": {
+                  "type": "integer"
+                },
+                "command": {
+                  "type": "string"
+                },
+                "exit_code": {
+                  "type": "integer"
+                },
+                "output": {
+                  "type": "string"
+                },
+                "remote": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            "verify_command": {
+              "type": "string"
+            },
+            "verify_disabled_reason": {
+              "type": "string"
+            },
+            "verify_remote": {
+              "type": "string"
+            },
+            "verify_workdir": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "can_verify",
+            "group_id",
+            "id",
+            "is_main",
+            "kind",
+            "read_only",
+            "status",
+            "title",
+            "verify"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2200,15 +7237,40 @@
       "name": "mobile.topics.status",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "status",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2228,15 +7290,163 @@
       "name": "mobile.topics.update",
       "params": [
         {
-          "name": "params",
+          "name": "done_means",
+          "required": false,
           "schema": {
-            "type": "object"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "read_only",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "title",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "can_verify": {
+              "type": "boolean"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "done_means": {
+              "type": "string"
+            },
+            "group_id": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "is_main": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "read_only": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "integer"
+            },
+            "verify": {
+              "properties": {
+                "at": {
+                  "type": "integer"
+                },
+                "command": {
+                  "type": "string"
+                },
+                "exit_code": {
+                  "type": "integer"
+                },
+                "output": {
+                  "type": "string"
+                },
+                "remote": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            "verify_command": {
+              "type": "string"
+            },
+            "verify_disabled_reason": {
+              "type": "string"
+            },
+            "verify_remote": {
+              "type": "string"
+            },
+            "verify_workdir": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "can_verify",
+            "group_id",
+            "id",
+            "is_main",
+            "kind",
+            "read_only",
+            "status",
+            "title",
+            "verify"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2256,15 +7466,69 @@
       "name": "mobile.topics.verify",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "timeout_sec",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "at": {
+              "type": "integer"
+            },
+            "command": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "type": "integer"
+            },
+            "exit_code": {
+              "type": "integer"
+            },
+            "output": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            },
+            "timed_out": {
+              "type": "boolean"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "at",
+            "command",
+            "cwd",
+            "duration_ms",
+            "exit_code",
+            "state"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2284,15 +7548,131 @@
       "name": "mobile.workspace.artifacts",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "artifacts": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "author": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "digest": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "integer"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "message_id": {
+                        "type": "integer"
+                      },
+                      "mime": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "integer"
+                      },
+                      "version": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "author",
+                      "id",
+                      "kind",
+                      "message_id",
+                      "mime",
+                      "name",
+                      "size",
+                      "version"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "max_upload_bytes": {
+              "type": "integer"
+            },
+            "shared_files_enabled": {
+              "type": "boolean"
+            },
+            "stats": {
+              "properties": {
+                "goal": {
+                  "type": "string"
+                },
+                "millis": {
+                  "type": "integer"
+                },
+                "mode": {
+                  "type": "string"
+                },
+                "pending_notes": {
+                  "type": "integer"
+                },
+                "running": {
+                  "type": "integer"
+                },
+                "tokens": {
+                  "type": "integer"
+                },
+                "tools": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "millis",
+                "pending_notes",
+                "running",
+                "tokens",
+                "tools"
+              ],
+              "type": "object"
+            },
+            "topic_resolved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "artifacts",
+            "max_upload_bytes",
+            "shared_files_enabled",
+            "stats",
+            "topic_resolved"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2312,15 +7692,84 @@
       "name": "mobile.workspace.search",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "q",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": false,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "disabled": {
+              "type": "boolean"
+            },
+            "hits": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "message_id": {
+                        "type": "integer"
+                      },
+                      "sender": {
+                        "type": "string"
+                      },
+                      "snippet": {
+                        "type": "string"
+                      },
+                      "topic_id": {
+                        "type": "string"
+                      },
+                      "topic_title": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message_id",
+                      "sender",
+                      "snippet",
+                      "topic_id",
+                      "topic_title"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "query": {
+              "type": "string"
+            },
+            "topic_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "hits",
+            "query"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2340,15 +7789,74 @@
       "name": "mobile.workspace.snapshot.diff",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "message_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "to_current",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "additions": {
+              "type": "integer"
+            },
+            "deletions": {
+              "type": "integer"
+            },
+            "files_changed": {
+              "type": "integer"
+            },
+            "message_id": {
+              "type": "integer"
+            },
+            "patch": {
+              "type": "string"
+            },
+            "to_current": {
+              "type": "boolean"
+            },
+            "total_bytes": {
+              "type": "integer"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "additions",
+            "deletions",
+            "files_changed",
+            "message_id",
+            "patch",
+            "to_current",
+            "total_bytes"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [
@@ -2368,15 +7876,79 @@
       "name": "mobile.workspace.snapshots",
       "params": [
         {
-          "name": "params",
+          "name": "group_id",
+          "required": true,
           "schema": {
-            "type": "object"
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
           }
         }
       ],
       "result": {
         "name": "result",
-        "schema": {}
+        "schema": {
+          "properties": {
+            "snapshots": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "after_short": {
+                        "type": "string"
+                      },
+                      "before_short": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "has_after": {
+                        "type": "boolean"
+                      },
+                      "member_handle": {
+                        "type": "string"
+                      },
+                      "member_id": {
+                        "type": "string"
+                      },
+                      "member_name": {
+                        "type": "string"
+                      },
+                      "message_id": {
+                        "type": "integer"
+                      },
+                      "remote": {
+                        "type": "string"
+                      },
+                      "work_dir": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "has_after",
+                      "message_id"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "snapshots"
+          ],
+          "type": "object"
+        }
       },
       "x-meta": {
         "RequiredScopes": [

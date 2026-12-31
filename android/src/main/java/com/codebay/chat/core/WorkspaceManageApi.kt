@@ -174,216 +174,209 @@ object WorkspaceManageBridgeActions {
 }
 
 object WorkspaceManageApiParsing {
-    private fun obj(value: JValue): JValue.Obj =
-        value as? JValue.Obj ?: throw ApiException("expected object")
-
-    private fun arr(value: JValue): JValue.Arr =
-        value as? JValue.Arr ?: throw ApiException("expected array")
-
     fun parseGroupDetail(value: JValue): GroupDetailDto {
-        val o = obj(value)
-        val id = o.optString("id")?.takeIf { it.isNotEmpty() } ?: throw ApiException("group id")
-        val members = o.get("members")?.let { raw ->
-            arr(raw).items.map { entry ->
-                val m = obj(entry)
+        val o = WireMobileGroupDetail.decode(value)
+        val id = o.id?.takeIf { it.isNotEmpty() } ?: throw ApiException("group id")
+        val members = o.members?.let { raw ->
+            raw.map { m ->
                 MemberDto(
-                    profileId = m.optString("profile_id") ?: "",
-                    avatar = m.optString("avatar") ?: "",
-                    id = m.optString("id") ?: "",
-                    handle = m.optString("handle") ?: "",
-                    name = m.optString("name") ?: "",
-                    remote = m.optString("remote") ?: "",
-                    agentKind = m.optString("agent_kind") ?: "",
-                    model = ChatFormat.modelDisplay(m.optString("model") ?: ""),
-                    enabled = m.optBool("enabled", true),
+                    profileId = m.profile_id ?: "",
+                    avatar = m.avatar ?: "",
+                    id = m.id ?: "",
+                    handle = m.handle ?: "",
+                    name = m.name ?: "",
+                    remote = m.remote ?: "",
+                    agentKind = m.agent_kind ?: "",
+                    model = ChatFormat.modelDisplay(m.model ?: ""),
+                    enabled = (m.enabled ?: true),
                 )
             }
         } ?: emptyList()
-        val projects = o.get("projects")?.let { raw ->
-            runCatching { arr(raw).strings() }.getOrDefault(emptyList())
-        } ?: emptyList()
+        val projects = o.projects.orEmpty()
         return GroupDetailDto(
             id = id,
-            kind = o.optString("kind") ?: "group",
-            name = o.optString("name") ?: "",
-            avatar = o.optString("avatar") ?: "",
-            projectKey = o.optString("project_key") ?: "",
-            pinned = o.optBool("pinned", false),
-            hiddenInAll = o.optBool("hidden_in_all", false),
-            leadMemberId = o.optString("lead_member_id") ?: "",
-            maxAutoHops = o.optLong("max_auto_hops", WorkspaceConstants.DEFAULT_AUTO_HOPS.toLong()).toInt(),
-            isolationMode = WorkspaceConstants.normalizeIsolationMode(o.optString("isolation_mode") ?: "auto"),
-            collabMode = WorkspaceConstants.normalizeCollabMode(o.optString("collab_mode") ?: "normal"),
-            instructions = o.optString("instructions") ?: "",
+            kind = o.kind ?: "group",
+            name = o.name ?: "",
+            avatar = o.avatar ?: "",
+            projectKey = o.project_key ?: "",
+            pinned = (o.pinned ?: false),
+            hiddenInAll = (o.hidden_in_all ?: false),
+            leadMemberId = o.lead_member_id ?: "",
+            maxAutoHops = (o.max_auto_hops ?: WorkspaceConstants.DEFAULT_AUTO_HOPS.toLong()).toInt(),
+            isolationMode = WorkspaceConstants.normalizeIsolationMode(o.isolation_mode ?: "auto"),
+            collabMode = WorkspaceConstants.normalizeCollabMode(o.collab_mode ?: "normal"),
+            instructions = o.instructions ?: "",
             members = members,
             projects = projects,
         )
     }
 
     fun parseTopicVerify(value: JValue): TopicVerifyDto {
-        val o = obj(value)
+        val o = WireMobileTopicVerifyResult.decode(value)
         return TopicVerifyDto(
-            state = o.optString("state") ?: "",
-            exitCode = o.optLong("exit_code", 0L).toInt(),
-            output = o.optString("output") ?: "",
-            remote = o.optString("remote") ?: "",
-            command = o.optString("command") ?: "",
-            at = o.optLong("at", 0L),
-            durationMs = o.optLong("duration_ms", 0L),
-            truncated = o.optBool("truncated", false),
-            timedOut = o.optBool("timed_out", false),
-            cwd = o.optString("cwd") ?: "",
+            state = o.state.orEmpty(), exitCode = (o.exit_code ?: 0L).toInt(),
+            output = o.output.orEmpty(), command = o.command.orEmpty(),
+            at = o.at ?: 0L, durationMs = o.duration_ms ?: 0L,
+            truncated = o.truncated ?: false, timedOut = o.timed_out ?: false,
+            cwd = o.cwd.orEmpty(),
+        )
+    }
+
+    private fun verifyDto(o: WireMobileTopicVerifyInfo): TopicVerifyDto {
+        return TopicVerifyDto(
+            state = o.state ?: "",
+            exitCode = (o.exit_code ?: 0L).toInt(),
+            output = o.output ?: "",
+            remote = o.remote ?: "",
+            command = o.command ?: "",
+            at = (o.at ?: 0L),
         )
     }
 
     fun parseTopicDetail(value: JValue): TopicDetailDto {
-        val o = obj(value)
-        val id = o.optString("id")?.takeIf { it.isNotEmpty() } ?: throw ApiException("topic id")
-        val verify = (o.get("verify") as? JValue.Obj)?.let(::parseTopicVerify) ?: TopicVerifyDto()
+        val o = WireMobileTopicDetail.decode(value)
+        val id = o.id?.takeIf { it.isNotEmpty() } ?: throw ApiException("topic id")
+        val verify = o.verify?.let(::verifyDto) ?: TopicVerifyDto()
         return TopicDetailDto(
             id = id,
-            groupId = o.optString("group_id") ?: "",
-            title = o.optString("title") ?: "",
-            kind = WorkspaceConstants.normalizeTopicKind(o.optString("kind") ?: "general"),
-            status = o.optString("status") ?: "open",
-            isMain = o.optBool("is_main", false),
-            doneMeans = o.optString("done_means") ?: "",
-            readOnly = o.optBool("read_only", false),
-            verifyCommand = o.optString("verify_command") ?: "",
-            verifyRemote = o.optString("verify_remote") ?: "",
-            verifyWorkDir = o.optString("verify_workdir") ?: "",
-            canVerify = o.optBool("can_verify", false),
-            verifyDisabledReason = o.optString("verify_disabled_reason") ?: "",
+            groupId = o.group_id ?: "",
+            title = o.title ?: "",
+            kind = WorkspaceConstants.normalizeTopicKind(o.kind ?: "general"),
+            status = o.status ?: "open",
+            isMain = (o.is_main ?: false),
+            doneMeans = o.done_means ?: "",
+            readOnly = (o.read_only ?: false),
+            verifyCommand = o.verify_command ?: "",
+            verifyRemote = o.verify_remote ?: "",
+            verifyWorkDir = o.verify_workdir ?: "",
+            canVerify = (o.can_verify ?: false),
+            verifyDisabledReason = o.verify_disabled_reason ?: "",
             verify = verify,
-            createdAt = o.optLong("created_at", 0L),
-            updatedAt = o.optLong("updated_at", 0L),
+            createdAt = (o.created_at ?: 0L),
+            updatedAt = (o.updated_at ?: 0L),
         )
     }
 
     fun parseTopicClearResult(value: JValue): TopicClearResultDto {
-        val o = obj(value)
+        val o = WireMobileTopicClearResult.decode(value)
         return TopicClearResultDto(
-            ok = o.optBool("ok", false),
-            archiveId = o.optString("archive_id") ?: "",
-            archiveTitle = o.optString("archive_title") ?: "",
+            ok = (o.ok ?: false),
+            archiveId = o.archive_id ?: "",
+            archiveTitle = o.archive_title ?: "",
         )
     }
 
     fun parseSearchResult(value: JValue): MessageSearchResultDto {
-        val o = obj(value)
-        val hits = o.get("hits")?.let { raw ->
-            arr(raw).items.mapNotNull { entry ->
-                val row = entry as? JValue.Obj ?: return@mapNotNull null
-                val topicId = row.optString("topic_id").orEmpty()
-                val msgId = row.optLong("message_id", 0L)
+        val o = WireMobileWorkspaceSearchResponse.decode(value)
+        val hits = o.hits?.let { raw ->
+            raw.mapNotNull { row ->
+                val topicId = row.topic_id.orEmpty()
+                val msgId = (row.message_id ?: 0L)
                 if (topicId.isEmpty() || msgId <= 0L) return@mapNotNull null
                 SearchHitDto(
                     topicId = topicId,
-                    topicTitle = row.optString("topic_title") ?: "",
+                    topicTitle = row.topic_title ?: "",
                     messageId = msgId,
-                    sender = row.optString("sender") ?: "",
-                    snippet = row.optString("snippet") ?: "",
+                    sender = row.sender ?: "",
+                    snippet = row.snippet ?: "",
                 )
             }
         } ?: emptyList()
         return MessageSearchResultDto(
-            query = o.optString("query") ?: "",
-            topicId = o.optString("topic_id") ?: "",
-            disabled = o.optBool("disabled", false),
+            query = o.query ?: "",
+            topicId = o.topic_id ?: "",
+            disabled = (o.disabled ?: false),
             hits = hits,
         )
     }
 
     fun parseMessageContext(value: JValue): MessageContextDto {
-        val o = obj(value)
-        val page = ApiParsing.parseMessagePage(o)
+        val o = WireMobileMessageContextResponse.decode(value)
         return MessageContextDto(
-            targetId = o.optLong("target_id", 0L),
-            targetFound = o.optBool("target_found", false),
-            messages = page.messages,
-            hasMore = page.hasMore,
-            hasNewer = o.optBool("has_newer", false),
+            targetId = (o.target_id ?: 0L),
+            targetFound = (o.target_found ?: false),
+            messages = o.messages.orEmpty().map(ApiParsing::messageDto),
+            hasMore = o.has_more ?: false,
+            hasNewer = (o.has_newer ?: false),
         )
     }
 
     fun parseWorkspaceArtifacts(value: JValue): WorkspaceArtifactsDto {
-        val o = obj(value)
-        val statsObj = o.get("stats") as? JValue.Obj
+        val o = WireMobileWorkspaceArtifactsResponse.decode(value)
+        val statsObj = o.stats
         val stats = if (statsObj != null) {
             WorkspaceStatsDto(
-                goal = statsObj.optString("goal") ?: "",
-                mode = statsObj.optString("mode") ?: "",
-                running = statsObj.optLong("running", 0L).toInt(),
-                tools = statsObj.optLong("tools", 0L).toInt(),
-                tokens = statsObj.optLong("tokens", 0L),
-                millis = statsObj.optLong("millis", 0L),
-                pendingNotes = statsObj.optLong("pending_notes", 0L).toInt(),
+                goal = statsObj.goal ?: "",
+                mode = statsObj.mode ?: "",
+                running = (statsObj.running ?: 0L).toInt(),
+                tools = (statsObj.tools ?: 0L).toInt(),
+                tokens = (statsObj.tokens ?: 0L),
+                millis = (statsObj.millis ?: 0L),
+                pendingNotes = (statsObj.pending_notes ?: 0L).toInt(),
             )
         } else WorkspaceStatsDto()
-        val artifacts = o.get("artifacts")?.let { raw ->
-            arr(raw).items.mapNotNull { entry ->
-                val row = entry as? JValue.Obj ?: return@mapNotNull null
-                val id = row.optLong("id", 0L)
+        val artifacts = o.artifacts?.let { raw ->
+            raw.mapNotNull { row ->
+                val id = (row.id ?: 0L)
                 if (id <= 0L) return@mapNotNull null
                 ArtifactItemDto(
                     id = id,
-                    messageId = row.optLong("message_id", 0L),
-                    version = row.optLong("version", 1L).toInt(),
-                    size = row.optLong("size", 0L).toInt(),
-                    author = row.optString("author") ?: "",
-                    name = row.optString("name") ?: "",
-                    kind = row.optString("kind") ?: "file",
-                    digest = row.optString("digest") ?: "",
-                    mime = row.optString("mime") ?: "",
-                    description = row.optString("description") ?: "",
+                    messageId = (row.message_id ?: 0L),
+                    version = (row.version ?: 1L).toInt(),
+                    size = (row.size ?: 0L).toInt(),
+                    author = row.author ?: "",
+                    name = row.name ?: "",
+                    kind = row.kind ?: "file",
+                    digest = row.digest ?: "",
+                    mime = row.mime ?: "",
+                    description = row.description ?: "",
                 )
             }
         } ?: emptyList()
         return WorkspaceArtifactsDto(
             stats = stats,
-            sharedFilesEnabled = o.optBool("shared_files_enabled", true),
-            topicResolved = o.optBool("topic_resolved", false),
-            maxUploadBytes = o.optLong("max_upload_bytes", WorkspaceConstants.MAX_UPLOAD_BYTES.toLong()).toInt(),
+            sharedFilesEnabled = (o.shared_files_enabled ?: true),
+            topicResolved = (o.topic_resolved ?: false),
+            maxUploadBytes = (o.max_upload_bytes ?: WorkspaceConstants.MAX_UPLOAD_BYTES.toLong()).toInt(),
             artifacts = artifacts,
         )
     }
 
     fun parseSnapshots(value: JValue): List<SnapshotItemDto> {
-        val o = obj(value)
-        return o.get("snapshots")?.let { raw ->
-            arr(raw).items.mapNotNull { entry ->
-                val row = entry as? JValue.Obj ?: return@mapNotNull null
-                val msgId = row.optLong("message_id", 0L)
+        val o = WireMobileSnapshotListResponse.decode(value)
+        return o.snapshots?.let { raw ->
+            raw.mapNotNull { row ->
+                val msgId = (row.message_id ?: 0L)
                 if (msgId <= 0L) return@mapNotNull null
                 SnapshotItemDto(
                     messageId = msgId,
-                    memberId = row.optString("member_id") ?: "",
-                    memberName = row.optString("member_name") ?: "",
-                    memberHandle = row.optString("member_handle") ?: "",
-                    remote = row.optString("remote") ?: "",
-                    workDir = row.optString("work_dir") ?: "",
-                    hasAfter = row.optBool("has_after", false),
-                    beforeShort = row.optString("before_short") ?: "",
-                    afterShort = row.optString("after_short") ?: "",
-                    createdAt = row.optLong("created_at", 0L),
+                    memberId = row.member_id ?: "",
+                    memberName = row.member_name ?: "",
+                    memberHandle = row.member_handle ?: "",
+                    remote = row.remote ?: "",
+                    workDir = row.work_dir ?: "",
+                    hasAfter = (row.has_after ?: false),
+                    beforeShort = row.before_short ?: "",
+                    afterShort = row.after_short ?: "",
+                    createdAt = (row.created_at ?: 0L),
                 )
             }
         } ?: emptyList()
     }
 
     fun parseSnapshotDiff(value: JValue): SnapshotDiffDto {
-        val o = obj(value)
-        val msgId = o.optLong("message_id", 0L)
+        val o = WireMobileSnapshotDiffResponse.decode(value)
+        val msgId = (o.message_id ?: 0L)
         if (msgId <= 0L) throw ApiException("message_id")
         return SnapshotDiffDto(
             messageId = msgId,
-            toCurrent = o.optBool("to_current", false),
-            patch = o.optString("patch") ?: "",
-            truncated = o.optBool("truncated", false),
-            totalBytes = o.optLong("total_bytes", 0L).toInt(),
-            filesChanged = o.optLong("files_changed", 0L).toInt(),
-            additions = o.optLong("additions", 0L).toInt(),
-            deletions = o.optLong("deletions", 0L).toInt(),
+            toCurrent = (o.to_current ?: false),
+            patch = o.patch ?: "",
+            truncated = (o.truncated ?: false),
+            totalBytes = (o.total_bytes ?: 0L).toInt(),
+            filesChanged = (o.files_changed ?: 0L).toInt(),
+            additions = (o.additions ?: 0L).toInt(),
+            deletions = (o.deletions ?: 0L).toInt(),
         )
     }
 }

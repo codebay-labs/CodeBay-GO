@@ -177,13 +177,13 @@ func truncateTail(s string, limit int) string {
 // launched a new one.
 func remoteStartScript() string {
 	cmd := `CODEBAY_DATA_DIR="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1`
-	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if pgrep -u "$(id -u)" -f "$HOME/.codebay/[c]odebay-go --daemon($| )" >/dev/null 2>&1; then echo RUNNING; exit 0; fi; c='%s'; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon "$c" 2>/dev/null; else setsid nohup sh -c "$c" </dev/null & fi; echo STARTED`, cmd)
+	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if pgrep -u "$(id -u)" -f "$HOME/.codebay/[c]odebay-go (--daemon|daemon)($| --socket( |$))" >/dev/null 2>&1; then echo RUNNING; exit 0; fi; c='%s'; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon "$c" 2>/dev/null; else setsid nohup sh -c "$c" </dev/null & fi; echo STARTED`, cmd)
 }
 
 // remoteRestartScript kills every daemon using this data directory so the
 // freshly synced binary is started on the next start call.
 func remoteRestartScript() string {
-	return `k=""; for p in $(pgrep -u "$(id -u)" -f '[c]odebay-go --daemon($| )'); do e=$(tr '\0' '\n' </proc/$p/environ 2>/dev/null); printf '%s\n' "$e" | grep -qE "(XDG_DATA_HOME|CODEBAY_DATA_DIR)=$HOME/.codebay/data" || continue; k="$k $p"; kill $p 2>/dev/null; done; a=""; for i in $(seq 50); do a=""; for p in $k; do kill -0 $p 2>/dev/null && a="$a $p"; done; [ -z "$a" ] && break; sleep .1; done; [ -n "$a" ] && kill -9 $a 2>/dev/null; if [ -n "$k" ]; then echo "RESTARTED:$k"; else echo CURRENT; fi`
+	return `k=""; for p in $(pgrep -u "$(id -u)" -f '[c]odebay-go (--daemon|daemon)($| --socket( |$))'); do e=$(tr '\0' '\n' </proc/$p/environ 2>/dev/null); printf '%s\n' "$e" | grep -qE "(XDG_DATA_HOME|CODEBAY_DATA_DIR)=$HOME/.codebay/data" || continue; k="$k $p"; kill $p 2>/dev/null; done; a=""; for i in $(seq 50); do a=""; for p in $k; do kill -0 $p 2>/dev/null && a="$a $p"; done; [ -z "$a" ] && break; sleep .1; done; [ -n "$a" ] && kill -9 $a 2>/dev/null; if [ -n "$k" ]; then echo "RESTARTED:$k"; else echo CURRENT; fi`
 }
 
 func sshMasterAlive(ctx context.Context, path, host string) bool {

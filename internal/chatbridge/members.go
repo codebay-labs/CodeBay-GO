@@ -1175,7 +1175,7 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{"group_id": true})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.members"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -1199,9 +1199,7 @@ func (s *Server) handleListMembers(w http.ResponseWriter, r *http.Request) {
 	if members == nil {
 		members = []MemberDetail{}
 	}
-	payload := struct {
-		Members []MemberDetail `json:"members"`
-	}{Members: members}
+	payload := membersResponse{Members: members}
 	data, err := encodeJSONBytes(payload)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -1439,7 +1437,7 @@ func (s *Server) handleListProfiles(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	if _, err := parseQuery(r.URL.RawQuery, map[string]bool{}); err != nil {
+	if _, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.profiles")); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
 	}
@@ -1457,9 +1455,7 @@ func (s *Server) handleListProfiles(w http.ResponseWriter, r *http.Request) {
 	if profiles == nil {
 		profiles = []ProfileDetail{}
 	}
-	payload := struct {
-		Profiles []ProfileDetail `json:"profiles"`
-	}{Profiles: profiles}
+	payload := profilesResponse{Profiles: profiles}
 	data, err := encodeJSONBytes(payload)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -1674,5 +1670,5 @@ func (s *Server) handleUnlinkProfile(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"count": count})
+	writeJSON(w, http.StatusOK, countResponse{Count: count})
 }

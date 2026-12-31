@@ -45,8 +45,10 @@ func TestRemoteHelpers(t *testing.T) {
 	if strings.Index(startScript, "pgrep -u") > strings.Index(startScript, "tmux kill-session") {
 		t.Fatal("remoteStartScript must check pgrep before tmux kill-session")
 	}
-	if !strings.Contains(remoteRestartScript(), "--daemon") {
-		t.Fatal("remoteRestartScript missing daemon invocation")
+	for _, script := range []string{startScript, remoteRestartScript()} {
+		if !strings.Contains(script, "[c]odebay-go (--daemon|daemon)($| --socket( |$))") {
+			t.Fatal("daemon process matcher must accept old and new commands without matching stdio/exec helpers")
+		}
 	}
 	if !sshNeedsPassword("Permission denied (publickey,password).") {
 		t.Fatal("expected password refusal detected")

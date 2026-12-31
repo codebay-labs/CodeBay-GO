@@ -82,13 +82,7 @@ func (s *Server) handleMemberOptions(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{
-		"remote":     true,
-		"agent_kind": true,
-		"work_dir":   true,
-		"model":      true,
-		"refresh":    true,
-	})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.member_options"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return

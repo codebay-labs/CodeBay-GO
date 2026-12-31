@@ -23,6 +23,9 @@ import com.codebay.chat.core.RuntimeRemoteHostDto
 import com.codebay.chat.core.RuntimeTopicDto
 import com.codebay.chat.core.RuntimeSnapshotDto
 import com.codebay.chat.core.RuntimeUiState
+import com.codebay.chat.core.Route
+import com.codebay.chat.core.Overlay
+import com.codebay.chat.core.RuntimeSheet
 import com.codebay.chat.core.SavedSession
 import com.codebay.chat.core.SessionStore
 import com.codebay.chat.core.UpdateHttpClient
@@ -382,6 +385,26 @@ class RuntimeControlTest {
         val member = state.members.getValue("g1:m1")
         assertNotNull(RuntimeHelpers.memberRuntime(state, member))
         assertEquals("needs_input", RuntimeHelpers.memberRuntimeInTopic(state, "g1", "t1", "m2")?.state)
+    }
+
+    @Test
+    fun groupAvatarErrorsAreScopedToTheDisplayedTopicAndMember() {
+        val route = Route("g1", "t1")
+        val failing = MemberView(key = "g1:m1", group = "g1", id = "m1")
+        val normal = MemberView(key = "g1:m2", group = "g1", id = "m2", dmId = "dm2")
+        val state = ChatUiState(runtime = RuntimeUiState(snapshots = mapOf(
+            "g1" to RuntimeSnapshotDto(topics = mapOf(
+                "t1" to RuntimeTopicDto(members = mapOf("m1" to RuntimeMemberDto(state = "error"), "m2" to RuntimeMemberDto())),
+                "t2" to RuntimeTopicDto(members = mapOf("m2" to RuntimeMemberDto(state = "quota_exhausted"))),
+            )),
+            "dm2" to RuntimeSnapshotDto(topics = mapOf("dm" to RuntimeTopicDto(members = mapOf("m2" to RuntimeMemberDto(state = "error"))))),
+        )))
+        assertTrue(RuntimeHelpers.isMemberError(RuntimeHelpers.avatarRuntime(state, failing, route)))
+        assertFalse(RuntimeHelpers.isMemberError(RuntimeHelpers.avatarRuntime(state, normal, route)))
+        assertFalse(RuntimeHelpers.isMemberError(RuntimeHelpers.avatarRuntime(state, failing.copy(group = "g2"), route)))
+        assertTrue(RuntimeHelpers.isMemberError(RuntimeMemberDto(state = "quota_exhausted")))
+        assertFalse(RuntimeHelpers.isMemberError(RuntimeMemberDto(state = "running")))
+        assertFalse(RuntimeHelpers.isMemberError(RuntimeMemberDto(state = "needs_input")))
     }
 
     @Test
@@ -750,9 +773,19 @@ class RuntimeControlTest {
         assertTrue(boolContent["confirm"] is Boolean)
         assertEquals(true, boolContent["confirm"])
 
-        // Edit forwards confirmed_through derived from the loaded topic page.
+        // The group more-menu closes the overlay and opens the original
+        // runtime sheet for the exact main topic.
         vm.openGroup("g1")
         settle()
+        vm.openOverlay(Overlay.GroupInfo)
+        vm.openGroupRuntimeControls("g1")
+        settle()
+        assertEquals(Overlay.None, vm.state.overlay)
+        assertEquals(RuntimeSheet.Actions, vm.state.runtime.sheet)
+        assertEquals("g1", vm.state.runtime.sheetGroupId)
+        assertEquals("t1", vm.state.runtime.sheetTopicId)
+        vm.runtimeActions.closeSheet()
+        // Edit forwards confirmed_through derived from the loaded topic page.
         val editable = MessageDto(id = 42L, kind = "user", text = "old", status = "done", editable = true)
         vm.runtimeActions.openEdit("g1", "t1", editable)
         assertEquals(99L, vm.state.runtime.editConfirmedThrough)

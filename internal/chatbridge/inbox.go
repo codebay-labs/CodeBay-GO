@@ -13,6 +13,13 @@ type preview struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+type inboxResponse struct {
+	SelfAvatar string             `json:"self_avatar,omitempty"`
+	Groups     []Group            `json:"groups"`
+	Topics     map[string][]Topic `json:"topics"`
+	Previews   map[string]preview `json:"previews"`
+}
+
 func (b *IPCBackend) previews(ctx context.Context) (map[string]preview, error) {
 	var out map[string]preview
 	err := b.call(ctx, protocol.MethodChannelsPreviews, struct{}{}, &out)
@@ -48,10 +55,5 @@ func (s *Server) writeInbox(w http.ResponseWriter, r *http.Request, channels []C
 	if b, ok := s.backend.(*IPCBackend); ok && b.SelfAvatar != nil {
 		avatar = safeAvatar(b.SelfAvatar())
 	}
-	writeJSON(w, http.StatusOK, struct {
-		SelfAvatar string             `json:"self_avatar,omitempty"`
-		Groups     []Group            `json:"groups"`
-		Topics     map[string][]Topic `json:"topics"`
-		Previews   map[string]preview `json:"previews"`
-	}{avatar, groups, topics, visible})
+	writeJSON(w, http.StatusOK, inboxResponse{avatar, groups, topics, visible})
 }

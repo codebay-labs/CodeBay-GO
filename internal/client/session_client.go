@@ -423,12 +423,15 @@ type rpcRequest struct {
 
 // RPC sends one control-plane request and decodes its result into out.
 func (c *SessionClient) RPC(ctx context.Context, method string, params any, out any) error {
-	return c.rpc(ctx, method, params, "", out)
+	return c.rpc(ctx, method, params, NewIdempotencyKey(), out)
 }
 
 // RPCWithIdempotencyKey is RPC with an explicit idempotency key. An empty key
-// behaves like RPC.
+// generates a new operation key, just like RPC.
 func (c *SessionClient) RPCWithIdempotencyKey(ctx context.Context, method string, params any, key string, out any) error {
+	if key == "" {
+		key = NewIdempotencyKey()
+	}
 	return c.rpc(ctx, method, params, key, out)
 }
 

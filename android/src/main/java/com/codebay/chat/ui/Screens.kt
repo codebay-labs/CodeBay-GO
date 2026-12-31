@@ -1230,25 +1230,21 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
         }
         val enabledMembers = group.memberKeys.map { ChatHelpers.memberOf(state, it) }.filter { it.enabled }
         val enabledCount = enabledMembers.size
-        val hosts = enabledMembers.map { it.host }.filter { it.isNotEmpty() }.distinct().joinToString(" / ")
-        val groupSubtitle = if (hosts.isEmpty()) {
+        val engines = enabledMembers.map { it.host.ifEmpty { it.agent } }.filter { it.isNotEmpty() }.distinct().joinToString(" / ")
+        val groupSubtitle = if (engines.isEmpty()) {
             "$enabledCount ${Loc.t("位成员", "members")}"
         } else {
-            "$enabledCount ${Loc.t("位成员 · ", "members · ")}$hosts"
+            "$enabledCount ${Loc.t("位成员 · ", "members · ")}$engines"
         }
         val key = "group:${group.id}"
         val route = state.routes[key]
-        val statusAccessory: (@Composable () -> Unit)? = if (tabMessages && group.id.isNotEmpty()) {
-            { RuntimeStatusAccessory(state, vm, group.id, route?.topicId.orEmpty()) }
-        } else {
-            null
-        }
+        // Removing the visible runtime accessory must not stop its refresh.
+        LaunchedEffect(group.id) { vm.runtimeActions.ensure(group.id) }
         NavBar(
             title = group.name,
             subtitle = groupSubtitle,
             onBack = vm::openHome,
             onMenu = { vm.openOverlay(Overlay.GroupInfo) },
-            subtitleAccessory = statusAccessory,
         )
         val topicCount = state.topics[group.id]?.size ?: 0
         SegTabs(if (tabMessages) "messages" else "topics", topicCount) { key ->
@@ -1259,7 +1255,6 @@ fun GroupScreen(state: ChatUiState, vm: ChatViewModel) {
         } else {
             SearchContextBanner(state, vm)
             ChatBanner(state.variant, state.pageError, vm::retryConnection, vm::openConnect)
-            RuntimeBar(state, vm, group.id, route?.topicId.orEmpty())
             if (route != null) {
                 MessageArea(state, vm, route, key, "group", Modifier.weight(1f))
                 RuntimePendingCards(state, vm, group.id, route.topicId)

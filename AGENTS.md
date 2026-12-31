@@ -39,9 +39,9 @@
 
 ## 渲染截图（硬性）
 
-- 全量 `make render` 一次渲染 50+ 张 2560×1640 PNG，约 60–70 秒，CPU/内存/磁盘同时吃满。2026-12-07 事故：验证循环里多个 render 并发（bash 超时被转后台后下一轮又起新实例），24GB 机器被顶到 Jetsam 边缘、WindowServer 合成 fence 超时，整个桌面卡死近两小时；卡在 write() 近两小时的实例是 IO 饥饿的受害者，`cmd/render` 自身没有重试逻辑，重复拉起来自会话侧循环。
+- 全量 `make render` 一次渲染 50+ 张 2560×1640 PNG，约 60–70 秒，CPU/内存/磁盘同时吃满。2026-12-07 事故：验证循环里多个 render 并发（bash 超时被转后台后下一轮又起新实例），24GB 机器被顶到 Jetsam 边缘、WindowServer 合成 fence 超时，整个桌面卡死近两小时；卡在 write() 近两小时的实例是 IO 饥饿的受害者，`tools/dev/render` 自身没有重试逻辑，重复拉起来自会话侧循环。
 - 日常验证只跑受影响单测 + `make build`，不跑 render，也不跑全量单测（见「验证」节）。
-- 确需核对 UI 时只跑受影响的帧：`make render ONLY=agent,history` 或 `go run ./cmd/render -only agent,history`（名字 = `/tmp/codebay-go-<名字>.png` 的 `<名字>`）。
+- 确需核对 UI 时只跑受影响的帧：`make render ONLY=agent,history` 或 `go run ./tools/dev/render -only agent,history`（名字 = `/tmp/codebay-go-<名字>.png` 的 `<名字>`）。
 - 同一时刻只允许一个 render 实例：Makefile 已加 `/tmp/codebay-render.lock` 锁，第二个实例直接退出；不得绕锁、不得后台并发、失败一次就停、不自动重试。
 - 跑任何 render 前先看内存余量：OrbStack、DataGrip 等大内存常驻在跑时最容易把 24GB 顶满。
 
@@ -54,7 +54,7 @@
 
 ## 故障复盘（Postmortem，强制）
 
-- **改前必查**：修改 `internal/app`、`internal/daemoncmd`、`internal/hostrouter`、`internal/lspapi`、`internal/vfsapi`、`internal/channelsapi`、`internal/channels`、`internal/acpservice`、`internal/gitapi`/`gitwriteapi`、`cmd/render` 等核心模块前，必须先查阅 [docs/postmortem/INDEX.md](docs/postmortem/INDEX.md) 并阅读对应领域的复盘文档（至少 002/003/004/005/006/007/011/012/013/015/025），避免重复引入历史事故。
+- **改前必查**：修改 `internal/app`、`internal/daemoncmd`、`internal/hostrouter`、`internal/lspapi`、`internal/vfsapi`、`internal/channelsapi`、`internal/channels`、`internal/acpservice`、`internal/gitapi`/`gitwriteapi`、`tools/dev/render` 等核心模块前，必须先查阅 [docs/postmortem/INDEX.md](docs/postmortem/INDEX.md) 并阅读对应领域的复盘文档（至少 002/003/004/005/006/007/011/012/013/015/025），避免重复引入历史事故。
 - **修后必写**：凡修复 P0/P1 竞态、状态丢失、崩溃或 CI 随机失败（flake），提交前必须按 [docs/postmortem/TEMPLATE.md](docs/postmortem/TEMPLATE.md) 新增或更新复盘文档并登记到 `INDEX.md`。
 - **禁止重复造组件或功能（见复盘 `011`）**：新增 UI 入口、弹窗、表单或业务流程前，必须先检索仓库里是否已有同类实现；优先通过模式/配置参数扩展复用单一实现，避免同一能力出现两套 UI 或两套状态路径。
 

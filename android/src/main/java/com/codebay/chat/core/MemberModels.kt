@@ -805,211 +805,191 @@ object SyncPreviewBuilder {
 }
 
 object MemberApiParsing {
-    private fun obj(v: JValue): JValue.Obj = v as? JValue.Obj ?: throw ApiException("expected object")
-    private fun arr(v: JValue): JValue.Arr = v as? JValue.Arr ?: throw ApiException("expected array")
+    fun parseMemberDetail(v: JValue): MemberDetailDto = memberDto(WireMobileMemberDetail.decode(v))
 
-    private fun parseStringList(v: JValue?): List<String> {
-        if (v == null || v is JValue.Null) return emptyList()
-        return runCatching { arr(v).strings() }.getOrElse { emptyList() }
-    }
-
-    private fun parseOverrides(v: JValue?): Set<String> {
-        val o = v as? JValue.Obj ?: return emptySet()
-        return o.fields.mapNotNull { (k, raw) ->
-            if ((raw as? JValue.Bool)?.value == true && k.isNotBlank()) k else null
-        }.toCollection(LinkedHashSet())
-    }
-
-    fun parseMemberDetail(v: JValue): MemberDetailDto {
-        val o = obj(v)
-        val id = o.optString("id").orEmpty()
-        val groupId = o.optString("group_id").orEmpty()
+    private fun memberDto(o: WireMobileMemberDetail): MemberDetailDto {
+        val id = o.id.orEmpty()
+        val groupId = o.group_id.orEmpty()
         if (id.isEmpty() || groupId.isEmpty()) throw ApiException("member id")
-        val skills = parseStringList(o.get("skills"))
+        val skills = o.skills.orEmpty()
         return MemberDetailDto(
             id = id,
             groupId = groupId,
-            groupName = o.optString("group_name") ?: "",
-            groupKind = o.optString("group_kind") ?: "group",
-            profileId = o.optString("profile_id") ?: "",
-            profileOverrides = parseOverrides(o.get("profile_overrides")),
-            avatar = o.optString("avatar") ?: "",
-            handle = o.optString("handle") ?: "",
-            name = o.optString("name") ?: "",
-            agentKind = o.optString("agent_kind") ?: "",
-            model = o.optString("model") ?: "",
-            thoughtLevel = o.optString("thought_level") ?: "",
-            permissionMode = o.optString("permission_mode") ?: "",
-            kind = MemberConstants.normalizeMemberKind(o.optString("kind") ?: ""),
-            roleKind = o.optString("role_kind") ?: "",
-            remote = o.optString("remote") ?: "",
-            workDir = o.optString("work_dir") ?: "",
-            role = o.optString("role") ?: "",
-            persona = o.optString("persona") ?: "",
-            skillMode = MemberConstants.normalizeSkillMode(o.optString("skill_mode") ?: "", skills),
+            groupName = o.group_name ?: "",
+            groupKind = o.group_kind ?: "group",
+            profileId = o.profile_id ?: "",
+            profileOverrides = o.profile_overrides.orEmpty().filter { it.value && it.key.isNotBlank() }.keys,
+            avatar = o.avatar ?: "",
+            handle = o.handle ?: "",
+            name = o.name ?: "",
+            agentKind = o.agent_kind ?: "",
+            model = o.model ?: "",
+            thoughtLevel = o.thought_level ?: "",
+            permissionMode = o.permission_mode ?: "",
+            kind = MemberConstants.normalizeMemberKind(o.kind ?: ""),
+            roleKind = o.role_kind ?: "",
+            remote = o.remote ?: "",
+            workDir = o.work_dir ?: "",
+            role = o.role ?: "",
+            persona = o.persona ?: "",
+            skillMode = MemberConstants.normalizeSkillMode(o.skill_mode ?: "", skills),
             skills = skills,
-            autoApprove = o.optBool("auto_approve", false),
-            compactPercent = MemberConstants.normalizeCompactPercent(o.optLong("compact_percent", 0L).toInt()),
-            billionContext = o.optBool("billion_context", false),
-            enabled = o.optBool("enabled", true),
-            configVersion = o.optLong("config_version", 0L).toInt(),
-            createdAt = o.optLong("created_at", 0L),
-            updatedAt = o.optLong("updated_at", 0L),
+            autoApprove = (o.auto_approve ?: false),
+            compactPercent = MemberConstants.normalizeCompactPercent((o.compact_percent ?: 0L).toInt()),
+            billionContext = (o.billion_context ?: false),
+            enabled = (o.enabled ?: true),
+            configVersion = (o.config_version ?: 0L).toInt(),
+            createdAt = (o.created_at ?: 0L),
+            updatedAt = (o.updated_at ?: 0L),
         )
     }
 
     fun parseMembers(v: JValue): List<MemberDetailDto> =
-        obj(v).get("members")?.let { arr(it).items.map(::parseMemberDetail) } ?: emptyList()
+        WireMobileMembersResponse.decode(v).members.orEmpty().map(::memberDto)
 
     fun parseMemberWriteResult(v: JValue): MemberWriteResultDto {
-        val o = obj(v)
-        val member = o.get("member")?.let(::parseMemberDetail) ?: throw ApiException("missing member")
-        return MemberWriteResultDto(member, o.optBool("endpoint_changed", false))
+        val o = WireMobileMemberWriteResult.decode(v)
+        val member = o.member?.let(::memberDto) ?: throw ApiException("missing member")
+        return MemberWriteResultDto(member, (o.endpoint_changed ?: false))
     }
 
-    fun parseProfile(v: JValue): ProfileDto {
-        val o = obj(v)
-        val id = o.optString("id").orEmpty()
+    fun parseProfile(v: JValue): ProfileDto = profileDto(WireMobileProfileDetail.decode(v))
+
+    private fun profileDto(o: WireMobileProfileDetail): ProfileDto {
+        val id = o.id.orEmpty()
         if (id.isEmpty()) throw ApiException("profile id")
-        val skills = parseStringList(o.get("skills"))
+        val skills = o.skills.orEmpty()
         return ProfileDto(
             id = id,
-            handle = o.optString("handle") ?: "",
-            name = o.optString("name") ?: "",
-            avatar = o.optString("avatar") ?: "",
-            agentKind = o.optString("agent_kind") ?: "",
-            model = o.optString("model") ?: "",
-            thoughtLevel = o.optString("thought_level") ?: "",
-            permissionMode = o.optString("permission_mode") ?: "",
-            kind = MemberConstants.normalizeMemberKind(o.optString("kind") ?: ""),
-            roleKind = o.optString("role_kind") ?: "",
-            remote = o.optString("remote") ?: "",
-            workDir = o.optString("work_dir") ?: "",
-            role = o.optString("role") ?: "",
-            persona = o.optString("persona") ?: "",
-            skillMode = MemberConstants.normalizeSkillMode(o.optString("skill_mode") ?: "", skills),
+            handle = o.handle ?: "",
+            name = o.name ?: "",
+            avatar = o.avatar ?: "",
+            agentKind = o.agent_kind ?: "",
+            model = o.model ?: "",
+            thoughtLevel = o.thought_level ?: "",
+            permissionMode = o.permission_mode ?: "",
+            kind = MemberConstants.normalizeMemberKind(o.kind ?: ""),
+            roleKind = o.role_kind ?: "",
+            remote = o.remote ?: "",
+            workDir = o.work_dir ?: "",
+            role = o.role ?: "",
+            persona = o.persona ?: "",
+            skillMode = MemberConstants.normalizeSkillMode(o.skill_mode ?: "", skills),
             skills = skills,
-            autoApprove = o.optBool("auto_approve", false),
-            compactPercent = MemberConstants.normalizeCompactPercent(o.optLong("compact_percent", 0L).toInt()),
-            billionContext = o.optBool("billion_context", false),
-            createdAt = o.optLong("created_at", 0L),
-            updatedAt = o.optLong("updated_at", 0L),
+            autoApprove = (o.auto_approve ?: false),
+            compactPercent = MemberConstants.normalizeCompactPercent((o.compact_percent ?: 0L).toInt()),
+            billionContext = (o.billion_context ?: false),
+            createdAt = (o.created_at ?: 0L),
+            updatedAt = (o.updated_at ?: 0L),
         )
     }
 
     fun parseProfiles(v: JValue): List<ProfileDto> =
-        obj(v).get("profiles")?.let { arr(it).items.map(::parseProfile) } ?: emptyList()
+        WireMobileProfilesResponse.decode(v).profiles.orEmpty().map(::profileDto)
 
     fun parseProfileSyncResult(v: JValue): ProfileSyncResultDto {
-        val o = obj(v)
-        val profile = o.get("profile")?.let(::parseProfile) ?: throw ApiException("missing profile")
-        return ProfileSyncResultDto(profile, o.optLong("count", 0L).toInt())
+        val o = WireMobileProfileSyncResult.decode(v)
+        val profile = o.profile?.let(::profileDto) ?: throw ApiException("missing profile")
+        return ProfileSyncResultDto(profile, (o.count ?: 0L).toInt())
     }
 
     fun parseProfilePromoteResult(v: JValue): ProfilePromoteResultDto {
-        val o = obj(v)
-        val profile = o.get("profile")?.let(::parseProfile) ?: throw ApiException("missing profile")
-        val member = o.get("member")?.let(::parseMemberDetail) ?: throw ApiException("missing member")
+        val o = WireMobileProfilePromoteResult.decode(v)
+        val profile = o.profile?.let(::profileDto) ?: throw ApiException("missing profile")
+        val member = o.member?.let(::memberDto) ?: throw ApiException("missing member")
         return ProfilePromoteResultDto(profile, member)
     }
 
-    fun parseCount(v: JValue): Int = obj(v).optLong("count", 0L).toInt()
+    fun parseCount(v: JValue): Int = (WireMobileCountResponse.decode(v).count ?: 0L).toInt()
 
-    private fun parseChoice(v: JValue): ChoiceOptionDto {
-        val o = obj(v)
-        val value = o.optString("value") ?: ""
+    private fun parseChoice(o: WireMobileChoiceOption): ChoiceOptionDto {
+        val value = o.value ?: ""
         return ChoiceOptionDto(
             value = value,
-            name = (o.optString("name") ?: "").ifEmpty { ChatFormat.modelDisplay(value) },
-            description = o.optString("description") ?: "",
-            group = o.optString("group") ?: "",
+            name = (o.name ?: "").ifEmpty { ChatFormat.modelDisplay(value) },
+            description = o.description ?: "",
+            group = o.group ?: "",
         )
     }
 
     fun parseMemberOptions(v: JValue): MemberOptionsDto {
-        val o = obj(v)
-        val workspaces = o.get("workspaces")?.let { raw ->
-            arr(raw).items.mapNotNull { item ->
-                val row = item as? JValue.Obj ?: return@mapNotNull null
-                val id = row.optString("id") ?: return@mapNotNull null
+        val o = WireMobileOptionsResponse.decode(v)
+        val workspaces = o.workspaces?.let { raw ->
+            raw.mapNotNull { row ->
+                val id = row.id ?: return@mapNotNull null
                 WorkspaceOptionDto(
                     id = id,
-                    name = row.optString("name") ?: "",
-                    path = row.optString("path") ?: "",
-                    remote = row.optString("remote") ?: "",
+                    name = row.name ?: "",
+                    path = row.path ?: "",
+                    remote = row.remote ?: "",
                 )
             }
         } ?: emptyList()
-        val hosts = o.get("hosts")?.let { raw ->
-            arr(raw).items.mapNotNull { item ->
-                val row = item as? JValue.Obj ?: return@mapNotNull null
-                val host = row.optString("host") ?: return@mapNotNull null
+        val hosts = o.hosts?.let { raw ->
+            raw.mapNotNull { row ->
+                val host = row.host ?: return@mapNotNull null
                 HostOptionDto(
                     host = host,
-                    connected = row.optBool("connected", false),
-                    reconnecting = row.optBool("reconnecting", false),
-                    error = row.optString("error") ?: "",
+                    connected = (row.connected ?: false),
+                    reconnecting = (row.reconnecting ?: false),
+                    error = row.error ?: "",
                 )
             }
         } ?: emptyList()
-        val engines = o.get("engines")?.let { raw ->
-            arr(raw).items.mapNotNull { item ->
-                val row = item as? JValue.Obj ?: return@mapNotNull null
-                val kind = row.optString("kind") ?: return@mapNotNull null
+        val engines = o.engines?.let { raw ->
+            raw.mapNotNull { row ->
+                val kind = row.kind ?: return@mapNotNull null
                 EngineOptionDto(
                     kind = kind,
-                    name = (row.optString("name") ?: "").ifEmpty { MemberConstants.engineName(kind) },
-                    installed = row.optBool("installed", false),
+                    name = (row.name ?: "").ifEmpty { MemberConstants.engineName(kind) },
+                    installed = (row.installed ?: false),
                 )
             }
         } ?: emptyList()
-        val bili = (o.get("bili") as? JValue.Obj)?.let { row ->
+        val bili = o.bili?.let { row ->
             BiliOptionStatusDto(
-                contextEngine = row.optString("context_engine") ?: "",
-                nodeInstalled = row.optBool("node_installed", false),
-                biliInstalled = row.optBool("bili_installed", false),
-                ready = row.optBool("ready", false),
-                running = row.optBool("running", false),
-                effectiveReady = row.optBool("effective_ready", false),
-                unknown = row.optBool("unknown", false),
+                contextEngine = row.context_engine ?: "",
+                nodeInstalled = (row.node_installed ?: false),
+                biliInstalled = (row.bili_installed ?: false),
+                ready = (row.ready ?: false),
+                running = (row.running ?: false),
+                effectiveReady = (row.effective_ready ?: false),
+                unknown = (row.unknown ?: false),
             )
         } ?: BiliOptionStatusDto()
         val modelThoughts = LinkedHashMap<String, List<ChoiceOptionDto>>()
-        (o.get("model_thoughts") as? JValue.Obj)?.fields?.forEach { (k, raw) ->
-            runCatching { arr(raw).items.map(::parseChoice) }.getOrNull()?.let { list ->
-                modelThoughts[k] = list
-            }
+        o.model_thoughts?.forEach { (k, raw) ->
+            modelThoughts[k] = raw.map(::parseChoice)
         }
-        val skills = o.get("skills")?.let { raw ->
-            arr(raw).items.mapNotNull { item ->
-                val row = item as? JValue.Obj ?: return@mapNotNull null
-                val name = row.optString("name") ?: return@mapNotNull null
+        val skills = o.skills?.let { raw ->
+            raw.mapNotNull { row ->
+                val name = row.name ?: return@mapNotNull null
                 SkillOptionDto(
                     name = name,
-                    description = row.optString("description") ?: "",
-                    scope = row.optString("scope") ?: "",
+                    description = row.description ?: "",
+                    scope = row.scope ?: "",
                 )
             }
         } ?: emptyList()
         return MemberOptionsDto(
-            remote = o.optString("remote") ?: "",
-            agentKind = o.optString("agent_kind") ?: "",
-            workDir = o.optString("work_dir") ?: "",
+            remote = o.remote ?: "",
+            agentKind = o.agent_kind ?: "",
+            workDir = o.work_dir ?: "",
             workspaces = workspaces,
             hosts = hosts,
             engines = engines,
-            enginesCached = o.optBool("engines_cached", false),
+            enginesCached = (o.engines_cached ?: false),
             bili = bili,
-            models = o.get("models")?.let { arr(it).items.map(::parseChoice) } ?: emptyList(),
-            thoughts = o.get("thoughts")?.let { arr(it).items.map(::parseChoice) } ?: emptyList(),
+            models = o.models.orEmpty().map(::parseChoice),
+            thoughts = o.thoughts.orEmpty().map(::parseChoice),
             modelThoughts = modelThoughts,
-            modes = o.get("modes")?.let { arr(it).items.map(::parseChoice) } ?: emptyList(),
-            currentMode = o.optString("current_mode") ?: "",
+            modes = o.modes.orEmpty().map(::parseChoice),
+            currentMode = o.current_mode ?: "",
             skills = skills,
-            catalogAt = o.optLong("catalog_at", 0L),
-            cached = o.optBool("cached", false),
-            refreshed = o.optBool("refreshed", false),
-            refreshError = o.optString("refresh_error") ?: "",
+            catalogAt = (o.catalog_at ?: 0L),
+            cached = (o.cached ?: false),
+            refreshed = (o.refreshed ?: false),
+            refreshError = o.refresh_error ?: "",
         )
     }
 }

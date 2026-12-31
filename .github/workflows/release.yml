@@ -46,6 +46,9 @@ jobs:
       - name: Build bundled linux components
         run: make resources/codebay-linux.xz resources/codebay-linux-arm64.xz
 
+      - name: Verify standalone command roles
+        run: make verify-roles
+
       - name: Share the bundled linux components
         uses: actions/upload-artifact@v7
         with:

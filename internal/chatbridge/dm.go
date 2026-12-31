@@ -43,11 +43,7 @@ func (s *Server) handleOpenDM(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "POST")
 		return
 	}
-	var req struct {
-		ProfileID string `json:"profile_id"`
-		GroupID   string `json:"group_id"`
-		MemberID  string `json:"member_id"`
-	}
+	var req mobileDMRequest
 	if !s.decodeJSON(w, r, &req) {
 		return
 	}
@@ -98,5 +94,5 @@ func (s *Server) handleOpenDM(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"id": id})
+	writeJSON(w, http.StatusOK, dmResponse{ID: id})
 }

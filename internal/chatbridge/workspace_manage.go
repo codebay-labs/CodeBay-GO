@@ -725,7 +725,7 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{"group_id": true})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.groups.detail"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return
@@ -975,7 +975,7 @@ func (s *Server) handleTopicDetail(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	q, err := parseQuery(r.URL.RawQuery, map[string]bool{"group_id": true, "topic_id": true})
+	q, err := parseQuery(r.URL.RawQuery, mobileQueryFields("mobile.topics.detail"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid query")
 		return

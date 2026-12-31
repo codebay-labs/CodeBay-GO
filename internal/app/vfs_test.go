@@ -421,3 +421,18 @@ func TestProjectVFSStatusTextMapsStates(t *testing.T) {
 		}
 	}
 }
+
+func TestClosingRemoteUIKeepsDaemonVFSMount(t *testing.T) {
+	a := &App{vfsStates: map[string]vfsProjectState{
+		"p1": {Status: vfsStatusMounted, Host: "dev-server"},
+	}}
+	stub := &vfsRPCStub{}
+	a.localRPCFn = stub.call
+	a.closeRemotes()
+	if len(stub.methods()) != 0 {
+		t.Fatalf("closing UI called daemon: %v", stub.methods())
+	}
+	if st, _ := a.projectVFSStatus("p1"); st != vfsStatusMounted {
+		t.Fatalf("mount state = %q", st)
+	}
+}

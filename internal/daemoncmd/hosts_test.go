@@ -20,6 +20,7 @@ import (
 type fakeHostCall struct {
 	Method string
 	Params json.RawMessage
+	Key    string
 }
 
 // fakeHostDaemon stands in for the remote daemon reached over SSH stdio. It
@@ -98,12 +99,13 @@ func (f *fakeHostDaemon) serve(c *ipc.Client) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`
+			Key    string          `json:"idempotency_key"`
 		}
 		if err := json.Unmarshal(frame.Payload, &req); err != nil {
 			continue
 		}
 		f.mu.Lock()
-		f.calls = append(f.calls, fakeHostCall{Method: req.Method, Params: append(json.RawMessage(nil), req.Params...)})
+		f.calls = append(f.calls, fakeHostCall{Method: req.Method, Params: append(json.RawMessage(nil), req.Params...), Key: req.Key})
 		filesErr := f.filesReadErr
 		filesRead := f.filesRead
 		f.mu.Unlock()

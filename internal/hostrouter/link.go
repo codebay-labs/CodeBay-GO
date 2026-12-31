@@ -191,6 +191,10 @@ func mustRawJSON(params any) json.RawMessage {
 // Remote protocol errors are returned unchanged so callers can preserve their
 // code, message and data (including full *protocol.Error values).
 func (l *hostLink) callRaw(method string, params json.RawMessage) (json.RawMessage, error) {
+	return l.callRawWithKey(method, params, "")
+}
+
+func (l *hostLink) callRawWithKey(method string, params json.RawMessage, key string) (json.RawMessage, error) {
 	l.callMu.Lock()
 	defer l.callMu.Unlock()
 	l.connMu.Lock()
@@ -201,10 +205,11 @@ func (l *hostLink) callRaw(method string, params json.RawMessage) (json.RawMessa
 	}
 	id := fmt.Sprintf("drem-%d", l.next.Add(1))
 	req := struct {
-		ID     string          `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params,omitempty"`
-	}{ID: id, Method: method, Params: params}
+		ID             string          `json:"id"`
+		Method         string          `json:"method"`
+		Params         json.RawMessage `json:"params,omitempty"`
+		IdempotencyKey string          `json:"idempotency_key,omitempty"`
+	}{ID: id, Method: method, Params: params, IdempotencyKey: key}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err

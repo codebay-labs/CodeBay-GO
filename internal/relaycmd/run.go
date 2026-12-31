@@ -1,6 +1,6 @@
 // Command codebay-relay runs a self-hosted CodeBay phone relay. Desktops dial
 // outbound WebSockets to this server; phones talk HTTPS to /r/<computer-id>/.
-package main
+package relaycmd
 
 import (
 	"flag"
@@ -13,12 +13,17 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/relay"
 )
 
-func main() {
-	listen := flag.String("listen", ":8787", "address to listen on")
-	key := flag.String("key", os.Getenv("CODEBAY_RELAY_KEY"), "shared relay key configured on desktops")
-	cert := flag.String("tls-cert", "", "TLS certificate file (optional; use a TLS proxy otherwise)")
-	keyFile := flag.String("tls-key", "", "TLS private key file")
-	flag.Parse()
+func Run(args []string) {
+	flags := flag.NewFlagSet("codebay relay", flag.ExitOnError)
+	listen := flags.String("listen", ":8787", "address to listen on")
+	key := flags.String("key", os.Getenv("CODEBAY_RELAY_KEY"), "shared relay key configured on desktops")
+	cert := flags.String("tls-cert", "", "TLS certificate file (optional; use a TLS proxy otherwise)")
+	keyFile := flags.String("tls-key", "", "TLS private key file")
+	_ = flags.Parse(args)
+	if flags.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "codebay relay: unexpected argument")
+		os.Exit(2)
+	}
 	if *key == "" {
 		fmt.Fprintln(os.Stderr, "codebay-relay: -key or CODEBAY_RELAY_KEY is required")
 		os.Exit(2)

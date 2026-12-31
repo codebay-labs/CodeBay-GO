@@ -196,6 +196,10 @@ func (r *Router) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	}
 
 	r.mu.Lock()
+	if st := r.hosts[host]; st == nil || st.link != link || r.disabledHosts[host] || link.retiring.Load() {
+		r.mu.Unlock()
+		return hostUnavailableError("disconnected", "remote host retired")
+	}
 	if old := r.sessions[req.SessionKey]; old != nil && old.host != host {
 		if router := r.routers[old.host]; router != nil {
 			router.Bind(req.SessionKey, nil)

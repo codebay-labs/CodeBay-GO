@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -207,7 +208,7 @@ func (s *Service) Diff(ctx context.Context, raw json.RawMessage) (any, error) {
 		if err != nil {
 			return nil, readError(err)
 		}
-		rel, err := relativePath(root, p.Path)
+		rel, err := s.relativePath(root, p.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -220,6 +221,23 @@ func (s *Service) Diff(ctx context.Context, raw json.RawMessage) (any, error) {
 	area, err := diffArea(p.Staged, p.Area)
 	if err != nil {
 		return nil, err
+	}
+	if s.reader.Runner.Remote != nil {
+		root, err := s.reader.RepositoryRoot(ctx, dir)
+		if err != nil {
+			return nil, readError(err)
+		}
+		p.Path, err = s.relativePath(root, p.Path)
+		if err != nil {
+			return nil, err
+		}
+		if p.OriginalPath != "" {
+			p.OriginalPath, err = s.relativePath(root, p.OriginalPath)
+			if err != nil {
+				return nil, err
+			}
+		}
+		dir = root
 	}
 	change := gitread.FileChange{
 		Path:         p.Path,
@@ -323,7 +341,7 @@ func (s *Service) Blame(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rel, err := relativePath(root, p.Path)
+	rel, err := s.relativePath(root, p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +394,7 @@ func (s *Service) Show(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	result := protocol.GitShowResult{Commit: commit, Files: files}
 	if strings.TrimSpace(p.Path) != "" {
-		rel, err := relativePath(root, p.Path)
+		rel, err := s.relativePath(root, p.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -412,7 +430,7 @@ func (s *Service) FileHistory(ctx context.Context, raw json.RawMessage) (any, er
 	if err != nil {
 		return nil, err
 	}
-	rel, err := relativePath(root, p.Path)
+	rel, err := s.relativePath(root, p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -434,11 +452,15 @@ func (s *Service) FileAtHead(ctx context.Context, raw json.RawMessage) (any, err
 	if err != nil {
 		return nil, err
 	}
-	rel, err := relativePath(root, p.Path)
+	rel, err := s.relativePath(root, p.Path)
 	if err != nil {
 		return nil, err
 	}
-	text, err := s.reader.FileAtHEAD(ctx, root, filepath.Join(root, filepath.FromSlash(rel)))
+	filePath := filepath.Join(root, filepath.FromSlash(rel))
+	if s.reader.Runner.Remote != nil {
+		filePath = path.Join(root, rel)
+	}
+	text, err := s.reader.FileAtHEAD(ctx, root, filePath)
 	if err != nil {
 		return nil, readError(err)
 	}
@@ -466,6 +488,9 @@ func (s *Service) Unpushed(ctx context.Context, raw json.RawMessage) (any, error
 // Operation is git.operation: the merge, rebase, cherry-pick or revert that is
 // in progress, if any.
 func (s *Service) Operation(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.reader.Runner.Remote != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "method requires the owning daemon")
+	}
 	var p protocol.GitDirectoryParams
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
@@ -500,6 +525,9 @@ func (s *Service) Remotes(ctx context.Context, raw json.RawMessage) (any, error)
 
 // StashList is git.stash.list.
 func (s *Service) StashList(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.reader.Runner.Remote != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "method requires the owning daemon")
+	}
 	var p protocol.GitDirectoryParams
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
@@ -517,6 +545,9 @@ func (s *Service) StashList(ctx context.Context, raw json.RawMessage) (any, erro
 
 // StashFiles is git.stash.files: the files one stash entry touches.
 func (s *Service) StashFiles(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.reader.Runner.Remote != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "method requires the owning daemon")
+	}
 	var p protocol.GitStashFilesParams
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
@@ -565,6 +596,9 @@ func (s *Service) CurrentBranch(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, err
 	}
+	if s.reader.Runner.Remote != nil {
+		return s.currentRemoteBranch(ctx, dir)
+	}
 	if branch, ok := gitread.CurrentBranch(dir); ok {
 		return protocol.GitCurrentBranchResult{Branch: branch, OK: true}, nil
 	}
@@ -611,7 +645,7 @@ func (s *Service) ConflictVersions(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	rel, err := relativePath(root, p.Path)
+	rel, err := s.relativePath(root, p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -692,6 +726,9 @@ func (s *Service) Worktrees(ctx context.Context, raw json.RawMessage) (any, erro
 // Run is the legacy git.run handler. It stays local-only in registration; the
 // handler itself is unchanged for local callers that still use it.
 func (s *Service) Run(ctx context.Context, raw json.RawMessage) (any, error) {
+	if s.reader.Runner.Remote != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "method requires the owning daemon")
+	}
 	var opts protocol.GitRunOptions
 	if err := decodeParams(raw, &opts); err != nil {
 		return nil, err
@@ -718,6 +755,13 @@ func (s *Service) Repos(ctx context.Context, raw json.RawMessage) (any, error) {
 	if strings.TrimSpace(p.Directory) == "" {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "directory is required")
 	}
+	if s.reader.Runner.Remote != nil {
+		repos, err := s.reader.DiscoverRemoteRepos(ctx, p.Directory, p.MaxDepth, p.Repos, p.Ignore)
+		if err != nil {
+			return nil, readError(err)
+		}
+		return map[string]any{"repos": repos}, nil
+	}
 	repos := gitread.DiscoverRepos(p.Directory, p.MaxDepth, p.Repos, p.Ignore)
 	return map[string]any{"repos": repos}, nil
 }
@@ -743,6 +787,8 @@ func readError(err error) error {
 	case errors.Is(err, gitread.ErrTooLarge):
 		return protocol.Errorf(protocol.CodePayloadTooLarge, "%v", err)
 	case errors.Is(err, gitread.ErrUnsupported):
+		return protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
+	case errors.Is(err, gitx.ErrUnsafeRemoteRead):
 		return protocol.Errorf(protocol.CodeInvalidParams, "%v", err)
 	case errors.Is(err, gitx.ErrTimeout):
 		return protocol.Errorf(protocol.CodeTimeout, "%v", err)

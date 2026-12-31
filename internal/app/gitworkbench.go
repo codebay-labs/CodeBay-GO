@@ -175,6 +175,9 @@ type workbench struct {
 	loading    bool
 	loaded     bool
 	generation int
+	scopeKey   string
+	scanCancel context.CancelFunc
+	logCancel  context.CancelFunc
 
 	commitWidth  float32
 	detailsWidth float32
@@ -236,6 +239,14 @@ func (a *App) openWorkbench() {
 
 // closeWorkbench returns the middle column to the sessions and the dock.
 func (a *App) closeWorkbench() {
+	if st := a.workbench; st != nil {
+		if st.scanCancel != nil {
+			st.scanCancel()
+		}
+		if st.logCancel != nil {
+			st.logCancel()
+		}
+	}
 	a.workbench = nil
 	a.workbenchOpen = false
 }
@@ -464,9 +475,11 @@ func (a *App) wbSetFolderGroup(group string) {
 	st.scopeMenuOpen = false
 	a.wbApplyFolderGroup()
 	a.persistGitSettings(map[string]any{"folderGroup": st.folderGroup})
+	if st.logCancel != nil {
+		st.logCancel()
+	}
 	st.log = nil
 	st.logGeneration++
-	st.generation++
 	st.treeRevision++
 	a.refreshModel()
 	if st.loaded && len(st.repos) > 0 {
@@ -495,46 +508,92 @@ func (a *App) refreshWorkbench() {
 		return
 	}
 	seeds := a.wbRepoProjects()
+	reposCacheKey := wbReposCacheKey(wbScopeWorkspace, seeds)
+	if st.loading && st.scopeKey == reposCacheKey {
+		return
+	}
+	if st.scanCancel != nil {
+		st.scanCancel()
+	}
+	scopeChanged := st.scopeKey != "" && st.scopeKey != reposCacheKey
+	if scopeChanged {
+		if st.logCancel != nil {
+			st.logCancel()
+		}
+		st.log = nil
+		st.logGeneration++
+		st.allRepos = nil
+		st.repos = nil
+		st.loaded = false
+		st.folderGroup = ""
+		st.active = ""
+	}
+	st.scopeKey = reposCacheKey
 	st.generation++
 	generation := st.generation
 	hasRemote := wbSeedsHaveRemote(seeds)
-	reposCacheKey := wbReposCacheKey(wbScopeWorkspace, seeds)
+	cold := !st.loaded
+	hydrate := cold && hasRemote
 	st.loading = true
-	a.refreshModel()
 	if !st.loaded {
-		if hasRemote {
-			if cachedRepos, ok := a.wbLoadCachedRepos(reposCacheKey); ok {
-				st.allRepos = cachedRepos
-				st.loaded = true
-				a.wbApplyFolderGroup()
-				if st.log == nil {
-					a.ensureWorkbenchLog()
-				}
-			}
+		st.allRepos = make([]*wbRepo, 0, len(seeds))
+		for _, project := range seeds {
+			st.allRepos = append(st.allRepos, &wbRepo{project: project, loading: true})
 		}
-		if !st.loaded {
-			st.allRepos = make([]*wbRepo, 0, len(seeds))
-			for _, project := range seeds {
-				st.allRepos = append(st.allRepos, &wbRepo{project: project, loading: true})
-			}
-			st.repos = st.allRepos
-		}
+		st.repos = st.allRepos
 	}
+	a.refreshModel()
 	if st.active == "" && len(seeds) > 0 {
 		st.active = filepath.Clean(seeds[0].Path)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(backgroundGit(context.Background()), 90*time.Second)
+	st.scanCancel = cancel
 	taskID := a.startBgTask(
 		t("扫描 Git 仓库", "Scanning Git repositories"),
 		fmt.Sprintf(t("正在扫描 %d 个目录", "Scanning %d folders"), len(seeds)),
-		len(seeds), cancel,
+		0, cancel,
 		withBgTaskQuietDone(),
 	)
 	go func(seeds []projects.Project) {
 		defer cancel()
+		if hydrate {
+			if cached, ok := a.wbLoadCachedRepos(reposCacheKey); ok {
+				a.post(func() {
+					if a.workbench != st || st.generation != generation || ctx.Err() != nil || st.loaded {
+						return
+					}
+					st.allRepos = cached
+					st.loaded = true
+					a.wbApplyFolderGroup()
+					st.treeRevision++
+					a.ensureWorkbenchLog()
+				})
+			}
+		}
 		var progressDone atomic.Int64
 		var scanErrMu sync.Mutex
 		var scanErr error
+		failedHosts := map[string]bool{}
+		hostFailed := func(host string) bool {
+			scanErrMu.Lock()
+			defer scanErrMu.Unlock()
+			return host != "" && failedHosts[host]
+		}
+		failHost := func(host string, err error) bool {
+			scanErrMu.Lock()
+			defer scanErrMu.Unlock()
+			if host == "" || !hostScanUnavailable(err) {
+				return false
+			}
+			if failedHosts[host] {
+				return true
+			}
+			failedHosts[host] = true
+			if scanErr == nil {
+				scanErr = fmt.Errorf("SSH %s: %w", host, err)
+			}
+			return false
+		}
 		recordScanErr := func(err error) {
 			if err == nil {
 				return
@@ -558,24 +617,41 @@ func (a *App) refreshWorkbench() {
 			list = append(list, pr)
 		}
 		for _, seed := range seeds {
+			if ctx.Err() != nil {
+				break
+			}
+			if hostFailed(seed.Remote) {
+				continue
+			}
 			if discovered, derr := a.wbDiscoverRepos(ctx, seed); derr == nil && len(discovered) > 0 {
 				for _, d := range discovered {
 					addProject(d)
 				}
+			} else if derr != nil && hostScanUnavailable(derr) {
+				failHost(seed.Remote, derr)
+				recordScanErr(derr)
+				a.updateBgTask(taskID, seed.Remote, 0, 0, fmt.Sprintf("SSH %s: %v", seed.Remote, derr))
 			} else {
 				addProject(seed)
 			}
 		}
 
+		a.updateBgTask(taskID, fmt.Sprintf(t("已发现 %d 个仓库", "Found %d repositories"), len(list)), 0, len(list), "")
 		// Bound concurrency to 4 parallel git scans so large multi-project scopes stay snappy.
 		sem := make(chan struct{}, 4)
 		out := make([]*wbRepo, len(list))
+		var partialMu sync.Mutex
+		var lastPublish time.Time
 		var wg sync.WaitGroup
 		for i, project := range list {
 			wg.Add(1)
 			go func(i int, project projects.Project) {
 				defer wg.Done()
-				sem <- struct{}{}
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
 				defer func() { <-sem }()
 				repo := &wbRepo{project: project, loaded: true}
 				repoName := project.Name
@@ -583,8 +659,30 @@ func (a *App) refreshWorkbench() {
 					repoName = filepath.Base(project.Path)
 				}
 				var repoErr error
+				skipped := false
 				defer func() {
+					partialMu.Lock()
 					out[i] = repo
+					var partial []*wbRepo
+					if cold && repo != nil && repo.root != "" && time.Since(lastPublish) >= 250*time.Millisecond {
+						lastPublish = time.Now()
+						for _, value := range out {
+							if value != nil && value.root != "" {
+								partial = append(partial, value)
+							}
+						}
+					}
+					partialMu.Unlock()
+					if len(partial) > 0 {
+						a.post(func() {
+							if a.workbench != st || st.generation != generation || !st.loading || st.loaded {
+								return
+							}
+							st.allRepos = partial
+							a.wbApplyFolderGroup()
+							st.treeRevision++
+						})
+					}
 					if repo != nil && repo.root != "" {
 						repoName = filepath.Base(repo.root)
 					}
@@ -593,8 +691,16 @@ func (a *App) refreshWorkbench() {
 					if repoErr != nil {
 						line = fmt.Sprintf("[%s] ✗ %s", repoName, repoErr.Error())
 					}
-					a.updateBgTask(taskID, repoName, n, len(seeds), line)
+					if skipped {
+						line = ""
+					}
+					a.updateBgTask(taskID, repoName, n, len(list), line)
 				}()
+				if hostFailed(project.Remote) {
+					repo = nil
+					skipped = true
+					return
+				}
 				gateway := a.gitForProject(project)
 				status, err := gateway.ReadStatus(ctx, project.Path)
 				if err != nil {
@@ -603,6 +709,10 @@ func (a *App) refreshWorkbench() {
 					} else {
 						repo.err = err.Error()
 						repoErr = err
+						if hostScanUnavailable(err) {
+							skipped = failHost(project.Remote, err)
+							repo = nil
+						}
 						recordScanErr(err)
 					}
 					return
@@ -635,14 +745,14 @@ func (a *App) refreshWorkbench() {
 		}
 		out = kept
 		// Deduplicate by repository root+checkout path in case two projects pointed to the same checkout.
-		if hasRemote && len(out) > 0 {
+		if hasRemote && len(out) > 0 && ctx.Err() == nil {
 			a.wbSaveCachedRepos(reposCacheKey, out)
 		}
 		scanErrMu.Lock()
 		firstScanErr := scanErr
 		scanErrMu.Unlock()
 		status := bgTaskDone
-		summary, errText := "", ""
+		summary, errText, hostReason := "", "", ""
 		switch {
 		case ctx.Err() == context.Canceled:
 			status = bgTaskCanceled
@@ -650,21 +760,39 @@ func (a *App) refreshWorkbench() {
 		case ctx.Err() != nil:
 			status = bgTaskFailed
 			errText = ctx.Err().Error()
+			if hasRemote {
+				hostReason = hostOperationReason(ctx.Err())
+			}
 		case firstScanErr != nil:
 			status = bgTaskFailed
 			errText = firstScanErr.Error()
+			if hasRemote {
+				hostReason = hostOperationReason(firstScanErr)
+			}
 		default:
 			summary = fmt.Sprintf(t("已扫描 %d 个仓库", "Scanned %d repositories"), len(out))
 		}
-		a.finishBgTask(taskID, status, summary, errText)
+		a.finishBgTask(taskID, status, summary, errText, hostReason)
+		scanAborted := ctx.Err() != nil
 		a.post(func() {
 			if a.workbench != st || st.generation != generation {
 				return
 			}
-			st.allRepos = out
 			st.loading = false
+			st.scanCancel = nil
+			if scanAborted || (len(out) == 0 && firstScanErr != nil && st.loaded) {
+				// A failed/canceled cold load must not become a new scan on every render.
+				st.loaded = true
+				if firstScanErr != nil {
+					st.status = firstScanErr.Error()
+					st.statusErr = true
+				}
+				return
+			}
+			st.allRepos = out
 			st.loaded = true
 			a.wbApplyFolderGroup()
+			st.treeRevision++
 			// Reload log to stay in sync after writes/refreshes.
 			if st.log == nil {
 				a.ensureWorkbenchLog()

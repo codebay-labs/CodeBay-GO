@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -17,6 +18,7 @@ type fakeContextEngine struct {
 	routes       map[string]*fakeContextRoute
 	usageQueries []ContextUsageQuery
 	closed       bool
+	mitm         bool
 }
 
 type fakeContextRoute struct {
@@ -32,6 +34,13 @@ func (r *fakeContextRoute) BindURL(upstream, protocol string) (string, error) {
 	defer r.mu.Unlock()
 	r.binds = append(r.binds, [2]string{upstream, protocol})
 	return "http://127.0.0.1:45678/ctx/tok/" + protocol + "/" + upstream, nil
+}
+
+func (r *fakeContextRoute) MITMTarget() (string, string, string, bool) {
+	if !r.engine.mitm {
+		return "", "", "", false
+	}
+	return "http://127.0.0.1:45678", "", "", true
 }
 
 func (r *fakeContextRoute) MCPServer() map[string]any {
@@ -226,5 +235,56 @@ func TestBuiltinContextEngineDisablesToolsWhenMCPRejected(t *testing.T) {
 func TestResolveChannelContextEngine(t *testing.T) {
 	if ResolveChannelContextEngine(false) != "" || ResolveChannelContextEngine(true) != ContextEngineBuiltin {
 		t.Fatal("unexpected context engine")
+	}
+}
+
+// Exercise the actual ACP start path with fake process/route, then test the
+// real usage and selection events without making requests to any provider.
+func TestBuiltinContextCodexExecutorWindow(t *testing.T) {
+	events := make(chan emitted, 256)
+	s := newFakeService(events)
+	engine := &fakeContextEngine{mitm: true}
+	s.SetContextEngine(engine)
+	defer s.CloseAll()
+	home, cwd := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(`model = "gpt-6.3-astra"
+model_context_window = 1000000
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "models_cache.json"), []byte(`{"models":[{"slug":"gpt-6.3-astra","context_window":272000,"max_context_window":872000,"effective_context_window_percent":95},{"slug":"next","context_window":120000,"max_context_window":120000}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := "chan:c:t:codex-window"
+	err := s.StartOwnedChannel(StartParams{ID: id, ProjectID: "ch:c", ChannelAttempt: "a1", ChannelTurn: 1, Agent: "codex", Cwd: cwd, Argv: []string{os.Args[0]}, Env: []string{"CODEBAY_FAKE_ACP=1", "CODEX_HOME=" + home}, BillionContext: true, Model: `"gpt-6.3-astra"`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, events, protocol.EventAgentStatus, func(v any) bool { return v.(StatusEvent).Status == StatusReady })
+	opened, _, _ := engine.snapshot()
+	if len(opened) != 1 || opened[0].Window != 828400 || opened[0].Model != "gpt-6.3-astra" {
+		t.Fatalf("initial route budget: %+v", opened)
+	}
+	sess := s.session(id)
+	s.onUpdate(sess, acp.Update{SessionUpdate: "usage_update", Size: 258400})
+	_, updates, _ := engine.snapshot()
+	if got := updates[len(updates)-1]; got.Model != "gpt-6.3-astra" || got.Window != 258400 {
+		t.Fatalf("real usage: %+v", got)
+	}
+	sess.mu.Lock()
+	sess.status = StatusRunning
+	sess.contextTurnModel = "gpt-6.3-astra"
+	sess.config = []acp.ConfigOption{{ID: "model", Category: "model", CurrentValue: `"next"`}}
+	sess.mu.Unlock()
+	s.syncCodexContextWindow(sess, 258400) // late report from the old turn
+	_, updates, _ = engine.snapshot()
+	if got := updates[len(updates)-1]; got.Model != "next" || got.Window != 114000 {
+		t.Fatalf("stale window reused: %+v", got)
+	}
+	count := len(updates)
+	s.syncCodexContextWindow(sess, 258400)
+	_, updates, _ = engine.snapshot()
+	if len(updates) != count {
+		t.Fatalf("late event caused update: %+v", updates[count:])
 	}
 }

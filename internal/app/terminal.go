@@ -234,7 +234,6 @@ func (a *App) terminalFooterRightItems(tab *Tab) {
 			ui.Text(branch).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.NoShrink(true))
 		})
 	}
-	a.remoteProgressFooterItemFor(project.Remote)
 }
 
 // remoteProgressFooterItem draws the reconnect progress of the active
@@ -251,7 +250,7 @@ func (a *App) remoteProgressFooterItemFor(remote string) {
 		return fmt.Sprintf("%t|%.3f|%s", on, frac, step)
 	}, func(string) {
 		if frac, step, on := a.remoteProgressFor(remote); on {
-			ui.Text(step).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.NoShrink(true))
+			ui.Text(step).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.NoShrink(true)).Tooltip(a.remoteProgressDetail(remote))
 			ui.ProgressBar(frac).Style(s.Width(96), s.Height(4), s.NoShrink(true))
 		}
 	})
@@ -422,6 +421,11 @@ func (a *App) tabItem(tab *Tab) {
 // setActiveRun activates a session tab inside the Agent group.
 func (a *App) setActiveRun(id string) {
 	defer a.refreshModel()
+	if a.runs != nil {
+		if tab := a.runs.Get(id); tab != nil && a.tabUnavailable(tab) {
+			return
+		}
+	}
 	if id != a.activeTab && a.runs != nil {
 		// Pre-started agents own their drafts. Park the fallback composer only
 		// when leaving an uninitialized tab.

@@ -374,27 +374,32 @@ func (a *App) loadReaderTab(tab *readerTab) {
 		return
 	}
 	path := tab.path
+	hydrate := project.Remote != "" && !tab.loaded
 	// Stale-while-revalidate: the cached text shows at once, the read below
 	// replaces it with the server's current content.
 	if project.Remote != "" && !tab.loaded {
-		if raw, ok := a.remoteCache.Get("file", project.ID+":"+path); ok {
+		if raw, ok := a.remoteCache.Peek("file", project.ID+":"+path); ok {
 			tab.text = files.Text{Path: path, Text: raw, Bytes: len(raw), Lines: strings.Count(raw, "\n") + 1}
 			tab.loaded = true
 		}
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if project.Remote != "" {
-			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
+		if hydrate {
+			if raw, ok := a.remoteCache.Get("file", project.ID+":"+path); ok {
+				text := files.Text{Path: path, Text: raw, Bytes: len(raw), Lines: strings.Count(raw, "\n") + 1}
 				a.post(func() {
-					tab.loading = false
-					tab.loaded = true
-					tab.errText = err.Error()
+					if a.readerTabOpen(tab) && tab.loading && !tab.loaded {
+						tab.text = text
+						tab.loaded = true
+						if a.readerActive == tab {
+							a.preview = text
+						}
+					}
 				})
-				return
 			}
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		text, err := a.filesFor(project.ID).Read(ctx, dir, path)
 		a.post(func() {
 			tab.loading = false
@@ -512,11 +517,6 @@ func (a *App) readProjectImage(p projects.Project, rel string) ([]byte, error) {
 // project root, for Agent tabs whose workspace can be a subdirectory or
 // worktree of the project.
 func (a *App) readProjectImageAt(p projects.Project, directory, rel string) ([]byte, error) {
-	if p.Remote != "" {
-		if _, err := a.ensureRemoteBackend(p.Remote); err != nil {
-			return nil, err
-		}
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	b64, err := a.filesForProject(p).ReadBase64(ctx, directory, rel)
@@ -613,11 +613,6 @@ func (a *App) checkReaderDisk(tab *readerTab, force bool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if project.Remote != "" {
-			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
-				return
-			}
-		}
 		svc := a.filesForProject(project)
 		info, err := svc.Stat(ctx, project.Path, path)
 		if err != nil {

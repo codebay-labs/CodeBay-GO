@@ -16,7 +16,7 @@ func (sess *Session) finishChannelContextLocked(p PromptParams, completed bool, 
 	if !sess.channelMember() || sess.closed || before == nil || before == sess.turnUsage || before.Size == 0 {
 		return
 	}
-	snapshot := &acp.TurnContext{Used: before.Used, Size: before.Size, Managed: sess.billionContext}
+	snapshot := &acp.TurnContext{Used: before.Used, Size: before.Size, Managed: sess.builtinContext}
 	sess.turnContext = snapshot
 	if sess.billionContext {
 		// Only use native maintenance for a degraded built-in route. A healthy

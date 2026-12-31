@@ -405,6 +405,12 @@ type Session struct {
 	// built-in context engine. Direct launches have no active route.
 	contextRoute   ContextRoute
 	builtinContext bool
+	// Codex metadata is immutable after launch. The reported usage window can
+	// subsequently override it only for the model of the active turn.
+	contextModelMu   sync.Mutex
+	contextCatalog   *contextlaunch.CodexWindowCatalog
+	contextModel     string
+	contextTurnModel string
 }
 
 // Service owns every ACP session in the daemon.
@@ -568,13 +574,27 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			return
 		}
 		wantTools := p.ChannelTurn > 0 && sess.channelMember()
+		initialModel, initialWindow, initialMaxOutput := p.Model, 0, 0
+		var catalog *contextlaunch.CodexWindowCatalog
+		if launch.Kind(p.Agent) == launch.Codex {
+			// This runs in the same daemon that spawns the ACP process (on
+			// the SSH executor for remote sessions), never on the UI host.
+			catalog = contextlaunch.ReadCodexWindowCatalog(procDir, argv, p.Env)
+			if resolved := catalog.Resolve(p.Model); resolved.Model != "" {
+				initialModel, initialWindow, initialMaxOutput = resolved.Model, resolved.Window, resolved.MaxOutput
+			} else if name := contextlaunch.CodexModelName(p.Model); name != "" {
+				initialModel = name
+			}
+		}
 		route, rerr := engine.OpenRoute(ctx, ContextRouteOptions{
 			SessionID:  p.ID,
 			ProviderID: p.Resume,
 			Agent:      p.Agent,
 			Protocol:   "anthropic",
 			WorkDir:    p.Cwd,
-			Model:      p.Model,
+			Model:      initialModel,
+			Window:     initialWindow,
+			MaxOutput:  initialMaxOutput,
 			Tools:      wantTools,
 		})
 		if rerr != nil {
@@ -612,6 +632,8 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			}
 			sess.contextRoute = route
 			sess.builtinContext = true
+			sess.contextCatalog = catalog
+			sess.contextModel = initialModel
 			cleanup := prep.Cleanup
 			sess.contextCleanup = func() {
 				if cleanup != nil {
@@ -943,7 +965,9 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	sess.mu.Unlock()
 	if hasRoute {
 		if engine := s.getContextEngine(); engine != nil {
-			if uerr := engine.UpdateRoute(p.ID, ContextRouteUpdate{ProviderID: info.SessionID, Model: p.Model}); uerr != nil {
+			// Do not replace canonical launch metadata with an ACP JSON
+			// selector before the requested model has actually been applied.
+			if uerr := engine.UpdateRoute(p.ID, ContextRouteUpdate{ProviderID: info.SessionID}); uerr != nil {
 				s.onStderr(sess, "Context engine route update failed: "+uerr.Error())
 			}
 		}
@@ -957,6 +981,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	if err := s.applyStartModel(sess, p.Model, p.ThoughtLevel, resumed); err != nil && loadWarning == "" {
 		loadWarning = "model not restored: " + err.Error()
 	}
+	s.syncCodexContextWindow(sess, 0)
 	if p.InitialPerm != nil {
 		if err := s.applyPermissionNow(sess, *p.InitialPerm); err != nil {
 			// Best-effort at start: report non-fatally so the session remains usable.
@@ -1084,7 +1109,13 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	}
 	reportWindow := !replaying && sess.builtinContext && u.SessionUpdate == "usage_update" && u.Size >= 1024 && u.Size <= 1<<30
 	sess.mu.Unlock()
-	if reportWindow {
+	if launch.Kind(sess.agent) == launch.Codex && (reportWindow || (!replaying && u.SessionUpdate == "config_option_update")) {
+		window := 0
+		if reportWindow {
+			window = int(u.Size)
+		}
+		s.syncCodexContextWindow(sess, window)
+	} else if reportWindow {
 		if engine := s.getContextEngine(); engine != nil {
 			_ = engine.UpdateRoute(sess.id, ContextRouteUpdate{Window: int(u.Size)})
 		}
@@ -1643,6 +1674,10 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	cwd := sess.cwd
 	imageOK := sess.caps.PromptCapabilities.Image
 	sess.status = StatusRunning
+	sess.contextTurnModel = sess.contextModel
+	if opt, ok := acp.FindConfig(sess.config, "model"); ok && opt.CurrentValue != "" {
+		sess.contextTurnModel = contextlaunch.CodexModelName(opt.CurrentValue)
+	}
 	sess.cancelling = false
 	sess.err = ""
 	hadNextHint := sess.nextHint != ""
@@ -2046,6 +2081,7 @@ func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error)
 		sess.pendingPerm = nil
 	}
 	sess.mu.Unlock()
+	s.syncCodexContextWindow(sess, 0)
 	s.emitMeta(sess)
 	return map[string]any{"id": p.ID}, nil
 }
@@ -2443,6 +2479,7 @@ func (s *Service) applyPermissionNow(sess *Session, perm PendingPermission) erro
 		}
 	}
 	sess.mu.Unlock()
+	s.syncCodexContextWindow(sess, 0)
 	return nil
 }
 
@@ -2789,21 +2826,26 @@ func (s *Service) Cancel(_ context.Context, raw json.RawMessage) (any, error) {
 func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		IDParams
-		Replacing bool `json:"replacing,omitempty"`
+		Replacing              bool   `json:"replacing,omitempty"`
+		ExpectedChannelAttempt string `json:"expected_channel_attempt,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
 	}
 	s.mu.Lock()
 	sess, ok := s.sessions[p.ID]
-	if ok {
-		delete(s.sessions, p.ID)
-	}
-	s.mu.Unlock()
 	if !ok {
+		s.mu.Unlock()
 		return map[string]any{"id": p.ID}, nil
 	}
 	sess.mu.Lock()
+	if p.ExpectedChannelAttempt != "" && (!sess.channelMember() || sess.ownsChannel || sess.channelAttempt != p.ExpectedChannelAttempt) {
+		sess.mu.Unlock()
+		s.mu.Unlock()
+		return nil, protocol.Errorf(protocol.CodeBusy, "session ownership or attempt changed")
+	}
+	delete(s.sessions, p.ID)
+	s.mu.Unlock()
 	sess.stopIdleTimerLocked()
 	sess.closed = true
 	sess.status = StatusClosed
@@ -2813,7 +2855,7 @@ func (s *Service) Close(_ context.Context, raw json.RawMessage) (any, error) {
 	sess.requests = nil
 	elicits := sess.elicitations
 	sess.elicitations = nil
-	abandoned := sess.created && sess.provider != "" && len(sess.timeline.Entries) == 0
+	abandoned := p.ExpectedChannelAttempt == "" && sess.created && sess.provider != "" && len(sess.timeline.Entries) == 0
 	provider := sess.provider
 	contextCleanup := sess.contextCleanup
 	sess.contextCleanup = nil

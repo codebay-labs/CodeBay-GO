@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/settings"
+	"github.com/pkg/sftp"
 )
 
 // ErrPasswordRequired is returned by the connection transport when SSH needs
@@ -30,7 +32,9 @@ var ErrPasswordRequired = errors.New("ssh password required")
 
 // Options configures a daemon-hosted host router.
 type Options struct {
-	Settings *settings.Store
+	// OpenDataSFTP is an isolated data-channel fixture. Nil uses OpenSSH.
+	OpenDataSFTP func(context.Context, string) (*sftp.Client, func(), error)
+	Settings     *settings.Store
 	// OnEvent receives passive channel events forwarded from remote daemons.
 	OnEvent func(kind string, payload any)
 	// OnTool handles channel MCP tool calls executed on a remote host.
@@ -51,8 +55,9 @@ type Options struct {
 	// RememberPassword persists a verified password (for example in the macOS
 	// Keychain). Nil uses the platform keychain implementation.
 	RememberPassword func(host, password string) error
-	// KnownHosts returns additional configured hosts (settings, projects,
-	// channels). It must not call back into the router.
+	// KnownHosts provides the authoritative initial machine inventory. The daemon
+	// reconciles settings changes using SyncKnownHosts. Nil allows standalone routers
+	// to use explicitly supplied test/internal destinations.
 	KnownHosts func() []string
 	// TunnelSocket overrides the local tunnel socket path. Nil uses
 	// paths.HostTunnelSocket.
@@ -126,9 +131,12 @@ type pendingLog struct {
 
 // Router is the single owner of remote SSH hosts inside the daemon.
 type Router struct {
-	opts     Options
-	askpass  *askpassBroker
-	sshMutex sync.Mutex
+	opts      Options
+	askpass   *askpassBroker
+	sshMutex  sync.Mutex
+	sshGates  map[string]*sshMasterGate
+	dataHosts map[string]*dataHost
+	dataSlots chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -146,7 +154,8 @@ type Router struct {
 	pendingLogs     []pendingLog
 	challengeSeq    uint64
 
-	startOnce sync.Once
+	startOnce   sync.Once
+	inventoryMu sync.Mutex
 }
 
 // New creates a Router. Background loops start lazily on the first host
@@ -171,6 +180,9 @@ func New(opts Options) *Router {
 	r := &Router{
 		opts:            opts,
 		askpass:         newAskpassBroker(),
+		dataHosts:       map[string]*dataHost{},
+		sshGates:        map[string]*sshMasterGate{},
+		dataSlots:       make(chan struct{}, 4),
 		ctx:             ctx,
 		cancel:          cancel,
 		configuredHosts: map[string]struct{}{},
@@ -218,7 +230,8 @@ func (r *Router) startLoops() {
 	})
 }
 
-// SyncKnownHosts replaces the configured (not-yet-activated) known host set.
+// SyncKnownHosts replaces registration and retires removed links/attempts.
+// Retain an attempt tombstone so late callbacks cannot match a re-added host.
 func (r *Router) SyncKnownHosts(hosts []string) {
 	next := map[string]struct{}{}
 	for _, raw := range hosts {
@@ -226,9 +239,62 @@ func (r *Router) SyncKnownHosts(hosts []string) {
 			next[h] = struct{}{}
 		}
 	}
+	var flights []*connectFlight
+	var stops []retiringHost
+	var tunnels []*hostTunnel
+	var events []protocol.HostStatus
 	r.mu.Lock()
+	previous := r.configuredHosts
 	r.configuredHosts = next
+	for host := range previous {
+		if _, ok := next[host]; ok {
+			continue
+		}
+		r.revokeDataLocked(host)
+		delete(r.knownHosts, host)
+		delete(r.routers, host)
+		st := r.hosts[host]
+		if st == nil {
+			continue
+		}
+		if st.flight != nil {
+			flights = append(flights, st.flight)
+			st.flight = nil
+		}
+		if st.verifyCancel != nil {
+			st.verifyCancel()
+			st.verifyCancel = nil
+		}
+		if st.link != nil {
+			stops = append(stops, r.retireHostLocked(host, st.link))
+			st.link = nil
+		}
+		if st.tunnel != nil {
+			tunnels = append(tunnels, st.tunnel)
+			st.tunnel = nil
+		}
+		attempt := st.attempt + 1
+		*st = hostState{attempt: attempt, state: protocol.HostStateDisconnected}
+		for id, session := range r.sessions {
+			if session.host == host {
+				delete(r.sessions, id)
+			}
+		}
+		events = append(events, r.statusLocked(host, st, false))
+	}
 	r.mu.Unlock()
+	for _, f := range flights {
+		f.cancel()
+	}
+	for _, t := range tunnels {
+		t.Close()
+	}
+	for _, stop := range stops {
+		r.finishRetirement(stop)
+	}
+	for _, e := range events {
+		r.emitHostEvent(protocol.EventHostStatus, e)
+	}
 }
 
 // AddKnownHost registers one validated host as configured so CallHost and the
@@ -259,7 +325,7 @@ func (r *Router) SyncDisabledHosts(hosts []string) {
 		closed *hostAuthEvent
 	}
 	var changes []change
-	var links []*hostLink
+	var stops []retiringHost
 	var tunnels []*hostTunnel
 	var flights []*connectFlight
 
@@ -276,12 +342,24 @@ func (r *Router) SyncDisabledHosts(hosts []string) {
 		}
 	}
 	for h := range affected {
+		if next[h] {
+			r.revokeDataLocked(h)
+		}
 		st := r.hosts[h]
 		if st == nil {
 			continue
 		}
 		if next[h] {
+			if prev[h] && st.state == protocol.HostStateDisabled && st.link == nil && st.flight == nil {
+				continue
+			}
 			delete(r.knownHosts, h)
+			if st.verifyCancel != nil {
+				st.verifyCancel()
+				st.verifyCancel = nil
+			}
+			st.verifying = false
+
 			if st.auth.Pending {
 				ev := &hostAuthEvent{Host: h, Attempt: st.attempt, ChallengeID: st.auth.ChallengeID, Kind: st.auth.Kind, Reason: "cancelled"}
 				st.auth = protocol.HostAuth{Attempt: st.attempt, Declined: true}
@@ -293,8 +371,13 @@ func (r *Router) SyncDisabledHosts(hosts []string) {
 				st.flight = nil
 			}
 			if st.link != nil {
-				links = append(links, st.link)
+				stops = append(stops, r.retireHostLocked(h, st.link))
 				st.link = nil
+			}
+			for id, session := range r.sessions {
+				if session.host == h {
+					delete(r.sessions, id)
+				}
 			}
 			if st.tunnel != nil {
 				tunnels = append(tunnels, st.tunnel)
@@ -329,8 +412,8 @@ func (r *Router) SyncDisabledHosts(hosts []string) {
 	for _, t := range tunnels {
 		t.Close()
 	}
-	for _, l := range links {
-		l.Close()
+	for _, stop := range stops {
+		r.finishRetirement(stop)
 	}
 	for _, c := range changes {
 		if c.closed != nil {
@@ -394,6 +477,9 @@ func (r *Router) isKnownLocked(host string) bool {
 	if _, ok := r.configuredHosts[host]; ok {
 		return true
 	}
+	if r.opts.KnownHosts != nil {
+		return false
+	}
 	if _, ok := r.knownHosts[host]; ok {
 		return true
 	}
@@ -402,19 +488,6 @@ func (r *Router) isKnownLocked(host string) bool {
 	}
 	_, ok := r.hosts[host]
 	return ok
-}
-
-func (r *Router) providerHosts() []string {
-	if r.opts.KnownHosts == nil {
-		return nil
-	}
-	var out []string
-	for _, raw := range r.opts.KnownHosts() {
-		if h, err := ValidateHost(raw); err == nil {
-			out = append(out, h)
-		}
-	}
-	return out
 }
 
 // resolveHost validates the target and requires it to be in the known set.
@@ -426,17 +499,6 @@ func (r *Router) resolveHost(host string) (string, error) {
 	r.mu.Lock()
 	known := r.isKnownLocked(h)
 	r.mu.Unlock()
-	if !known {
-		for _, candidate := range r.providerHosts() {
-			if candidate == h {
-				known = true
-				r.mu.Lock()
-				r.configuredHosts[h] = struct{}{}
-				r.mu.Unlock()
-				break
-			}
-		}
-	}
 	if !known {
 		return "", &protocol.Error{
 			Code:    protocol.CodeHostUnavailable,
@@ -526,7 +588,7 @@ func (r *Router) statusLocked(host string, st *hostState, providerKnown bool) pr
 		out.Connected = true
 		out.Reconnecting = false
 		out.Connecting = false
-		out.Progress = protocol.HostProgress{Frac: 1, Step: "ready"}
+		out.Progress = protocol.HostProgressForPhase(1, protocol.HostPhaseReady)
 		out.Tunnel = tunnelPathOf(st.tunnel)
 		out.Auth = protocol.HostAuth{}
 		out.Error = nil
@@ -581,13 +643,19 @@ func (r *Router) Status() any {
 	for h := range r.hosts {
 		hosts[h] = struct{}{}
 	}
+	if r.opts.KnownHosts != nil {
+		for h := range r.configuredHosts {
+			hosts[h] = struct{}{}
+		}
+	}
 	out := make(map[string]HostStatus, len(hosts))
 	for h := range hosts {
-		if r.disabledHosts[h] {
+		if r.disabledHosts[h] || !r.isKnownLocked(h) {
 			continue
 		}
 		st := r.hosts[h]
 		if st == nil {
+			out[h] = HostStatus{Host: h}
 			continue
 		}
 		if st.link != nil && !st.link.dead.Load() {
@@ -609,7 +677,6 @@ func (r *Router) Status() any {
 
 // List returns every known or active host with its current status.
 func (r *Router) List() []protocol.HostStatus {
-	provider := r.providerHosts()
 	r.mu.Lock()
 	set := map[string]bool{}
 	for h := range r.configuredHosts {
@@ -624,24 +691,17 @@ func (r *Router) List() []protocol.HostStatus {
 	for h := range r.hosts {
 		set[h] = true
 	}
-	for _, h := range provider {
-		set[h] = true
-	}
+
 	names := make([]string, 0, len(set))
 	for h := range set {
-		names = append(names, h)
+		if r.isKnownLocked(h) {
+			names = append(names, h)
+		}
 	}
 	sort.Strings(names)
 	out := make([]protocol.HostStatus, 0, len(names))
 	for _, h := range names {
-		providerKnown := false
-		for _, ph := range provider {
-			if ph == h {
-				providerKnown = true
-				break
-			}
-		}
-		out = append(out, r.statusLocked(h, r.hosts[h], providerKnown))
+		out = append(out, r.statusLocked(h, r.hosts[h], false))
 	}
 	r.mu.Unlock()
 	return out
@@ -702,10 +762,18 @@ type hostAuthEvent struct {
 }
 
 type hostProgressEvent struct {
-	Host    string  `json:"host"`
-	Attempt uint64  `json:"attempt"`
-	Frac    float64 `json:"frac"`
-	Step    string  `json:"step,omitempty"`
+	Host        string                     `json:"host"`
+	Attempt     uint64                     `json:"attempt"`
+	Frac        float64                    `json:"frac"`
+	Step        string                     `json:"step,omitempty"`
+	Phase       protocol.HostProgressPhase `json:"phase,omitempty"`
+	StagedBytes int64                      `json:"staged_bytes,omitempty"`
+	TotalBytes  int64                      `json:"total_bytes,omitempty"`
+	StartedAtMS int64                      `json:"started_at_ms,omitempty"`
+}
+
+func hostProgressEventFrom(host string, attempt uint64, p protocol.HostProgress) hostProgressEvent {
+	return hostProgressEvent{Host: host, Attempt: attempt, Frac: p.Frac, Step: p.Step, Phase: p.Phase, StagedBytes: p.StagedBytes, TotalBytes: p.TotalBytes, StartedAtMS: p.StartedAtMS}
 }
 
 type hostLogEvent struct {
@@ -793,6 +861,10 @@ func (r *Router) logLoop() {
 // reportProgress updates the progress of the current attempt and emits
 // host.progress. Stale attempts are ignored.
 func (r *Router) reportProgress(host string, attempt uint64, frac float64, step string) {
+	r.reportHostProgress(host, attempt, protocol.NormalizeHostProgress(protocol.HostProgress{Frac: frac, Step: step}))
+}
+func (r *Router) reportHostProgress(host string, attempt uint64, progress protocol.HostProgress) {
+	frac := progress.Frac
 	if frac < 0 {
 		frac = 0
 	}
@@ -809,9 +881,14 @@ func (r *Router) reportProgress(host string, attempt uint64, frac float64, step 
 		r.mu.Unlock()
 		return
 	}
-	st.progress = protocol.HostProgress{Frac: frac, Step: step}
+	started := st.progress.StartedAtMS
+	if started == 0 {
+		started = time.Now().UnixMilli()
+	}
+	progress.Frac, progress.StartedAtMS = frac, started
+	st.progress = progress
 	r.mu.Unlock()
-	r.emitHostEvent(protocol.EventHostProgress, hostProgressEvent{Host: host, Attempt: attempt, Frac: frac, Step: step})
+	r.emitHostEvent(protocol.EventHostProgress, hostProgressEventFrom(host, attempt, progress))
 }
 
 // hostUnavailableError builds the standard host_unavailable protocol error.
@@ -856,9 +933,9 @@ func (r *Router) unavailableReasonLocked(host string, st *hostState) (string, st
 	return "disconnected", fmt.Sprintf("remote host %s is not connected", host)
 }
 
-// CallHost forwards one RPC to the remote daemon on host and returns its raw
-// JSON result. It never opens a new SSH connection: callers must connect first
-// (or rely on internal prewarming) and receive host_unavailable otherwise.
+// CallHost routes one authorized RPC. Typed data reads can establish SSH
+// independently; all other methods need a live owning remote daemon link and
+// never fall back to local execution.
 func (r *Router) CallHost(ctx context.Context, host, method string, params json.RawMessage) (json.RawMessage, error) {
 	h, err := r.resolveHost(host)
 	if err != nil {
@@ -867,8 +944,22 @@ func (r *Router) CallHost(ctx context.Context, host, method string, params json.
 	if strings.TrimSpace(method) == "" {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "method is required")
 	}
+	// A custom daemon dialer without a data fixture is the legacy test transport.
+	// Production always takes the typed data route, never a daemon startup fallback.
+	if (r.opts.DialHost == nil || r.opts.OpenDataSFTP != nil) && (files.IsSFTPRead(method) || protocol.IsSSHDataGitRead(method)) {
+		return r.callDataRead(ctx, h, method, params)
+	}
 	r.mu.Lock()
 	st := r.hosts[h]
+	if !r.isKnownLocked(h) || r.disabledHosts[h] {
+		reason, message := r.unavailableReasonLocked(h, st)
+		if !r.isKnownLocked(h) {
+			reason = "not_configured"
+			message = fmt.Sprintf("host %q is not configured", h)
+		}
+		r.mu.Unlock()
+		return nil, hostUnavailableError(reason, message)
+	}
 	link := (*hostLink)(nil)
 	var deadLink *hostLink
 	if st != nil && st.link != nil {
@@ -922,7 +1013,7 @@ func callHostRaw(ctx context.Context, link *hostLink, method string, params json
 				key = fmt.Sprintf("host-route:%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s", caller.Kind, caller.DeviceID, key))))
 			}
 		}
-		raw, err := link.callRawWithKey(method, params, key)
+		raw, err := link.callRawContext(ctx, method, params, key, false)
 		done <- outcome{raw: raw, err: err}
 	}()
 	select {
@@ -937,4 +1028,20 @@ func callHostRaw(ctx context.Context, link *hostLink, method string, params json
 // diagnostics and tests.
 func (r *Router) tunnelSocketOf(host string) string {
 	return r.tunnelPath(host)
+}
+
+// SyncInventory gates newly disabled hosts before publishing registration
+// changes and only re-enables surviving registrations after retirement.
+func (r *Router) SyncInventory(hosts, disabled []string) {
+	r.inventoryMu.Lock()
+	defer r.inventoryMu.Unlock()
+	union := append([]string(nil), disabled...)
+	r.mu.Lock()
+	for host := range r.disabledHosts {
+		union = append(union, host)
+	}
+	r.mu.Unlock()
+	r.SyncDisabledHosts(union)
+	r.SyncKnownHosts(hosts)
+	r.SyncDisabledHosts(disabled)
 }

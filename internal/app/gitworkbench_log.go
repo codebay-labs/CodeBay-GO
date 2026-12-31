@@ -80,7 +80,7 @@ type wbCommitDetail struct {
 
 func (a *App) ensureWorkbenchLog() {
 	st := a.workbench
-	if st == nil || len(st.repos) == 0 {
+	if st == nil || len(st.repos) == 0 || (st.loading && !st.loaded) {
 		return
 	}
 	if st.log != nil && (st.log.loading || st.log.loaded) {
@@ -111,6 +111,9 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 		return
 	}
 	old := st.log
+	if st.logCancel != nil {
+		st.logCancel()
+	}
 	pageSize := a.wbLogPageSize()
 
 	repoKey := ""
@@ -227,8 +230,6 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 				log.graphWidth = old.graphWidth
 				log.loaded = true
 			}
-		} else {
-			a.wbLoadCachedLog(logCacheKey, targets, log)
 		}
 	}
 
@@ -245,9 +246,30 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 		Topo:       topo,
 	}
 
+	hydrate := isDefaultLog && hasRemoteTargets && !log.loaded
+	ctx, cancel := context.WithTimeout(backgroundGit(context.Background()), 25*time.Second)
+	st.logCancel = cancel
 	go func(targets []*wbRepo) {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
+		if hydrate {
+			cached := &wbLog{multi: multi}
+			if a.wbLoadCachedLog(logCacheKey, targets, cached) {
+				a.post(func() {
+					if a.workbench != st || st.logGeneration != generation || st.log != log || ctx.Err() != nil || log.loaded {
+						return
+					}
+					log.entries = cached.entries
+					log.branches = cached.branches
+					log.tags = cached.tags
+					log.rows = cached.rows
+					log.commits = cached.commits
+					log.graphWidth = cached.graphWidth
+					log.hasMore = cached.hasMore
+					log.trunc = cached.trunc
+					log.loaded = true
+				})
+			}
+		}
 		var err error
 
 		var entries []wbLogEntry
@@ -275,25 +297,36 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 		} else {
 			// Multi-repo aggregated log: read in parallel with bounded concurrency and merge by timestamp desc.
 			perRepoLimit := limit
-			if perRepoLimit > 100 {
-				perRepoLimit = 100
-			}
 			mOpts := opts
 			mOpts.Limit = perRepoLimit
 			sem := make(chan struct{}, 6)
 			var mu sync.Mutex
 			var wg sync.WaitGroup
 			var firstErr error
+			failedHosts := map[string]bool{}
 			for _, r := range targets {
 				wg.Add(1)
 				go func(r *wbRepo) {
 					defer wg.Done()
-					sem <- struct{}{}
+					select {
+					case sem <- struct{}{}:
+					case <-ctx.Done():
+						return
+					}
 					defer func() { <-sem }()
+					mu.Lock()
+					failed := failedHosts[r.project.Remote]
+					mu.Unlock()
+					if failed {
+						return
+					}
 					page, lerr := a.gitForProject(r.project).Log(ctx, r.root, mOpts)
 					mu.Lock()
 					defer mu.Unlock()
 					if lerr != nil {
+						if hostScanUnavailable(lerr) && r.project.Remote != "" {
+							failedHosts[r.project.Remote] = true
+						}
 						if firstErr == nil {
 							firstErr = lerr
 						}
@@ -325,6 +358,10 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 				}
 				return ti.After(tj)
 			})
+			if len(entries) > limit && limit > 0 {
+				entries = entries[:limit]
+				hasMore = true
+			}
 			if len(targets) > 0 {
 				gateway := a.gitForProject(targets[0].project)
 				branches, _ = gateway.Branches(ctx, targets[0].root, "HEAD")
@@ -332,8 +369,23 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 			}
 		}
 
+		var commits []protocol.GitCommit
+		var rows []protocol.GitGraphRow
+		var graphWidth float32
+		if !multi {
+			commits = make([]protocol.GitCommit, len(entries))
+			for i, e := range entries {
+				commits[i] = e.commit
+			}
+			rows = protocol.GitLanes(commits)
+			graphWidth = wbGraphWidth(rows)
+		}
+		if isDefaultLog && hasRemoteTargets && err == nil && ctx.Err() == nil {
+			a.wbSaveCachedLog(logCacheKey, &wbLog{entries: entries, branches: branches, tags: tags, hasMore: hasMore, trunc: trunc})
+		}
+		canceled := ctx.Err() == context.Canceled
 		a.post(func() {
-			if a.workbench != st || st.logGeneration != generation || st.log != log {
+			if a.workbench != st || st.logGeneration != generation || st.log != log || canceled {
 				return
 			}
 			log.loading = false
@@ -348,18 +400,12 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 			log.hasMore = hasMore
 			log.trunc = trunc
 
-			if !log.multi {
-				commits := make([]protocol.GitCommit, len(entries))
-				for i, e := range entries {
-					commits[i] = e.commit
-				}
+			if !multi {
 				log.commits = commits
-				log.rows = protocol.GitLanes(commits)
-				log.graphWidth = wbGraphWidth(log.rows)
+				log.rows = rows
+				log.graphWidth = graphWidth
 			}
-			if isDefaultLog && hasRemoteTargets {
-				a.wbSaveCachedLog(logCacheKey, log)
-			}
+			st.logCancel = nil
 
 			if len(entries) > 0 {
 				index := 0

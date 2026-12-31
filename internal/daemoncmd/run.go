@@ -488,16 +488,43 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.RegisterWithMeta(protocol.MethodSessionsArchive, rpc.ScopedMeta(true, true, protocol.ScopeRuntimeControl), sessions.Archive)
 	h.rpc.RegisterWithMeta("index.status", rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), sessions.Status)
 
+	var hostInventoryMu sync.Mutex
+	refreshHostInventory := func() {
+		hostInventoryMu.Lock()
+		defer hostInventoryMu.Unlock()
+		if h.remoteBridge != nil {
+			h.remoteBridge.SyncInventory(h.knownHostInventory(settingsStore, projectStore), disabledMachineHosts(settingsStore))
+		}
+	}
+
 	projectAPI := projectsapi.New(projectStore, index)
 	projectAPI.SetBroadcast(h.broadcast)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsList, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), projectAPI.List)
-	h.rpc.RegisterWithMeta(protocol.MethodProjectsAdd, rpc.LocalOnlyMeta(true, false), projectAPI.Add)
-	h.rpc.RegisterWithMeta(protocol.MethodProjectsRemove, rpc.LocalOnlyMeta(true, false), projectAPI.Remove)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsAdd, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, raw json.RawMessage) (any, error) {
+		result, err := projectAPI.Add(ctx, raw)
+		if err == nil && h.remoteBridge != nil {
+			refreshHostInventory()
+		}
+		return result, err
+	})
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsRemove, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, raw json.RawMessage) (any, error) {
+		result, err := projectAPI.Remove(ctx, raw)
+		if err == nil && h.remoteBridge != nil {
+			refreshHostInventory()
+		}
+		return result, err
+	})
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsRename, rpc.LocalOnlyMeta(true, false), projectAPI.Rename)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsRelocate, rpc.LocalOnlyMeta(true, false), projectAPI.Relocate)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsTouch, rpc.LocalOnlyMeta(true, true), projectAPI.Touch)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetGroup, rpc.LocalOnlyMeta(true, false), projectAPI.SetGroupPath)
-	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetRemote, rpc.LocalOnlyMeta(true, false), projectAPI.SetRemote)
+	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetRemote, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, raw json.RawMessage) (any, error) {
+		result, err := projectAPI.SetRemote(ctx, raw)
+		if err == nil && h.remoteBridge != nil {
+			refreshHostInventory()
+		}
+		return result, err
+	})
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetSharing, rpc.LocalOnlyMeta(true, false), projectAPI.SetSharing)
 	h.rpc.RegisterWithMeta(protocol.MethodProjectsSetGitRepos, rpc.LocalOnlyMeta(true, false), projectAPI.SetGitRepos)
 
@@ -593,12 +620,15 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.RegisterWithMeta(protocol.MethodFilesCopy, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Copy)
 	h.rpc.RegisterWithMeta(protocol.MethodFilesPreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Preview)
 
+	var settingsEffectsMu sync.Mutex
 	syncSettingsSideEffects := func() {
+		settingsEffectsMu.Lock()
+		defer settingsEffectsMu.Unlock()
 		if h.power != nil {
 			h.power.SetEnabled(preventSleepEnabled(settingsStore))
 		}
 		if h.remoteBridge != nil {
-			h.remoteBridge.SyncDisabledHosts(disabledMachineHosts(settingsStore))
+			refreshHostInventory()
 		}
 		if h.channels != nil {
 			go h.channels.PrewarmRemotes()

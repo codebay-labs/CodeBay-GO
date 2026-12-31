@@ -74,8 +74,7 @@ func newHostService(h *handler, settingsStore *settings.Store, projectStore *pro
 	return svc
 }
 
-// knownHostInventory gathers SSH hosts from settings, project records and
-// channel members. Only validated hosts come back from KnownHostSet.
+// knownHostInventory gathers explicit SSH machine registrations and legacy project records. Member/profile references never register a machine.
 func (h *handler) knownHostInventory(settingsStore *settings.Store, projectStore *projects.Store) []string {
 	src := hostrouter.HostSources{}
 	if settingsStore != nil {
@@ -92,21 +91,7 @@ func (h *handler) knownHostInventory(settingsStore *settings.Store, projectStore
 			}
 		}
 	}
-	if ch := h.channels; ch != nil && ch.Store() != nil {
-		if list, err := ch.Store().ListChannels(); err == nil {
-			for _, channel := range list {
-				members, err := ch.Store().ListMembers(channel.ID)
-				if err != nil {
-					continue
-				}
-				for _, m := range members {
-					if strings.TrimSpace(m.Remote) != "" {
-						src.ChannelRemotes = append(src.ChannelRemotes, m.Remote)
-					}
-				}
-			}
-		}
-	}
+
 	known, _ := hostrouter.KnownHostSet(src)
 	return known
 }
@@ -156,6 +141,9 @@ func (h *handler) hostsConnect(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	if strings.TrimSpace(p.Host) == "" {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "host is required")
+	}
+	if p.Automatic {
+		return svc.router.ConnectAutomatic(ctx, p.Host)
 	}
 	return svc.router.Connect(ctx, p.Host)
 }

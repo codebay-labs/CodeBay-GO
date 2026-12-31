@@ -30,6 +30,9 @@ type Operation = protocol.GitOperation
 func (r Reader) Operation(
 	ctx context.Context, repositoryRoot string,
 ) (Operation, error) {
+	if r.Runner.Remote != nil {
+		return Operation{}, ErrUnsupported
+	}
 	gitDir, err := r.gitMetadataDir(ctx, repositoryRoot)
 	if err != nil {
 		return Operation{}, err

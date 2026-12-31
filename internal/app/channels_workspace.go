@@ -14,6 +14,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
 )
@@ -673,7 +675,7 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 				err = a.writeBytes(context.Background(), "", dest, data)
 			}
 			if err == nil {
-				a.post(func() { a.status = t("已保存到 ", "Saved to ") + dest })
+				a.post(func() { a.notifyFileSaved("file-saved", dest) })
 				return
 			}
 		}
@@ -744,13 +746,11 @@ func isArtifactText(f channels.Artifact, data []byte) bool {
 	return !bytes.ContainsRune(data, 0) && utf8.Valid(data)
 }
 
-func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
-	if a.channels == nil {
-		return
+func (d *channelDockState) resetFilePreview() {
+	if d.previewLink != nil && d.previewLink.cancel != nil {
+		d.previewLink.cancel()
 	}
-	d := &a.channels.dock
-	d.previewTopic = topicID
-	d.previewArtifact = f
+	d.previewLink = nil
 	d.previewText = ""
 	d.previewTruncated = false
 	d.previewImageSrc = nil
@@ -759,6 +759,16 @@ func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
 	d.previewImageH = 0
 	d.previewBinary = false
 	d.previewErr = ""
+}
+
+func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
+	if a.channels == nil {
+		return
+	}
+	d := &a.channels.dock
+	d.previewTopic = topicID
+	d.previewArtifact = f
+	d.resetFilePreview()
 	d.previewOpen = true
 
 	file, data, err := a.channelGW().Artifact(topicID, f.ID, f.Version)
@@ -803,14 +813,7 @@ func (a *App) closeArtifactPreview() {
 	}
 	d := &a.channels.dock
 	d.previewOpen = false
-	d.previewText = ""
-	d.previewTruncated = false
-	d.previewImageSrc = nil
-	d.previewImageRaw = nil
-	d.previewImageW = 0
-	d.previewImageH = 0
-	d.previewBinary = false
-	d.previewErr = ""
+	d.resetFilePreview()
 	a.notifyChannelsUI()
 }
 
@@ -822,13 +825,25 @@ func (a *App) channelArtifactPreviewModal() {
 	p := a.palette
 	d := &a.channels.dock
 	f := d.previewArtifact
+	link := d.previewLink
+	loading := link != nil && link.loading
 	topicID := d.previewTopic
 	modalW := dialogWidth(780, 96)
 	bodyH := dialogHeight(520, 220)
+	if !isArtifactPatch(f) && !isMarkdownPath(f.Name) && editor.LanguageFor(f.Name) != nil {
+		modalW = dialogWidth(960, 96)
+		bodyH = dialogHeight(640, 220)
+	}
 
+	renderMarkdown := isMarkdownPath(f.Name) && !isArtifactPatch(f) && d.previewText != ""
+	source := ui.NewSignal(false)
 	open := ui.NewSignal(true)
 	panelDialog(open, func(panel ui.Element) {
-		panel.Label(t("共享文件预览弹窗", "Shared file preview dialog")).Style(
+		title := t("共享文件预览弹窗", "Shared file preview dialog")
+		if link != nil {
+			title = t("文件预览弹窗", "File preview dialog")
+		}
+		panel.Label(title).Style(
 			style.Width(modalW),
 			style.Padding(14),
 			style.MaxWidth(style.Percent(100)),
@@ -848,22 +863,44 @@ func (a *App) channelArtifactPreviewModal() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(2)).Children(func() {
 						ui.Text(f.Name).Style(panelTitle(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(f.Name)
 						meta := fmt.Sprintf("E%d v%d · %s · %s", f.ID, f.Version, f.Author, formatArtifactSize(f.Size))
+						if link != nil {
+							meta = fmt.Sprintf("#%d · %s", f.Message, formatArtifactSize(f.Size))
+							if loading || d.previewErr != "" {
+								meta = fmt.Sprintf("#%d", f.Message)
+							} else if link.StartLine > 0 {
+								meta += channelPreviewLineLabel(link)
+
+							}
+						}
+						if link == nil && !d.previewTruncated && d.previewText != "" {
+							lines := 1 + strings.Count(strings.TrimSuffix(d.previewText, "\n"), "\n")
+							meta += fmt.Sprintf(t(" · 共 %d 行", " · %d lines"), lines)
+						}
 						if d.previewImageW > 0 && d.previewImageH > 0 {
 							meta += fmt.Sprintf(" · %d × %d", d.previewImageW, d.previewImageH)
 						}
 						ui.Text(meta).Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					})
+					if renderMarkdown {
+						ui.DynamicOn(source.Get, func(raw bool) {
+							label := t("源码", "Source")
+							if raw {
+								label = t("预览", "Preview")
+							}
+							a.workGhostAction("art-prev-source", "", label, "", false, func() { source.Set(!raw) })
+						})
+					}
 					if d.previewImageSrc != nil {
 						a.workGhostAction("art-prev-copy-img", "copy", t("复制图片", "Copy image"), "", false, func() {
 							a.copyPreviewImage(c, d.previewImageRaw)
 						})
-					} else if d.previewErr == "" && !d.previewBinary {
+					} else if !loading && d.previewErr == "" && !d.previewBinary {
 						a.workGhostAction("art-prev-copy-text", "copy", t("复制内容", "Copy"), "", false, func() {
 							c.WriteClipboard(d.previewText)
 							c.AddToast(ui.Toast{ID: "artifact-copy", Title: t("已复制内容", "Copied"), Type: "success"})
 						})
 					}
-					if d.previewErr == "" {
+					if link == nil && d.previewErr == "" {
 						a.workGhostAction("art-prev-open", "folder-open", t("用系统打开", "Open externally"), "", false, func() {
 							a.openTopicArtifactExternal(topicID, f)
 						})
@@ -877,6 +914,8 @@ func (a *App) channelArtifactPreviewModal() {
 
 				// Body content.
 				switch {
+				case loading:
+					ui.Text(t("正在加载文件…", "Loading file…")).Style(style.Padding(20), style.TextColor(p.Muted))
 				case d.previewErr != "":
 					ui.Column().Style(style.Width(style.Fill), style.Padding(20), style.Gap(6), style.Align(style.Center)).Children(func() {
 						ui.Text(t("无法预览该文件", "Could not preview this file")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Red))
@@ -906,6 +945,9 @@ func (a *App) channelArtifactPreviewModal() {
 						infoRow(t("文件名", "Name"), f.Name)
 						infoRow(t("MIME 类型", "MIME"), f.Mime)
 						infoRow(t("文件大小", "Size"), formatArtifactSize(f.Size))
+						if link != nil {
+							return
+						}
 						infoRow("SHA-256", f.Digest)
 						ui.Row().Style(style.Gap(8), style.Padding(6, 0, 0, 0)).Children(func() {
 							ui.Button(t("用系统打开", "Open externally")).OnClick(func() { a.openTopicArtifactExternal(topicID, f) })
@@ -913,47 +955,16 @@ func (a *App) channelArtifactPreviewModal() {
 						})
 					})
 				default:
-					if d.previewTruncated {
+					if d.previewTruncated && link != nil {
+						ui.Text(t("仅显示部分文件内容", "Showing part of the file")).Style(style.FontSize(11.5), style.TextColor(p.Amber))
+					} else if d.previewTruncated {
 						ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10), style.Radius(7), style.Background(hexaAlpha(p.Amber, 0.10)), style.Align(style.Center)).Children(func() {
 							ui.Text(t("文件较大，仅展示前 256 KB 内容。可点击「另存为」或「用系统打开」查看完整文件。", "Large file; showing first 256 KB. Use Save as or Open externally for the full file.")).Style(style.FontSize(11.5), style.TextColor(p.Amber))
 						})
 					}
-					patch := isArtifactPatch(f)
-					lines := strings.Split(d.previewText, "\n")
-					if d.previewText == "" {
-						lines = []string{t("（空文件）", "(empty file)")}
-					}
-					ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("art-prev-scroll:%d:%d", f.Message, f.Version))).Key(fmt.Sprintf("art-prev-scroll:%d:%d", f.Message, f.Version)).Style(style.Width(style.Fill), style.Height(bodyH), style.Padding(10, 12), style.Radius(9), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Gap(1)).Children(func() {
-						for _, ln := range lines {
-							fg := p.Ink
-							var bg style.Color
-							hasBg := false
-							if patch {
-								switch {
-								case strings.HasPrefix(ln, "+++") || strings.HasPrefix(ln, "---") || strings.HasPrefix(ln, "diff ") || strings.HasPrefix(ln, "index "):
-									fg = p.Muted
-								case strings.HasPrefix(ln, "@@"):
-									fg = p.Brand
-									bg = hexaAlpha(p.Brand, 0.08)
-									hasBg = true
-								case strings.HasPrefix(ln, "+"):
-									fg = p.Green
-									bg = hexaAlpha(p.Green, 0.10)
-									hasBg = true
-								case strings.HasPrefix(ln, "-"):
-									fg = p.Red
-									bg = hexaAlpha(p.Red, 0.10)
-									hasBg = true
-								}
-							}
-							row := ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Radius(3))
-							if hasBg {
-								row.Style(style.Background(bg))
-							}
-							row.Children(func() {
-								ui.Text(ln).Style(style.Font(homeMonoFont), style.FontSize(11.5), style.TextColor(fg), style.Width(style.Fill))
-							})
-						}
+					content := d.previewText
+					ui.DynamicOn(source.Get, func(raw bool) {
+						a.artifactTextBody(topicID, f, link, content, renderMarkdown && !raw, bodyH)
 					})
 				}
 			})
@@ -962,6 +973,103 @@ func (a *App) channelArtifactPreviewModal() {
 	ui.Watch(open.Get, func(shown, _ bool) {
 		if !shown {
 			a.closeArtifactPreview()
+		}
+	})
+}
+
+func channelPreviewLineLabel(link *channelLinkedPreview) string {
+	label := fmt.Sprintf(t(" · 共 %d 行", " · %d lines"), link.TotalLines)
+	if link.Truncated {
+		label = fmt.Sprintf(t(" · 已加载第 %d–%d 行", " · Loaded lines %d–%d"), link.StartLine, link.EndLine)
+	}
+	if link.highlight {
+		if link.TargetEndLine > link.TargetLine {
+			label += fmt.Sprintf(t(" · 引用第 %d–%d 行", " · Referenced lines %d–%d"), link.TargetLine, link.TargetEndLine)
+		} else {
+			label += fmt.Sprintf(t(" · 引用第 %d 行", " · Referenced line %d"), link.TargetLine)
+		}
+	}
+	return label
+}
+
+func (a *App) channelCodeEditor(name, content string, link *channelLinkedPreview) *editor.State {
+	st := newReadOnlyFileEditor(name, content)
+	a.applyEditorOptions(st)
+	st.Theme = a.readOnlyEditorTheme()
+	st.LineNumbers = editor.LineNumbersOn
+	if link != nil && link.highlight && link.TargetLine >= 1 && link.TargetLine <= link.EndLine {
+		first := link.TargetLine - 1
+		st.GoTo(editor.Pos{Line: first})
+		st.LineBackgrounds = []editor.LineBackground{{First: first, Last: min(link.TargetEndLine, link.EndLine) - 1, Color: a.palette.Amber.Alpha(0.18)}}
+	}
+	return st
+}
+
+func (a *App) artifactTextBody(topicID string, f channels.Artifact, link *channelLinkedPreview, content string, rendered bool, bodyH func() float32) {
+	p := a.palette
+	patch := isArtifactPatch(f)
+	if !rendered && !patch && !isMarkdownPath(f.Name) && content != "" && editor.LanguageFor(f.Name) != nil {
+		st := a.channelCodeEditor(f.Name, content, link)
+		ui.Box().Style(style.Width(style.Fill), style.Height(bodyH), style.Radius(9), style.Overflow(style.Clip), style.BorderWidth(1), style.BorderColor(p.CardEdge)).Children(func() {
+			editor.View(st).Style(style.Width(style.Fill), style.Height(style.Fill))
+		})
+		return
+	}
+	key := fmt.Sprintf("art-prev-scroll:%s:%d:%d:%s:%t", topicID, f.Message, f.Version, f.Name, rendered)
+	if link != nil {
+		key += fmt.Sprintf(":%s:%d", link.Path, link.TargetLine)
+	}
+	ui.ScrollView().TrackScroll(a.scrollState(key)).Key(key).Style(style.Width(style.Fill), style.Height(bodyH), style.Padding(10, 12), style.Radius(9), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.CardEdge), style.Gap(1)).Children(func() {
+		if rendered {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(6, 8)).Children(func() {
+				markdown.View(content, &markdown.Options{Theme: a.markdownTheme(), WrapCode: true, OnLink: func(url string) bool {
+					if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "mailto:") {
+						a.openPreviewLink(url)
+					}
+					return true
+				}})
+			})
+			return
+		}
+		if content == "" {
+			content = t("（空文件）", "(empty file)")
+		}
+		for index, ln := range strings.Split(content, "\n") {
+			fg := p.Ink
+			var bg style.Color
+			hasBg := false
+			if patch {
+				switch {
+				case strings.HasPrefix(ln, "+++") || strings.HasPrefix(ln, "---") || strings.HasPrefix(ln, "diff ") || strings.HasPrefix(ln, "index "):
+					fg = p.Muted
+				case strings.HasPrefix(ln, "@@"):
+					fg = p.Brand
+					bg = hexaAlpha(p.Brand, 0.08)
+					hasBg = true
+				case strings.HasPrefix(ln, "+"):
+					fg = p.Green
+					bg = hexaAlpha(p.Green, 0.10)
+					hasBg = true
+				case strings.HasPrefix(ln, "-"):
+					fg = p.Red
+					bg = hexaAlpha(p.Red, 0.10)
+					hasBg = true
+				}
+			}
+			row := ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4), style.Radius(3))
+			if link != nil && link.highlight {
+				line := link.StartLine + index
+				if line >= link.TargetLine && line <= link.TargetEndLine {
+					bg = hexaAlpha(p.Brand, 0.15)
+					hasBg = true
+				}
+			}
+			if hasBg {
+				row.Style(style.Background(bg))
+			}
+			row.Children(func() {
+				ui.Text(ln).Style(style.Font(homeMonoFont), style.FontSize(11.5), style.TextColor(fg), style.Width(style.Fill))
+			})
 		}
 	})
 }

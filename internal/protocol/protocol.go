@@ -80,6 +80,7 @@ type Request struct {
 	Method         string          `json:"method"`
 	Params         json.RawMessage `json:"params,omitempty"`
 	IdempotencyKey string          `json:"idempotency_key,omitempty"`
+	TimeoutMS      int64           `json:"timeout_ms,omitempty"`
 }
 
 // Response answers exactly one Request.

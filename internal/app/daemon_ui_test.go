@@ -91,7 +91,7 @@ func TestDaemonPopoverRendersRunningVersionAndRemoteHosts(tst *testing.T) {
 		"orb",
 		t("重连中…", "Reconnecting…"),
 		"staging",
-		"ssh handshake failed",
+		t("远端服务连接验证失败，请查看连接日志。", "Remote service handshake failed; check the connection log."),
 	} {
 		if !strings.Contains(joined, want) {
 			tst.Errorf("daemon popover missing %q; texts = %q", want, joined)

@@ -15,13 +15,13 @@ func TestChannelRemoteStatus(t *testing.T) {
 	check(tr("离线", "Offline"), "", true)
 	st := &remoteConnState{connecting: true, step: "SSH", frac: 0.3}
 	a.remoteStates = map[string]*remoteConnState{host: st}
-	check(tr("连接中", "Connecting")+" 30%", "SSH", false)
+	check(tr("连接中", "Connecting")+" 30%", tr("正在建立 SSH 连接", "Opening SSH connection"), false)
 	st.connecting = false
 	st.queued = true
 	check(tr("等待连接", "Waiting to connect"), "", true)
 	st.queued = false
 	st.err = "timeout\nlog"
-	check(tr("连接失败", "Connection failed"), "timeout", true)
+	check(tr("连接失败", "Connection failed"), tr("连接主机超时。", "Timed out connecting to the host."), true)
 	st.askPassword = true
 	check(tr("待输入密码", "Password required"), "", true)
 	a.remotes = map[string]*remoteBackend{host: {agent: newAgentClientForTest(nil)}}

@@ -45,26 +45,38 @@ func TestRemotePanelsDirAndFilesCacheRoundTrip(tst *testing.T) {
 	wireTestRPC(tst, a)
 	a.ensurePanels(proj)
 	data := a.panelsFor(proj.ID)
-	if !data.loaded || !data.cached {
-		tst.Fatalf("expected panel hydrated from cache, loaded=%v cached=%v", data.loaded, data.cached)
+	waitCache := func(check func() bool) {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			a.stateMu.Lock()
+			ok := check()
+			a.stateMu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		tst.Fatal("background cache hydration timed out")
 	}
+	waitCache(func() bool { return data.loaded && data.cached })
 	if len(data.lazy[""]) != 2 || data.lazy[""][0].Name != "docs" {
 		tst.Fatalf("expected cached root entries immediately, got %+v", data.lazy[""])
 	}
-	if len(data.lazy["docs"]) != 1 || data.lazy["docs"][0].Name != "guide.md" {
-		tst.Fatalf("expected cached expanded subdir immediately, got %+v", data.lazy["docs"])
-	}
-	if len(data.files) != 2 || data.files[1] != "docs/guide.md" {
-		tst.Fatalf("expected cached full file list immediately, got %+v", data.files)
-	}
+	a.stateMu.Lock()
+	a.ensureLazyDir(proj, data, "docs")
+	a.ensureFullFiles(proj, data)
+	a.stateMu.Unlock()
+	waitCache(func() bool {
+		return len(data.lazy["docs"]) == 1 && data.lazy["docs"][0].Name == "guide.md" && len(data.files) == 2 && data.files[1] == "docs/guide.md"
+	})
 
 	// Expanding an unhydrated directory reads from the daemon dir cache.
 	sub2Raw, _ := json.Marshal([]files.Entry{{Name: "main.go", Dir: false}})
 	daemon.cachePut("dir", proj.ID+":cmd", string(sub2Raw))
+	a.stateMu.Lock()
 	a.ensureLazyDir(proj, data, "cmd")
-	if len(data.lazy["cmd"]) != 1 || data.lazy["cmd"][0].Name != "main.go" {
-		tst.Fatalf("expected ensureLazyDir to hydrate cmd from cache, got %+v", data.lazy["cmd"])
-	}
+	a.stateMu.Unlock()
+	waitCache(func() bool { return len(data.lazy["cmd"]) == 1 && data.lazy["cmd"][0].Name == "main.go" })
 	// Let background goroutine exit cleanly so temp dir cleanup never races.
 	time.Sleep(30 * time.Millisecond)
 }

@@ -34,6 +34,7 @@ type channelDockState struct {
 	knowledgeOpen     bool
 	query, result     string
 	previewOpen       bool
+	previewLink       *channelLinkedPreview
 	previewTopic      string
 	previewArtifact   channels.Artifact
 	previewText       string
@@ -794,11 +795,11 @@ func (a *App) channelRemoteStatus(host string) (label, detail string, color s.Co
 			if st.frac > 0 {
 				label += fmt.Sprintf(" %.0f%%", st.frac*100)
 			}
-			return label, st.step, p.Brand, ""
+			return label, st.hostProgressText(), p.Brand, ""
 		case st.queued:
 			return t("等待连接", "Waiting to connect"), "", p.Faint, t("立即连接", "Connect now")
 		case st.err != "":
-			return t("连接失败", "Connection failed"), strings.SplitN(st.err, "\n", 2)[0], p.Red, t("重新连接", "Reconnect")
+			return t("连接失败", "Connection failed"), st.hostFailureText(), p.Red, t("重新连接", "Reconnect")
 		}
 	}
 	return t("离线", "Offline"), "", p.Faint, t("连接远程", "Connect")

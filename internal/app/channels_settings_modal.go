@@ -203,10 +203,10 @@ func (a *App) channelSettingsGeneralTab(st *channelsState, modalW float32) {
 			ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：后端研发、主开发群", "e.g. main-dev")).Style(s.Width(s.Fill))
 		})
 	})
-	if len(a.projectList) > 0 {
+	if len(a.activeProjects()) > 0 {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 			seen := map[string]bool{}
-			for _, pr := range a.projectList {
+			for _, pr := range a.activeProjects() {
 				if seen[pr.Name] {
 					continue
 				}

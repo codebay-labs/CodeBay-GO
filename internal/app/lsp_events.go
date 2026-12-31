@@ -495,7 +495,7 @@ func (a *App) lspKnownHosts() []string {
 		seen[host] = true
 		hosts = append(hosts, host)
 	}
-	for _, project := range a.projectList {
+	for _, project := range a.activeProjects() {
 		add(project.Remote)
 	}
 	for _, tab := range a.readerTabs {

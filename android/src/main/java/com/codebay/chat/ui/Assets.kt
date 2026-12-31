@@ -136,6 +136,12 @@ object AppAssets {
     }
 
     private val UI_ICONS = mapOf(
+        // Topic glyphs share a 24-unit grid with rounded strokes, optimized for small list rows.
+        "topic-channels" to """<path d="M13.4 4H6.6A2.6 2.6 0 0 0 4 6.6V15l3.2-2.5h6.2a2.6 2.6 0 0 0 2.6-2.6V6.6A2.6 2.6 0 0 0 13.4 4Z"/><path d="M18.5 9.1A2.4 2.4 0 0 1 20 11.4V20l-3.1-2.5H12a2.6 2.6 0 0 1-2.4-1.6"/>""",
+        "topic-sparkles" to """<path d="m10 3 1.9 5.6L17.5 11l-5.6 2.1L10 19l-2.1-5.9L2.5 11l5.4-2.4L10 3Z"/><path d="m18.5 14.5.9 2.3 2.1.8-2.1.9-.9 2.2-.8-2.2-2.2-.9 2.2-.8.8-2.3Z"/>""",
+        "topic-bug" to """<rect x="7" y="6.5" width="10" height="13" rx="5"/><path d="m9 4 1.4 2.8M15 4l-1.4 2.8M7 10.5l-3-1.8M7 13.5H3.5M7.6 16.5l-2.7 2M17 10.5l3-1.8M17 13.5h3.5m-4.1 3 2.7 2M7.5 11h9M12 11v5"/>""",
+        "topic-search" to """<circle cx="10.5" cy="10.5" r="6.4"/><path d="m15.3 15.3 4.8 4.8"/>""",
+        "topic-clock" to """<circle cx="12" cy="12" r="8.2"/><path d="M12 7.1v5.1l3.6 2.1"/>""",
         "message-filled" to """<path stroke="none" fill="#000" fill-rule="evenodd" d="M22 11.2c0 4.9-4.5 8.8-10 8.8-1.5 0-2.9-.3-4.2-.8L2.6 21l1.5-4.6A8 8 0 0 1 2 11.2C2 6.3 6.5 2.5 12 2.5s10 3.8 10 8.7ZM6.5 13l3.3-4 2.2 2.4 2.8-3.2 3.3 4.8Z"/>""",
         "contacts-filled" to """<path stroke="none" fill="#000" d="M1 19c0-3.6 3.6-5.6 7.4-5.6s7.4 2 7.4 5.6q0 1.6-2 1.6H3Q1 20.6 1 19ZM14.5 13.5c4.8-.6 8.5 2.1 8.5 5.4q0 1.7-2 1.7h-4c1.2-3.3-.6-5.7-2.5-7.1Z"/><circle fill="#000" stroke="none" cx="8.4" cy="7.4" r="4.2"/><circle fill="#000" stroke="none" cx="17" cy="8.1" r="3.5"/>""",
         "user-filled" to """<circle fill="#000" stroke="none" cx="12" cy="7.4" r="4.5"/><path fill="#000" stroke="none" d="M3.4 19.5c0-3.7 3.9-6.1 8.6-6.1s8.6 2.4 8.6 6.1q0 1.6-2.4 1.6H5.8q-2.4 0-2.4-1.6Z"/>""",

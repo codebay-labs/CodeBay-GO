@@ -41,13 +41,17 @@ type remoteBackend struct {
 // has no backend yet: connecting, password challenge or the last bootstrap
 // error. It mirrors the daemon HostRouter's HostStatus for the UI.
 type remoteConnState struct {
-	queued     bool
-	connecting bool
-	err        string
+	queued        bool
+	connecting    bool
+	err           string
+	failureReason string
 	// step and frac drive the footer's connect progress bar while an
 	// installed host reconnects behind the normal workspace.
-	step string
-	frac float64
+	step            string
+	progress        protocol.HostProgress
+	frac            float64
+	startedAt       time.Time
+	terminalAttempt uint64
 	// askPassword raises the connection view's password field: the server
 	// refused every method but password. pwDraft is what that field holds.
 	askPassword bool
@@ -63,7 +67,12 @@ type remoteConnState struct {
 	// declined records that the user cancelled the daemon password challenge.
 	// Automatic kicks stay quiet until an explicit retry clears it: the
 	// daemon will not re-prompt on its own after a decline.
-	declined bool
+	declined        bool
+	retryAt         time.Time
+	failure         error
+	failures        int
+	manualRetry     bool
+	lastManualRetry time.Time
 }
 
 // remoteMaps creates the host maps on first use: a restored remote project
@@ -89,8 +98,7 @@ func (a *App) remoteProgress(host string, frac float64, step string) {
 		st = &remoteConnState{}
 		a.remoteStates[host] = st
 	}
-	st.frac = frac
-	st.step = step
+	st.setHostProgress(protocol.HostProgress{Frac: frac, Step: step})
 	a.remotesMu.Unlock()
 	if a.win != nil {
 		a.win.Invalidate()
@@ -105,13 +113,16 @@ func (a *App) remoteProgressFor(host string) (float64, string, bool) {
 	if host == "" || st == nil || !st.connecting || a.remotes[host] != nil {
 		return 0, "", false
 	}
-	return st.frac, st.step, true
+	return st.frac, st.hostProgressText(), true
 }
 
 // remoteInstalled reports whether a bootstrap ever connected this host: such
 // hosts reconnect behind the workspace instead of a loading page.
 func (a *App) remoteInstalled(host string) bool {
-	_, ok := a.remoteCache.Get("boot", host)
+	_, ok := a.remoteCache.Peek("boot", host)
+	if !ok {
+		a.remoteCache.WarmAsync("boot", host)
+	}
 	return ok
 }
 
@@ -143,6 +154,9 @@ func (a *App) remoteUIKey() string {
 }
 
 func (a *App) remoteBackendFor(host string) *remoteBackend {
+	if a.machineUnavailable(host) {
+		return nil
+	}
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
 	return a.remotes[host]
@@ -156,7 +170,7 @@ func (a *App) remoteConnection(host string) (bool, string) {
 		return false, ""
 	}
 	if st := a.remoteStates[host]; st != nil {
-		return st.connecting, st.err
+		return st.connecting, st.hostFailureText()
 	}
 	return false, ""
 }
@@ -167,7 +181,7 @@ var errMachineDisabled = errors.New("machine is disabled")
 // while a password challenge is pending or was declined: only an explicit
 // retry (retryRemoteConnect / connectMachine) may ask the daemon again.
 func (a *App) kickRemoteConnect(host string) {
-	if a.isMachineDisabled(host) {
+	if a.machineUnavailable(host) {
 		return
 	}
 	a.remotesMu.Lock()
@@ -181,7 +195,7 @@ func (a *App) kickRemoteConnect(host string) {
 		st = &remoteConnState{}
 		a.remoteStates[host] = st
 	}
-	if st.askPassword || st.declined {
+	if st.askPassword || st.declined || time.Now().Before(st.retryAt) {
 		a.remotesMu.Unlock()
 		return
 	}
@@ -190,6 +204,7 @@ func (a *App) kickRemoteConnect(host string) {
 		return
 	}
 	st.connecting = true
+	st.startedAt = time.Now()
 	a.remotesMu.Unlock()
 	a.wakeAgentPulse()
 	go func() { _, _ = a.ensureRemoteBackend(host) }()
@@ -201,7 +216,15 @@ func (a *App) retryRemoteConnect(host string) {
 	a.remotesMu.Lock()
 	a.remoteMaps()
 	if st := a.remoteStates[host]; st != nil {
-		st.err = ""
+		if !st.lastManualRetry.IsZero() && time.Since(st.lastManualRetry) < time.Second {
+			a.remotesMu.Unlock()
+			return
+		}
+		st.lastManualRetry = time.Now()
+		st.retryAt = time.Time{}
+		st.failure = nil
+		st.manualRetry = true
+		st.setHostFailure(nil)
 		st.connecting = false
 		st.askPassword = false
 		st.challengeID = ""
@@ -209,7 +232,7 @@ func (a *App) retryRemoteConnect(host string) {
 		st.pwSubmitting = false
 		st.declined = false
 		st.queued = false
-		st.frac, st.step = 0, ""
+		st.setHostProgress(protocol.HostProgress{})
 	}
 	delete(a.pwModalAsked, host)
 	if a.pwModalHost == host {
@@ -225,7 +248,7 @@ func (a *App) retryRemoteConnect(host string) {
 // the local tunnel socket for the workspace clients.
 func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	a.remotesMu.Lock()
-	if a.isMachineDisabled(host) {
+	if a.machineUnavailable(host) {
 		if st := a.remoteStates[host]; st != nil {
 			st.connecting = false
 		}
@@ -260,14 +283,22 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	}
 	if st.declined {
 		a.remotesMu.Unlock()
-		return nil, errors.New(hostErrorReasonText("auth_cancelled", ""))
+		return nil, &hostFailure{reason: "auth_cancelled"}
 	}
-	boot := &remoteBoot{done: make(chan struct{})}
+	if st.failure != nil && time.Now().Before(st.retryAt) {
+		err := st.failure
+		a.remotesMu.Unlock()
+		return nil, err
+	}
+	explicit := st.manualRetry
+	st.manualRetry = false
+	boot := &remoteBoot{done: make(chan struct{}), epoch: a.remoteEpoch}
 	a.remoteBoots[host] = boot
 	st.connecting = true
+	st.startedAt = time.Now()
 	st.queued = false
-	st.frac, st.step = 0, ""
-	st.err = ""
+	st.setHostProgress(protocol.HostProgress{})
+	st.setHostFailure(nil)
 	a.remotesMu.Unlock()
 	a.wakeAgentPulse()
 
@@ -275,7 +306,7 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 	// remote restart; it runs without the lock so the render thread gets nil
 	// instead of freezing behind the handshake.
 	a.logRemote(host, "connect start")
-	b, err := a.bootstrapRemote(host)
+	b, err := a.bootstrapRemote(host, explicit, boot.epoch)
 	if err != nil {
 		if errors.Is(err, errSSHPasswordPending) {
 			a.logRemote(host, "waiting for SSH password")
@@ -290,13 +321,25 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		a.loadRemoteSettings(host, b)
 	}
 
-	disabled := a.isMachineDisabled(host)
+	disabled := a.machineUnavailable(host)
 	if disabled && b != nil {
 		b.closePipes()
 		b = nil
 	}
 
 	a.remotesMu.Lock()
+	if a.remoteBoots[host] != boot {
+		if b != nil {
+			b.closePipes()
+		}
+		boot.err = errLocalDaemonUnavailable
+		if disabled {
+			boot.err = errMachineDisabled
+		}
+		close(boot.done)
+		a.remotesMu.Unlock()
+		return nil, boot.err
+	}
 	delete(a.remoteBoots, host)
 	st.connecting = false
 	if disabled {
@@ -313,18 +356,24 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 		if errors.Is(err, errSSHPasswordPending) {
 			// Keep the pending challenge mirrored by the host events.
 			st.askPassword = true
-			st.err = err.Error()
+			st.setHostFailure(hostFailureFromError(err))
 		} else {
-			st.err = err.Error()
+			st.setHostFailure(hostFailureFromError(err))
+			st.failures++
+			st.failure = err
+			st.retryAt = time.Now().Add(remoteFailureBackoff(host, st.failures))
 		}
 	} else {
-		st.err = ""
+		st.failures = 0
+		st.failure = nil
+		st.retryAt = time.Time{}
+		st.setHostFailure(nil)
 		st.askPassword = false
 		st.challengeID = ""
 		st.pwErr = ""
 		st.pwSubmitting = false
 		st.declined = false
-		st.frac, st.step = 1, ""
+		st.setHostProgress(protocol.HostProgress{Frac: 1})
 		b.lastAlive.Store(time.Now().UnixNano())
 		a.remotes[host] = b
 		go a.sweepStaleAgentSessions(b.agent)
@@ -351,34 +400,35 @@ func (a *App) ensureRemoteBackend(host string) (*remoteBackend, error) {
 
 // remoteBoot is one in-flight bootstrap; waiters read its result after done.
 type remoteBoot struct {
-	done chan struct{}
-	b    *remoteBackend
-	err  error
+	epoch uint64
+	done  chan struct{}
+	b     *remoteBackend
+	err   error
 }
 
 // bootstrapRemote asks the daemon to bring the host link up and dials the
 // local tunnel socket once the daemon reports it connected.
-func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
-	status, err := a.connectHostStatus(host)
+func (a *App) bootstrapRemote(host string, explicit bool, epoch uint64) (*remoteBackend, error) {
+	status, err := a.connectHostStatus(host, explicit)
 	if err != nil {
-		return nil, errors.New(a.hostConnectErrorText(err))
+		return nil, hostFailureFromError(err)
 	}
 	if status.Disabled || status.State == protocol.HostStateDisabled {
 		return nil, errMachineDisabled
 	}
 	if status.Auth.Pending || (status.Error != nil && status.Error.Reason == "auth_required") {
-		a.mirrorHostStatus(host, status)
+		a.mirrorHostStatusEpoch(host, status, &epoch)
 		return nil, errSSHPasswordPending
 	}
 	if status.Auth.Declined || (status.Error != nil && status.Error.Reason == "auth_cancelled") {
-		a.mirrorHostStatus(host, status)
-		return nil, errors.New(a.hostStatusErrorText(status))
+		a.mirrorHostStatusEpoch(host, status, &epoch)
+		return nil, hostFailureFromStatus(status)
 	}
 	if !status.Connected {
-		a.mirrorHostStatus(host, status)
-		return nil, errors.New(a.hostStatusErrorText(status))
+		a.mirrorHostStatusEpoch(host, status, &epoch)
+		return nil, hostFailureFromStatus(status)
 	}
-	a.mirrorHostStatus(host, status)
+	a.mirrorHostStatusEpoch(host, status, &epoch)
 	return a.dialTunnelBackend(host, status)
 }
 
@@ -386,8 +436,8 @@ func (a *App) bootstrapRemote(host string) (*remoteBackend, error) {
 // not already connected or waiting for a password, asks it to connect. The app
 // timeout outlasts the daemon's own connect budget so a slow first install is
 // not cut off by the app.
-func (a *App) connectHostStatus(host string) (protocol.HostStatus, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), remoteHostConnectTimeout)
+func (a *App) connectHostStatus(host string, explicit bool) (protocol.HostStatus, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), a.remoteConnectTimeout()+remoteHostConnectTimeout)
 	defer cancel()
 	var status protocol.HostStatus
 	if err := a.daemonCall(ctx, protocol.MethodHostsStatus, protocol.HostsHostParams{Host: host}, &status); err == nil {
@@ -398,7 +448,7 @@ func (a *App) connectHostStatus(host string) (protocol.HostStatus, error) {
 		return status, err
 	}
 	var out protocol.HostStatus
-	if err := a.daemonCall(ctx, protocol.MethodHostsConnect, protocol.HostsConnectParams{Host: host}, &out); err != nil {
+	if err := a.daemonCall(ctx, protocol.MethodHostsConnect, protocol.HostsConnectParams{Host: host, Automatic: !explicit}, &out); err != nil {
 		if protocolErrorReason(err) == "auth_required" {
 			if st, serr := a.fetchHostStatus(host); serr == nil && (st.Auth.Pending || (st.Error != nil && st.Error.Reason == "auth_required")) {
 				return st, nil
@@ -568,7 +618,7 @@ func (a *App) watchRemotePulse() {
 		}
 		a.remotesMu.Unlock()
 		for _, h := range hosts {
-			if a.isMachineDisabled(h) {
+			if a.machineUnavailable(h) {
 				continue
 			}
 			if b := a.remoteBackendFor(h); b != nil && !b.alive() {
@@ -582,13 +632,14 @@ func (a *App) watchRemotePulse() {
 // daemon has its own connect budget; this context has to outlast it. It is
 // deliberately much longer than the 10s local RPC timeout: a first connect may
 // wait for SSH, install the remote daemon and restart it.
-const remoteHostConnectTimeout = 4 * time.Minute
+const remoteHostConnectTimeout = 11*time.Minute + 15*time.Second
 
 // remoteConnectTimeout is how long one bootstrap gets before it gives up: the
 // settings' remote.connectTimeoutSeconds, floored so a bridge's slow first
 // connection is not cut off mid-handshake.
 func (a *App) remoteConnectTimeout() time.Duration {
-	seconds := settingsInt(a.settingsValues, defaultRemoteConnectSeconds, "remote", "connectTimeoutSeconds")
+	values, _ := a.sideQuerySettings()
+	seconds := settingsInt(values, defaultRemoteConnectSeconds, "remote", "connectTimeoutSeconds")
 	return time.Duration(settingsClamp(float64(seconds), remoteConnectMin, remoteConnectMax)) * time.Second
 }
 
@@ -622,4 +673,55 @@ func (a *App) agentClientFor(tab *Tab) *agentClient {
 		return nil
 	}
 	return a.agentRPC
+}
+
+// Stable per-host jitter prevents simultaneous failed hosts from retrying in lockstep.
+func remoteFailureBackoff(host string, failures int) time.Duration {
+	if failures < 1 {
+		failures = 1
+	}
+	if failures > 5 {
+		failures = 5
+	}
+	base := time.Duration(5*(1<<uint(failures-1))) * time.Second
+	var jitter uint32
+	for _, c := range host {
+		jitter = jitter*33 + uint32(c)
+	}
+	return base + time.Duration(jitter%1000)*time.Millisecond
+}
+func (a *App) ensureRemoteBackendContext(ctx context.Context, host string) (*remoteBackend, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a.remotesMu.Lock()
+	if boot := a.remoteBoots[host]; boot != nil {
+		a.remotesMu.Unlock()
+		select {
+		case <-boot.done:
+			return boot.b, boot.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	a.remotesMu.Unlock()
+	type outcome struct {
+		b   *remoteBackend
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		if ctx.Err() != nil {
+			done <- outcome{err: ctx.Err()}
+			return
+		}
+		b, err := a.ensureRemoteBackend(host)
+		done <- outcome{b, err}
+	}()
+	select {
+	case r := <-done:
+		return r.b, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

@@ -136,6 +136,12 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (Preview, err
 		return Preview{}, fmt.Errorf("%w: %s", ErrNotAFile, req.Path)
 	}
 
+	return renderPreview(ctx, req, file, info, relative)
+}
+
+// renderPreview is shared by local and SFTP readers. Both callers must resolve
+// and validate the file before handing over its already-open handle.
+func renderPreview(ctx context.Context, req PreviewRequest, file io.ReadSeeker, info os.FileInfo, relative string) (Preview, error) {
 	out := Preview{
 		Path:    relative,
 		Name:    filepath.Base(relative),
@@ -257,7 +263,7 @@ func previewImageMime(head []byte) string {
 	}
 }
 
-func previewImage(file *os.File, size int64, mime string) (imagePreview, bool) {
+func previewImage(file io.Reader, size int64, mime string) (imagePreview, bool) {
 	if size <= 0 || size > MaxAttachmentBytes {
 		return imagePreview{}, false
 	}

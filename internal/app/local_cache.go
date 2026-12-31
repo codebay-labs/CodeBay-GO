@@ -18,9 +18,11 @@ const daemonCacheRPCTimeout = 2 * time.Second
 // daemon is the only process that opens remote-cache.sqlite; this adapter keeps
 // an in-memory copy for instant reads and persists writes through cache.* RPCs.
 type daemonCache struct {
-	a   *App
-	mu  sync.RWMutex
-	mem map[string]string
+	a        *App
+	mu       sync.RWMutex
+	mem      map[string]string
+	revision uint64
+	warming  map[string]time.Time
 
 	// writeMu guards the FIFO write queue. Asynchronous writes run one at a
 	// time in enqueue order so a fast delete can never overtake an earlier put.
@@ -40,12 +42,24 @@ func cacheEntryKey(tbl, key string) string { return tbl + "\x00" + key }
 
 // Get returns a cached value from the in-memory mirror, falling back to the
 // daemon's cache. It fails closed when no daemon link is available.
+// Peek is the only cache read allowed on a render/action path: it never does IPC.
+func (c *daemonCache) Peek(tbl, key string) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	val, ok := c.mem[cacheEntryKey(tbl, key)]
+	return val, ok
+}
 func (c *daemonCache) Get(tbl, key string) (string, bool) {
 	if c == nil {
 		return "", false
 	}
 	c.mu.RLock()
-	val, ok := c.mem[cacheEntryKey(tbl, key)]
+	k := cacheEntryKey(tbl, key)
+	val, ok := c.mem[k]
+	rev := c.revision
 	c.mu.RUnlock()
 	if ok {
 		return val, true
@@ -61,11 +75,15 @@ func (c *daemonCache) Get(tbl, key string) (string, bool) {
 		return "", false
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.revision != rev {
+		val, ok := c.mem[k]
+		return val, ok
+	}
 	if c.mem == nil {
 		c.mem = map[string]string{}
 	}
-	c.mem[cacheEntryKey(tbl, key)] = out.Value
-	c.mu.Unlock()
+	c.mem[k] = out.Value
 	return out.Value, true
 }
 
@@ -80,6 +98,7 @@ func (c *daemonCache) Put(tbl, key, val string) {
 	if c.mem == nil {
 		c.mem = map[string]string{}
 	}
+	c.revision++
 	c.mem[cacheEntryKey(tbl, key)] = val
 	c.mu.Unlock()
 	params := agentopts.CachePutParams{Table: tbl, Key: key, Value: val}
@@ -94,6 +113,7 @@ func (c *daemonCache) Delete(tbl, key string) {
 		return
 	}
 	c.mu.Lock()
+	c.revision++
 	delete(c.mem, cacheEntryKey(tbl, key))
 	c.mu.Unlock()
 	params := agentopts.CacheDeleteParams{Table: tbl, Key: key}
@@ -109,6 +129,7 @@ func (c *daemonCache) DeletePrefix(tbl, prefix string) {
 	}
 	memPrefix := cacheEntryKey(tbl, prefix)
 	c.mu.Lock()
+	c.revision++
 	for k := range c.mem {
 		if strings.HasPrefix(k, memPrefix) {
 			delete(c.mem, k)
@@ -183,4 +204,33 @@ func (c *daemonCache) drainWrites() {
 		c.writeMu.Unlock()
 		task()
 	}
+}
+
+// WarmAsync starts at most one cold read per key per short retry window.
+// Render-time callers can use the current memory answer while this completes.
+func (c *daemonCache) WarmAsync(tbl, key string) {
+	if c == nil {
+		return
+	}
+	k := cacheEntryKey(tbl, key)
+	c.mu.Lock()
+	if _, ok := c.mem[k]; ok {
+		c.mu.Unlock()
+		return
+	}
+	if c.warming == nil {
+		c.warming = map[string]time.Time{}
+	}
+	if until := c.warming[k]; time.Now().Before(until) {
+		c.mu.Unlock()
+		return
+	}
+	c.warming[k] = time.Now().Add(10 * time.Second)
+	c.mu.Unlock()
+	go func() {
+		_, ok := c.Get(tbl, key)
+		if ok && c.a != nil {
+			c.a.post(func() { c.a.refreshModel() })
+		}
+	}()
 }

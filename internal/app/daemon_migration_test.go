@@ -220,6 +220,9 @@ func TestDesktopWorkspaceAndTabsFlowThroughDaemonRPC(t *testing.T) {
 		p.ID: {Mode: workspace.Code, DockWidth: 420, GitPane: 1},
 	}
 	state.saveWorkspaces()
+	if !state.workspaceWriter.wait(2 * time.Second) {
+		t.Fatal("workspace save timed out")
+	}
 	state.win = nil
 	if state.err != "" {
 		t.Fatalf("saveWorkspaces: %s", state.err)

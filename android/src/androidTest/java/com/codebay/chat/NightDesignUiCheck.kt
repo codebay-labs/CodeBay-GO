@@ -33,17 +33,53 @@ import java.io.File
 class NightDesignUiCheck {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun avatarIdentityFallbacksRespectExplicitPhotos() {
+        val photo = java.io.ByteArrayOutputStream().use { out ->
+            Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).also {
+                it.eraseColor(android.graphics.Color.CYAN)
+                it.compress(Bitmap.CompressFormat.PNG, 100, out)
+                it.recycle()
+            }
+            "photo:" + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+        }
+        val group = GroupDto(id = "fixture", name = "移动开发")
+        val member = MemberView(key = "m", name = "Nova", agent = "codex")
+        val currentGroup = mutableStateOf(group)
+        val currentMember = mutableStateOf(member)
+        rule.setContent {
+            AppAssets.init(LocalContext.current)
+            val s = ChatUiState(groups = listOf(currentGroup.value), members = mapOf("m" to currentMember.value))
+            CodeBayTheme(ThemeMode.Dark) {
+                Row {
+                    Avatar("group", "fixture", 41.dp, s)
+                    Avatar("dm", "m", 41.dp, s)
+                    Avatar("self", "self", 41.dp, s)
+                }
+            }
+        }
+        val useLabel = AvatarLogic.hash("fixture|移动开发") % 3u == 1u
+        rule.onNodeWithTag(if (useLabel) "avatar-group-label" else "avatar-group-icon", true).assertIsDisplayed()
+        rule.onNodeWithTag("avatar-agent-codex", true).assertIsDisplayed()
+        rule.onNodeWithTag("avatar-portrait-14", true).assertIsDisplayed()
+        rule.runOnIdle { currentGroup.value = group.copy(avatar = photo); currentMember.value = member.copy(avatar = "portrait:8") }
+        rule.onNodeWithTag("avatar-photo", true).assertIsDisplayed()
+        rule.onNodeWithTag("avatar-portrait-8", true).assertIsDisplayed()
+        rule.runOnIdle { currentGroup.value = group.copy(avatar = "text:solid:1"); currentMember.value = member.copy(avatar = photo) }
+        rule.onNodeWithTag("avatar-group-label", true).assertIsDisplayed()
+        rule.onNodeWithTag("avatar-photo", true).assertIsDisplayed()
+        rule.runOnIdle { currentMember.value = member.copy(avatar = "photo:QQ==", agent = "unknown") }
+        rule.onNodeWithTag("avatar-initial", true).assertIsDisplayed()
+    }
+
     @Test fun renderNightScreensWithFixture() {
         java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        fun photo(i: Int) = "photo:" + android.util.Base64.encodeToString(context.resources.openRawResource(nightPortraits[i]).use { it.readBytes() }, android.util.Base64.NO_WRAP)
         val names = listOf("Nova", "Atlas", "Pico", "Echo", "Milo")
         val roles = listOf("界面设计", "自动化测试", "移动端开发", "需求分析", "文档维护")
-        val avatars = listOf(1, 2, 5, 6, 7)
-        val people = names.mapIndexed { i, name -> MemberView(key = "g:m$i", group = "g", id = "m$i", name = name, handle = name, agent = "codex", model = roles[i], dmId = "fixture-dm-$i", profile = "p$i", avatar = photo(avatars[i])) }
+        val avatars = listOf("portrait:12", "portrait:14", "", "portrait:3", "portrait:8")
+        val people = names.mapIndexed { i, name -> MemberView(key = "g:m$i", group = "g", id = "m$i", name = name, handle = name, agent = "codex", model = roles[i], dmId = "fixture-dm-$i", profile = "p$i", avatar = avatars[i]) }
         val member = people[0]
-        val group = GroupDto(id = "g", name = "界面改版小组", memberKeys = people.take(4).map { it.key }, avatar = photo(0))
-        val group2 = GroupDto(id = "g2", name = "移动端开发", memberKeys = people.drop(2).map { it.key }, avatar = photo(3))
+        val group = GroupDto(id = "g", name = "界面改版小组", memberKeys = people.take(4).map { it.key }, avatar = "text:ring:5")
+        val group2 = GroupDto(id = "g2", name = "移动端开发", memberKeys = people.drop(2).map { it.key }, avatar = "group:9")
         val route = Route(group.id, "main")
         val profiles = people.mapIndexed { i, m -> ProfileDto(id = "p$i", name = m.name, agentKind = "codex", role = roles[i], avatar = m.avatar) }
         val profile = profiles.first()
@@ -63,7 +99,7 @@ class NightDesignUiCheck {
             QuotaProviderDto("other","openCode","OpenCode",status="not_configured"),
         )
         val initial = ChatUiState(lanServices = listOf(LanService("dev-server", "192.0.2.1:8787"), LanService("studio-pc", "192.0.2.2:8787")), screen = Screen.Home, groupId = group.id, inboxLoaded = true,
-            computer = "dev-server", selfAvatar = photo(8), groups = listOf(group,group2), members = people.associateBy { it.key }, memberList = people,
+            computer = "dev-server", selfAvatar = "portrait:14", groups = listOf(group,group2), members = people.associateBy { it.key }, memberList = people,
             topicId = "topic", dmKey = member.key, newTopicGroup = group.id,
             routes = mapOf("group:g" to route, "topic:topic" to Route(group.id, "topic"), "dm:${member.key}" to Route(member.dmId.orEmpty(), "main")),
             pages = mapOf("group:g" to messages, "topic:topic" to topicMessages, "dm:${member.key}" to dmMessages), convs = convs,
@@ -127,6 +163,26 @@ class NightDesignUiCheck {
         rule.onNodeWithTag("night-task-card").assertIsDisplayed()
         rule.onNodeWithTag("conv-group-g").assertIsDisplayed()
         capture("night-home")
+        val avatarTopics = listOf(
+            "general" to "日常讨论", "investigate" to "接口超时排查", "feature" to "首页布局调整",
+            "bug" to "修复消息重复", "general" to "[定时] 每日检查",
+        ).mapIndexed { i, (kind, title) -> TopicView("sample-$i", "sample-$i", group.id, title, kind = kind) }
+        val pinned = listOf(convs[0], dmConvs[0], convs[3], dmConvs[1]).map { it.copy(pinned = true, hiddenInAll = true) }
+        val sample = initial.copy(
+            convs = avatarTopics.mapIndexed { i, t -> Conversation("topic", t.id, title = t.title,
+                preview = listOf("同步今天的开发进度", "确认超时出现在哪一步", "对齐移动端与桌面端", "复测并记录结果", "查看本次检查结果")[i],
+                time = "09:3${5-i}", channelId = group.id, groupId = group.id, topicRaw = t.rawId) } + pinned,
+            topics = mapOf(group.id to avatarTopics), runtime = RuntimeUiState(),
+        )
+        rule.runOnIdle { state.value = sample }
+        for (tag in listOf("topic-avatar-channels", "topic-avatar-search", "topic-avatar-sparkles", "topic-avatar-bug",
+            "avatar-group-label", "avatar-portrait-12", "avatar-group-icon")) {
+            rule.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+        }
+        capture("avatars-home-dark")
+        rule.runOnIdle { theme.value = ThemeMode.Light }
+        capture("avatars-home-light")
+        rule.runOnIdle { state.value = initial; theme.value = ThemeMode.Dark }
         rule.onNodeWithTag("conv-group-g").performTouchInput { longClick() }
         rule.onNodeWithTag("conv-hide-group-g").assertIsDisplayed()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)

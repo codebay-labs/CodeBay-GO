@@ -525,7 +525,7 @@ func dockWorktreeError(err error) string {
 func (a *App) worktreeGroupChildren(folder projects.Project) []projects.Project {
 	path := filepath.Clean(folder.Path)
 	var children []projects.Project
-	for _, project := range a.projectList {
+	for _, project := range a.activeProjects() {
 		if project.GroupPath == nil || strings.TrimSpace(*project.GroupPath) == "" {
 			continue
 		}

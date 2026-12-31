@@ -42,12 +42,6 @@ func (a *App) copyEntryContent(project projects.Project, rel string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if project.Remote != "" {
-			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
-				a.post(func() { a.dockFinish(t("复制失败：", "Could not copy it: ")+err.Error(), true) })
-				return
-			}
-		}
 		text, err := a.filesForProject(project).Read(ctx, project.Path, rel)
 		a.post(func() {
 			if err != nil {
@@ -150,11 +144,14 @@ func (a *App) copyEntryFile(project projects.Project, rel string) {
 	}()
 }
 
+func (a *App) notifyFileSaved(id, dest string) {
+	a.notifyToast(ui.Toast{ID: id, Title: t("已保存 ", "Saved ") + filepath.Base(dest), Type: "success", Timeout: 3 * time.Second})
+}
+
 // downloadEntry saves one file to a place the user picks. Always pass an
 // absolute DefaultPath and nil Parent so macOS presents a modal save panel
 // instead of hanging SavePanelService on a relative "." directory URL.
 func (a *App) downloadEntry(project projects.Project, rel string) {
-	a.status = t("正在下载…", "Downloading…")
 	go func() {
 		saved, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Title:             t("另存为", "Save As"),
@@ -176,7 +173,7 @@ func (a *App) downloadEntry(project projects.Project, rel string) {
 					a.dockFinish(t("下载失败：", "Could not download it: ")+err.Error(), true)
 					return
 				}
-				a.dockFinish(t("已保存到 ", "Saved to ")+saved, false)
+				a.notifyFileSaved("file-saved", saved)
 			})
 			return
 		}
@@ -208,8 +205,7 @@ func (a *App) downloadEntry(project projects.Project, rel string) {
 				a.notifyToast(ui.Toast{ID: "remote-transfer", Title: t("下载失败", "Download failed"), Description: err.Error(), Type: "error", Timeout: 6 * time.Second})
 				return
 			}
-			a.dockFinish(t("已保存到 ", "Saved to ")+saved, false)
-			a.notifyToast(ui.Toast{ID: "remote-transfer", Title: t("已保存到 ", "Saved to ") + filepath.Base(saved), Type: "success", Timeout: 3 * time.Second})
+			a.notifyFileSaved("remote-transfer", saved)
 		})
 	}()
 }

@@ -787,7 +787,7 @@ func tabOnSurface(tab *Tab, surface string) bool {
 
 // mainTabs are the sessions the main window owns. Its strip, its number chords
 // and its saved list all read this.
-func (a *App) mainTabs() []*Tab {
+func (a *App) allMainTabs() []*Tab {
 	var out []*Tab
 	for _, tab := range a.runs.List() {
 		if tabOnSurface(tab, "main") {
@@ -795,4 +795,27 @@ func (a *App) mainTabs() []*Tab {
 		}
 	}
 	return out
+}
+
+func (a *App) mainTabs() []*Tab {
+	var out []*Tab
+	for _, tab := range a.allMainTabs() {
+		if !a.tabUnavailable(tab) {
+			out = append(out, tab)
+		}
+	}
+	return out
+}
+
+func (a *App) tabUnavailable(tab *Tab) bool {
+	if tab == nil {
+		return false
+	}
+	if a.machineUnavailable(tab.remote) {
+		return true
+	}
+	if project, ok := a.project(tab.ProjectID); ok {
+		return a.machineUnavailable(project.Remote)
+	}
+	return false
 }

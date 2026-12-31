@@ -85,6 +85,14 @@ func gitReposRPCParams(directory string, maxDepth int, custom, ignore []string) 
 // nested checkouts up to git.scanMaxDepth (default 2). The daemon's git.repos
 // scans both local and remote projects.
 func (a *App) wbDiscoverRepos(ctx context.Context, project projects.Project) ([]projects.Project, error) {
+	if !isBackgroundGit(ctx) {
+		return a.wbDiscoverReposFresh(ctx, project)
+	}
+	key := gitReposCacheKey(project.Remote, project.Path, a.gitScanMaxDepth(), project.GitRepos) + "|" + strings.Join(settingsRuleList(a.settingsValues), "\x00")
+	return a.repoDiscovery.do(ctx, key, func() ([]projects.Project, error) { return a.wbDiscoverReposFresh(ctx, project) })
+}
+
+func (a *App) wbDiscoverReposFresh(ctx context.Context, project projects.Project) ([]projects.Project, error) {
 	maxDepth := a.gitScanMaxDepth()
 	ignore := settingsRuleList(a.settingsValues)
 	custom := project.GitRepos
@@ -97,11 +105,12 @@ func (a *App) wbDiscoverRepos(ctx context.Context, project projects.Project) ([]
 		// The cached list answers at once, so a reopened folder does not wait
 		// on a round trip; the live query below replaces it either way.
 		key := gitReposCacheKey(host, project.Path, maxDepth, custom)
-		if raw, ok := a.remoteCache.Get("repos", key); ok {
-			var cached []projects.Project
-			if json.Unmarshal([]byte(raw), &cached) == nil && len(cached) > 0 {
-				go a.refreshRemoteRepos(project, key, maxDepth, custom, ignore)
-				return cached, nil
+		if !isBackgroundGit(ctx) {
+			if raw, ok := a.remoteCache.Get("repos", key); ok {
+				var cached []projects.Project
+				if json.Unmarshal([]byte(raw), &cached) == nil && len(cached) > 0 {
+					return cached, nil
+				}
 			}
 		}
 		found, err := gateway.Repos(ctx, project.Path, maxDepth, custom, ignore)
@@ -161,4 +170,49 @@ func (a *App) refreshRemoteRepos(project projects.Project, key string, maxDepth 
 		list = append(list, projects.Project{ID: project.ID, Name: r.Name, Path: r.Path, Remote: host})
 	}
 	a.putRemoteRepos(key, list)
+}
+
+type repoDiscoveryFlight struct {
+	done  chan struct{}
+	repos []projects.Project
+	err   error
+	at    time.Time
+}
+type repoDiscoveryFlights struct {
+	mu      sync.Mutex
+	entries map[string]*repoDiscoveryFlight
+}
+
+// Merge overlapping discovery from Explorer and Git for the same host/path/options.
+func (f *repoDiscoveryFlights) do(ctx context.Context, key string, fn func() ([]projects.Project, error)) ([]projects.Project, error) {
+	f.mu.Lock()
+	if f.entries == nil {
+		f.entries = map[string]*repoDiscoveryFlight{}
+	}
+	for k, e := range f.entries {
+		if !e.at.IsZero() && time.Since(e.at) > 3*time.Second {
+			delete(f.entries, k)
+		}
+	}
+	if call := f.entries[key]; call != nil {
+		f.mu.Unlock()
+		select {
+		case <-call.done:
+			return append([]projects.Project(nil), call.repos...), call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &repoDiscoveryFlight{done: make(chan struct{})}
+	f.entries[key] = call
+	f.mu.Unlock()
+	call.repos, call.err = fn()
+	f.mu.Lock()
+	call.at = time.Now()
+	if call.err != nil && !hostScanUnavailable(call.err) {
+		delete(f.entries, key)
+	}
+	close(call.done)
+	f.mu.Unlock()
+	return append([]projects.Project(nil), call.repos...), call.err
 }

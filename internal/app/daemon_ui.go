@@ -31,6 +31,7 @@ type daemonRemoteHostStatus struct {
 	Connected    bool   `json:"connected"`
 	Reconnecting bool   `json:"reconnecting,omitempty"`
 	Error        string `json:"error,omitempty"`
+	ErrorReason  string `json:"error_reason,omitempty"`
 }
 
 type daemonSnapshot struct {
@@ -196,7 +197,13 @@ func (a *App) probeLocalDaemonSnapshot(ctx context.Context, socket string) daemo
 				if !s.Connected {
 					hs.Reconnecting = s.Reconnecting || s.Connecting
 					if s.Error != nil || s.Auth.Pending || s.Auth.Declined || s.State == protocol.HostStateFailed {
-						hs.Error = a.hostStatusErrorText(s)
+						if e := hostFailureFromStatus(s); e != nil {
+							hs.Error = e.diagnostic
+							hs.ErrorReason = e.reason
+							if hs.Error == "" {
+								hs.Error = e.reason
+							}
+						}
 					}
 				}
 				hosts = append(hosts, hs)
@@ -721,7 +728,7 @@ func (a *App) daemonPopoverKey() string {
 		return "closed"
 	}
 	remotes, _ := json.Marshal(st.snap.RemoteHosts)
-	return fmt.Sprintf("%t|%t|%t|%t|%s|%s|%t|%t|%t|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%s|%t|%t|%t|%s|%s",
+	return uiLanguage() + "|" + fmt.Sprintf("%t|%t|%t|%t|%s|%s|%t|%t|%t|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%s|%t|%t|%t|%s|%s",
 		st.open, st.loading && !st.snap.Probed, st.restarting, st.confirmRestart,
 		st.statusMsg, st.actionErr,
 		st.snap.Probed, st.snap.Running, st.snap.NeedsRestart,
@@ -922,7 +929,7 @@ func (a *App) daemonPopoverBody(st *daemonUIState) {
 								ui.Text(stateText).Style(style.FontSize(11), style.TextColor(ink), style.FontWeight(500), style.NoShrink(true))
 							})
 							if rh.Error != "" {
-								ui.Text(rh.Error).Style(style.FontSize(11), style.TextColor(p.Muted), style.MaxLines(2), style.Ellipsis("…")).Tooltip(rh.Error)
+								ui.Text(hostErrorReasonText(rh.ErrorReason, rh.Error)).Style(style.FontSize(11), style.TextColor(p.Muted), style.MaxLines(2), style.Ellipsis("…")).Tooltip(hostErrorDetail(rh.ErrorReason, rh.Error))
 							}
 						})
 					}

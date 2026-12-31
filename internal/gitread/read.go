@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -35,7 +36,11 @@ const (
 var ErrNotARepository = errors.New("gitread: not a repository")
 
 // Reader runs the git reads through one executable.
-type Reader struct{ Runner gitx.Runner }
+type Reader struct {
+	Runner gitx.Runner
+	// RemoteFS is used only for discovery; a remote reader never touches local files.
+	RemoteFS RemoteFS
+}
 
 // New returns a Reader, reporting gitx.ErrNotFound when no git exists.
 func New() (*Reader, error) {
@@ -66,12 +71,18 @@ func (r Reader) ReadStatus(ctx context.Context, directory string) (Status, error
 
 	// Counted separately: staged against HEAD, the unstaged remainder against the
 	// index, so a partially staged file has two different counts.
-	staged := r.numstat(ctx, directory, true)
-	worktree := r.numstat(ctx, directory, false)
+	staged, err := r.numstat(ctx, directory, true)
+	if err != nil && r.Runner.Remote != nil {
+		return Status{}, err
+	}
+	worktree, err := r.numstat(ctx, directory, false)
+	if err != nil && r.Runner.Remote != nil {
+		return Status{}, err
+	}
 	for index := range status.Changes {
 		// git prints paths relative to the repository root, never to the directory
 		// it was asked about, so the join uses the root.
-		status.Changes[index] = counted(status.Changes[index], root, staged, worktree)
+		status.Changes[index] = counted(status.Changes[index], root, staged, worktree, r.Runner.Remote != nil)
 	}
 	// Area, then path — plain byte order: paths are machine text, and a list that
 	// reorders itself between two languages is nobody's to learn.
@@ -122,9 +133,13 @@ func (r Reader) RepositoryRoot(ctx context.Context, directory string) (string, e
 // counted attaches line counts to a row from whichever numstat table owns its
 // side, or by reading an untracked file.
 func counted(
-	change FileChange, root string, staged, worktree map[string]NumstatEntry,
+	change FileChange, root string, staged, worktree map[string]NumstatEntry, remote bool,
 ) FileChange {
 	if change.Area == UntrackedArea {
+		// No N+1 remote reads for decoration; unknown counts are not zero.
+		if remote {
+			return change
+		}
 		lines, binary := UntrackedLines(filepath.Join(root, change.Path))
 		change.Added, change.Binary = lines, binary
 		// Both counts stay nil together, so the row shows no numbers rather than a
@@ -149,7 +164,7 @@ func counted(
 
 // numstat is one of the two --numstat tables, keyed by path. Not fatal when it
 // fails: counts are decoration beside the change list.
-func (r Reader) numstat(ctx context.Context, directory string, cached bool) map[string]NumstatEntry {
+func (r Reader) numstat(ctx context.Context, directory string, cached bool) (map[string]NumstatEntry, error) {
 	args := []string{"diff"}
 	if cached {
 		args = append(args, "--cached")
@@ -157,9 +172,9 @@ func (r Reader) numstat(ctx context.Context, directory string, cached bool) map[
 	args = append(args, "--numstat", "-z")
 	output, err := r.Runner.Query(ctx, directory, gitx.TierRead, args...)
 	if err != nil || output.Status != 0 {
-		return nil
+		return nil, err
 	}
-	return ParseNumstat(output.Stdout)
+	return ParseNumstat(output.Stdout), nil
 }
 
 // UntrackedLines counts a file's lines the way git would. lines is nil for a file
@@ -242,7 +257,11 @@ func (r Reader) FilePatchWith(
 		// --no-index compares two paths on disk, so it needs a real one; os.DevNull
 		// is how a new file is spelled, and exit status 1 means they differ — the
 		// normal answer here.
-		args = append(args, os.DevNull, filepath.Join(root, change.Path))
+		if r.Runner.Remote != nil {
+			args = append(args, "/dev/null", path.Join(root, change.Path))
+		} else {
+			args = append(args, os.DevNull, filepath.Join(root, change.Path))
+		}
 	} else {
 		// A rename is asked about by both paths: rename detection pairs a deletion
 		// with an addition, so a pathspec naming only the destination hides the

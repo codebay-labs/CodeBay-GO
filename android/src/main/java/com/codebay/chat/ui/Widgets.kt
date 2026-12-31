@@ -381,25 +381,19 @@ private fun AvatarCore(
     if (type == "topic") {
         val topic = ChatHelpers.topicOf(state, ref)
         val style = ChatFormat.topicKind(topic?.kind ?: "", topic?.title ?: "")
-        if (style.icon == "channels") {
-            NightPortrait(4, modifier.size(size).testTag("topic-avatar-${style.icon}"))
-            return
-        }
-        val tint = when (style.icon) {
-            "bug" -> palette.red
-            "search", "clock" -> palette.warning
-            "sparkles" -> palette.primary
-            else -> palette.text2
+        val (ink, ground) = when (style.icon) {
+            "bug" -> palette.red to palette.redSoft
+            "search" -> palette.warning to palette.warningSoft
+            "sparkles" -> if (palette.dark) Color(0xff94baff) to Color(0xff233249) else Color(0xff235da7) to Color(0xffe3edfb)
+            "clock" -> palette.green to palette.greenSoft
+            else -> palette.text2 to palette.surface2
         }
         Box(
-            modifier = modifier
-                .size(size)
-                .clip(RoundedCornerShape(30))
-                .background(tint.copy(alpha = 0.12f))
+            modifier.size(size).clip(RoundedCornerShape(32)).background(ground)
                 .testTag("topic-avatar-${style.icon}"),
             contentAlignment = Alignment.Center,
         ) {
-            UiIcon(style.icon, size * 0.5f, tint, strokeWidth = 1.9f)
+            UiIcon("topic-${style.icon}", size * 0.57f, ink, strokeWidth = 1.8f)
         }
         return
     }
@@ -421,29 +415,24 @@ private fun AvatarCore(
         )
         else -> modelOverride ?: ChatHelpers.memberOf(state, ref)
     }
-    val key = model.avatar
-    if (key.isEmpty()) {
-        val index = if (type == "self") 8 else if (group) listOf(0, 3, 4)[(ref.hashCode().toUInt() % 3u).toInt()] else listOf(1, 2, 5, 6, 7)[(ref.hashCode().toUInt() % 5u).toInt()]
-        NightPortrait(index, modifier.size(size))
-        return
-    }
+    val key = model.avatar.ifBlank { if (type == "self") "portrait:14" else "" }
     val photo = AvatarLogic.photoBase64(key)
     if (photo != null) {
         val bitmap = remember(photo) { AppAssets.photoBitmap(photo) }
         if (bitmap != null) {
-            AvatarBitmap(bitmap, size, modifier)
+            AvatarBitmap(bitmap, size, modifier.testTag("avatar-photo"))
             return
         }
     }
     AvatarLogic.portraitOrdinal(key)?.let { ordinal ->
         val tile = remember(ordinal) { AppAssets.portraitTile(ordinal) }
         if (tile != null) {
-            AvatarBitmap(tile, size, modifier)
+            AvatarBitmap(tile, size, modifier.testTag("avatar-portrait-${ordinal + 1}"))
             return
         }
     }
     if (!group) {
-        val name = model.name.ifEmpty { model.handle.ifEmpty { "?" } }
+        val name = model.name.trim().ifEmpty { model.handle.trim() }
         val agent = model.agent
         val colorHex = AvatarLogic.paletteColor(AvatarLogic.paletteIndex("$name|$agent"))
         val accent = Color(0xff000000L or colorHex)
@@ -454,7 +443,8 @@ private fun AvatarCore(
                 .size(size)
                 .clip(CircleShape)
                 .background(accent.copy(alpha = 0.14f))
-                .border(1.5.dp, accent.copy(alpha = 0.42f), CircleShape),
+                .border(1.5.dp, accent.copy(alpha = 0.42f), CircleShape)
+                .testTag(if (hasAsset) "avatar-agent-$iconFile" else "avatar-initial"),
             contentAlignment = Alignment.Center,
         ) {
             if (hasAsset) {
@@ -482,24 +472,22 @@ private fun AvatarCore(
         else -> AvatarLogic.paletteColor((hash % AvatarLogic.palette.size.toUInt()).toInt())
     }
     val accent = Color((0xff000000L or colorKey).toInt())
-    val background = if (solid) accent else accent.copy(alpha = 0.12f)
+    val ground = if (palette.dark) palette.surface else Color.White
+    val background = if (solid) accent else if (label) androidx.compose.ui.graphics.lerp(ground, accent, 0.12f) else ground
     val contentColor = if (solid) Color.White else accent
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(background),
+            .background(background)
+            .then(if (solid) Modifier else Modifier.border((size * 0.045f).coerceIn(1.dp, 2.dp), accent, CircleShape))
+            .testTag(if (label) "avatar-group-label" else "avatar-group-icon"),
         contentAlignment = Alignment.Center,
     ) {
         if (label) {
             val (first, second) = AvatarLogic.groupLabel(model.name)
             val fallbackFirst = first.ifEmpty { Loc.t("群", "Group") }
-            val fontSize = when {
-                size >= 58.dp -> 15.sp
-                size >= 44.dp -> 12.sp
-                size >= 32.dp -> 8.sp
-                else -> 13.sp
-            }
+            val fontSize = (size.value * 0.26f).sp
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 AppText(fallbackFirst, color = contentColor, size = fontSize, weight = FontWeight.Bold, lineHeight = fontSize)
                 if (second.isNotEmpty()) {

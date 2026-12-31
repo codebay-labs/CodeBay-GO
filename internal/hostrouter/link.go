@@ -29,11 +29,12 @@ type hostLink struct {
 	onEvent func(host string, attempt uint64, kind string, raw json.RawMessage)
 	onDead  func(host string, link *hostLink)
 
-	callMu sync.Mutex
-	next   atomic.Int64
-	dead   atomic.Bool
-	closed atomic.Bool
-	once   sync.Once
+	callMu   sync.Mutex
+	next     atomic.Int64
+	dead     atomic.Bool
+	closed   atomic.Bool
+	retiring atomic.Bool
+	once     sync.Once
 }
 
 func openHostLink(
@@ -195,12 +196,25 @@ func (l *hostLink) callRaw(method string, params json.RawMessage) (json.RawMessa
 }
 
 func (l *hostLink) callRawWithKey(method string, params json.RawMessage, key string) (json.RawMessage, error) {
+	return l.callRawRetiring(method, params, key, false)
+}
+func (l *hostLink) callRawRetiring(method string, params json.RawMessage, key string, retirement bool) (json.RawMessage, error) {
+	return l.callRawContext(context.Background(), method, params, key, retirement)
+}
+func (l *hostLink) callRawContext(ctx context.Context, method string, params json.RawMessage, key string, retirement bool) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l.callMu.Lock()
 	defer l.callMu.Unlock()
+	// A canceled request which waited behind another RPC must never reach SSH.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l.connMu.Lock()
 	conn := l.call
 	l.connMu.Unlock()
-	if conn == nil || l.closed.Load() {
+	if conn == nil || l.closed.Load() || (l.retiring.Load() && !retirement) {
 		return nil, errors.New("remote daemon link is closed")
 	}
 	id := fmt.Sprintf("drem-%d", l.next.Add(1))
@@ -209,7 +223,14 @@ func (l *hostLink) callRawWithKey(method string, params json.RawMessage, key str
 		Method         string          `json:"method"`
 		Params         json.RawMessage `json:"params,omitempty"`
 		IdempotencyKey string          `json:"idempotency_key,omitempty"`
+		TimeoutMS      int64           `json:"timeout_ms,omitempty"`
 	}{ID: id, Method: method, Params: params, IdempotencyKey: key}
+	if deadline, ok := ctx.Deadline(); ok {
+		req.TimeoutMS = time.Until(deadline).Milliseconds()
+		if req.TimeoutMS < 1 {
+			return nil, context.DeadlineExceeded
+		}
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err

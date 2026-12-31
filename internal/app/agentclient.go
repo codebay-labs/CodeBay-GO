@@ -61,9 +61,9 @@ func (c *agentClient) callRPCIdem(method string, params any, out any) error {
 // setOnResync runs fn when the control stream could not replay events
 // incrementally (daemon restart or buffer overflow), so the window can refetch
 // its snapshot instead of trusting a stale cache.
-func (c *agentClient) setOnResync(fn func()) {
+func (c *agentClient) setOnResync(fn func(instanceChanged bool)) {
 	if c == nil || c.ControlClient == nil || fn == nil {
 		return
 	}
-	c.ControlClient.SetOnResync(func(client.ResyncInfo) { fn() })
+	c.ControlClient.SetOnResync(func(info client.ResyncInfo) { fn(info.Reason == "instance_changed") })
 }

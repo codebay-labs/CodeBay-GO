@@ -90,6 +90,9 @@ type App struct {
 	editorExpanded  bool
 	editorCollapsed bool
 	workspaces      map[string]workspace.State
+	workspaceWriter workspaceSaveQueue
+	gitScanLimits   gitScanLimiter
+	repoDiscovery   repoDiscoveryFlights
 	readerSets      map[string]*readerSet
 	// tabsStrips is the last tab snapshot the daemon returned; persistTabs
 	// diffs against it and tabs.changed keeps it fresh.
@@ -174,8 +177,9 @@ type App struct {
 	homeComposerThumbs map[string]ui.ImageSource
 	// remotes are the server daemons this window talks to over SSH tunnels,
 	// keyed by the project's Remote destination.
-	remotes   map[string]*remoteBackend
-	remotesMu sync.Mutex
+	remotes     map[string]*remoteBackend
+	remotesMu   sync.Mutex
+	remoteEpoch uint64
 	// agentPulseActive mirrors whether any agent tab needs the 250ms spinner
 	// ticker, so idle windows never wake the main thread four times a second.
 	agentPulseActive atomic.Bool
@@ -793,11 +797,15 @@ func (a *App) useDaemon() {
 			})
 			// After an instance change or a buffer overflow the snapshot must be
 			// reloaded and the channel view restored from the new daemon.
-			client.setOnResync(func() {
+			client.setOnResync(func(instanceChanged bool) {
 				a.post(func() {
-					a.reloadAsync(func() { go a.probeDaemonChannels(client) })
+					if instanceChanged {
+						a.resetRemoteHostMirrors()
+					}
+					a.reloadAsync(func() { go a.probeDaemonChannels(client); a.syncHostStates() })
 				})
 			})
+			a.resetRemoteHostMirrors()
 			a.agentRPC = client
 			go a.sweepStaleAgentSessions(client)
 			go a.probeDaemonChannels(client)
@@ -1031,9 +1039,7 @@ func (a *App) reloadAsync(onDone func()) {
 // finishReload applies the window-level state that follows a snapshot.
 func (a *App) finishReload() {
 	a.clearDaemonUnavailable()
-	if a.activeProject == "" && len(a.projectList) > 0 {
-		a.activeProject = a.projectList[0].ID
-	}
+	a.reconcileActiveProject()
 	if !a.started {
 		a.started = true
 		a.applyStartupSettings()
@@ -1197,11 +1203,13 @@ func (a *App) applyLocalEventAsync(ev protocol.Event) {
 			list := out.Projects
 			apply = func() {
 				a.applyProjectsList(list)
-				if a.activeProject == "" && len(a.projectList) > 0 {
-					a.activeProject = a.projectList[0].ID
-				}
+				a.reconcileActiveProject()
 			}
 		case protocol.EventWorkspaceChanged:
+			revision, busy := a.workspaceWriter.version()
+			if busy {
+				return
+			}
 			var out localWorkspaceResult
 			if err := call(ctx, protocol.MethodWorkspaceGet, map[string]any{}, &out); err != nil {
 				a.post(func() { a.err = err.Error() })
@@ -1211,7 +1219,11 @@ func (a *App) applyLocalEventAsync(ev protocol.Event) {
 			if states == nil {
 				states = workspace.States{}
 			}
-			apply = func() { a.workspaces = states }
+			apply = func() {
+				if a.workspaceWriter.current(revision) {
+					a.workspaces = states
+				}
+			}
 		case protocol.EventTabsChanged:
 			var out localTabsResult
 			if err := call(ctx, protocol.MethodTabsList, map[string]any{}, &out); err != nil {
@@ -1291,7 +1303,7 @@ func (a *App) dropBlankTabs() {
 func (a *App) applyStartupSettings() {
 	if settingsString(a.settingsValues, "launchBehavior") == "restoreLastProject" {
 		if id := settingsString(a.settingsValues, "lastProjectID"); id != "" {
-			if _, ok := a.project(id); ok {
+			if project, ok := a.project(id); ok && !a.machineUnavailable(project.Remote) {
 				a.activeProject = id
 			}
 		}
@@ -1371,7 +1383,7 @@ func (a *App) enableAgents(kinds []string) {
 // persistTabsIfChanged writes the open tabs when they differ from what was
 // last written, so a switch is remembered without a write every second.
 func (a *App) persistTabsIfChanged() {
-	list := a.mainTabs()
+	list := a.allMainTabs()
 	var b strings.Builder
 	for _, tab := range list {
 		fmt.Fprintf(&b, "%s|%s|%s|%s|%t|%s;", tab.ID, tab.ProjectID, tab.WorkspacePath, tab.SessionID, tab.IsAgent(), tab.agentSession)
@@ -1594,6 +1606,9 @@ func (a *App) toggleProject(id string) {
 }
 
 func (a *App) loadSessions(projectID string) {
+	if p, ok := a.project(projectID); ok && a.machineUnavailable(p.Remote) {
+		return
+	}
 	if a.loading == nil {
 		a.loading = map[string]bool{}
 	}
@@ -1603,15 +1618,28 @@ func (a *App) loadSessions(projectID string) {
 	if p, ok := a.project(projectID); ok && p.Remote != "" {
 		// The cached history shows at once; the scan below refreshes it.
 		if a.remoteCache != nil {
-			if raw, ok := a.remoteCache.Get("sessions", projectID); ok {
+			if raw, ok := a.remoteCache.Peek("sessions", projectID); ok {
 				var cached []agentsession.AgentSession
 				if json.Unmarshal([]byte(raw), &cached) == nil && a.sessions[projectID] == nil {
 					a.sessions[projectID] = cached
 				}
 			}
 		}
+		hydrate := a.sessions[projectID] == nil
 		a.loading[projectID] = true
 		go func() {
+			if hydrate {
+				if raw, ok := a.remoteCache.Get("sessions", projectID); ok {
+					var cached []agentsession.AgentSession
+					if json.Unmarshal([]byte(raw), &cached) == nil {
+						a.post(func() {
+							if a.loading[projectID] && a.sessions[projectID] == nil {
+								a.sessions[projectID] = cached
+							}
+						})
+					}
+				}
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			var list []agentsession.AgentSession
@@ -1730,6 +1758,9 @@ func (a *App) runningTabForSession(projectID, sessionID string) *Tab {
 }
 
 func (a *App) openSession(p projects.Project, s agentsession.AgentSession) {
+	if a.machineUnavailable(p.Remote) {
+		return
+	}
 	a.revealSession(p.ID)
 	// One transcript never runs twice: a conversation already live in a tab is
 	// that tab, so asking for it again focuses it instead of starting a second

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -200,6 +201,16 @@ func (r *Registry) Handle(ctx context.Context, payload []byte) (out []byte) {
 	if !ok {
 		return protocol.EncodeResponse(req.ID, nil,
 			protocol.Errorf(protocol.CodeMethodNotFound, "unknown method %q", req.Method))
+	}
+	// A client deadline follows requests through the local/remote daemon.
+	if req.TimeoutMS > 0 {
+		ms := req.TimeoutMS
+		if ms > 10*60*1000 {
+			ms = 10 * 60 * 1000
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+		defer cancel()
 	}
 	ctx = context.WithValue(ctx, methodContextKey{}, req.Method)
 	ctx = context.WithValue(ctx, requestIDContextKey{}, req.ID)

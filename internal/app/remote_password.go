@@ -41,11 +41,17 @@ func (a *App) remotePasswordDraft(host string) *string {
 	return &st.pwDraft
 }
 
+func localizedPasswordError(message string) string {
+	if message == "密码错误，请重试。" || message == "Incorrect password. Retry." {
+		return t("密码错误，请重试。", "Incorrect password. Retry.")
+	}
+	return message
+}
 func (a *App) remotePasswordError(host string) string {
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
 	if st := a.remoteStates[host]; st != nil {
-		return st.pwErr
+		return localizedPasswordError(st.pwErr)
 	}
 	return ""
 }
@@ -119,7 +125,7 @@ func (a *App) submitRemotePassword(host, password string) {
 			st.askPassword = false
 			st.challengeID = ""
 			st.pwErr = ""
-			st.err = a.hostConnectErrorText(err)
+			st.setHostFailure(hostFailureFromError(err))
 			if a.pwModalHost == host {
 				a.pwModalHost = ""
 			}
@@ -127,7 +133,7 @@ func (a *App) submitRemotePassword(host, password string) {
 		case status.Error != nil && status.Error.Reason == "auth_failed":
 			st.askPassword = true
 			st.declined = false
-			st.err = errSSHPasswordPending.Error()
+			st.setHostFailure(&hostFailure{reason: "auth_required"})
 			st.pwErr = t("密码错误，请重试。", "Incorrect password. Retry.")
 			if a.pwModalHost == "" || a.pwModalHost == host {
 				a.pwModalHost = host
@@ -139,7 +145,7 @@ func (a *App) submitRemotePassword(host, password string) {
 			if status.Auth.ChallengeID != "" {
 				st.challengeID = status.Auth.ChallengeID
 			}
-			st.err = errSSHPasswordPending.Error()
+			st.setHostFailure(&hostFailure{reason: "auth_required"})
 			if a.pwModalHost == "" || a.pwModalHost == host {
 				a.pwModalHost = host
 			}
@@ -151,8 +157,8 @@ func (a *App) submitRemotePassword(host, password string) {
 			st.pwErr = ""
 			st.declined = false
 			st.connecting = !status.Connected
-			st.err = ""
-			st.frac, st.step = 0, ""
+			st.setHostFailure(nil)
+			st.setHostProgress(protocol.HostProgress{})
 			if a.pwModalHost == host {
 				a.pwModalHost = ""
 			}
@@ -171,6 +177,7 @@ func (a *App) submitRemotePassword(host, password string) {
 // explicit connect/retry clears the declined state.
 func (a *App) cancelRemotePassword(host string) {
 	a.remotesMu.Lock()
+	epoch := a.remoteEpoch
 	challenge := ""
 	if st := a.remoteStates[host]; st != nil {
 		challenge = st.challengeID
@@ -180,8 +187,8 @@ func (a *App) cancelRemotePassword(host string) {
 		st.pwSubmitting = false
 		st.connecting = false
 		st.declined = true
-		st.err = hostErrorReasonText("auth_cancelled", "")
-		st.frac, st.step = 0, ""
+		st.setHostFailure(&hostFailure{reason: "auth_cancelled"})
+		st.setHostProgress(protocol.HostProgress{})
 	}
 	if a.pwModalHost == host {
 		a.pwModalHost = ""
@@ -200,7 +207,7 @@ func (a *App) cancelRemotePassword(host string) {
 			Host:        host,
 			ChallengeID: challenge,
 		}, &status); err == nil {
-			a.mirrorHostStatus(host, status)
+			a.mirrorHostStatusEpoch(host, status, &epoch)
 		}
 	}()
 }
@@ -224,7 +231,7 @@ func (a *App) remotePasswordKey() string {
 			} else {
 				b.WriteString("|idle|")
 			}
-			b.WriteString(st.challengeID + "|" + st.pwErr + "|")
+			b.WriteString(st.challengeID + "|" + localizedPasswordError(st.pwErr) + "|")
 			if st.pwSubmitting {
 				b.WriteString("1")
 			} else {

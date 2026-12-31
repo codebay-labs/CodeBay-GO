@@ -34,3 +34,9 @@
 | [028](028-mobile-duplex-rpc.md) | 移动端长连接阻塞与 TLS 并发写入风险 | `chatbridge`、`android`、`daemon` | `v2.go`、`RelayE2ee.kt`、`RpcSocket.kt` | 业务调用有界并发，数据帧单写，TLS 记录生成与发送串行，换线保留逻辑写入键 |
 | [029](029-member-editor-background-remount.md) | 后台刷新关闭成员头像与权限菜单 | `mygo-ui`、`channels-hub`、`ci-flaky` | `internal/app` | 通知序号仅唤醒而不作为成员编辑器结构身份，局部字段按真实变化更新；测试夹具补齐 daemon Agent RPC |
 | [030](030-daemon-data-owner-upgrade.md) | 跨版本 Daemon 重复打开同一数据目录 | `daemon-core`、`sqlite`、`mygo-ui`、`upgrade` | `internal/app`、`internal/daemoncmd`、`internal/lock` | 锁绑定数据目录而非 socket，兼容历史锁；旧服务忙或身份未知时安全阻塞，不自动创建第二 writer 或停旧任务 |
+| [031](031-context-mitm-http-framing.md) | 内置上下文 MITM 导致 Codex workspace discovery 失败 | `acp-lifecycle`、`ssh-remote` | `internal/contextengine`、`internal/contextlaunch`、`internal/acpservice` | TLS 正确分帧，控制面原样转发、鉴权及目的地隔离，窗口以真实执行端为准 |
+| [032](032-remote-host-lifecycle.md) | 已移除 SSH 主机被历史档案重新注册 | `ssh-remote`、`acp-lifecycle` | `internal/hostrouter`、`internal/app`、`internal/daemoncmd` | 明确注册才可执行，撤销推进 attempt，停用保留历史，远端停止仅已证所有权，不误停共享 daemon |
+| [033](033-cold-workspace-reconnect-storm.md) | Git/Explorer 冷启动卡顿与 SSH 重连风暴 | `mygo-ui`、`ssh-remote`、`git` | `internal/app`、`internal/hostrouter`、`internal/rpc` | 异步缓存及工作区保存，每主机有界后台请求、单 flight 退避、截止时间，真实进度与合并任务栏 |
+| [034](034-ssh-read-data-plane.md) | 基础文件/Git 读取被远端 daemon 部署阻塞 | `ssh-remote`、`git`、`mygo-ui` | `internal/hostrouter`、`internal/files`、`internal/gitapi`、`internal/app` | 本机授权、共享 SSH 连接、闭集只读分流，有界取消；写入与运行态单一 daemon 协调 |
+| [035](035-ssh-checking-stale-clock.md) | SSH checking 耗时不增长及控制通道失败 | `ssh-remote`、`mygo-ui` | `internal/hostrouter`、`internal/app` | 真实 attempt 时间和实例 epoch、终态过滤；SSH master 活性不等于 channel 可用，单次有界探测保留诊断 |
+| [036](036-component-upload-failure-and-budget.md) | 远端组件校验失败被误判为需要重传 | `ssh-remote` | `internal/hostrouter`、`internal/app` | hash异常不上传、单次上传后验证、独立有界升级预算与准确进度 |

@@ -481,3 +481,61 @@ func TestFilePreviewRemoteMatchesSenderIDBeforeHandle(t *testing.T) {
 		t.Fatalf("unexpected roots: %q", roots)
 	}
 }
+
+func TestFilePreviewDesktopMessageDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	store, err := channels.Open(filepath.Join(home, "chat.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ch, err := store.CreateChannel(channels.Channel{ProjectKey: "demo", Name: "team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(home, "workspace")
+	member, err := store.AddMember(channels.Member{ChannelID: ch.ID, Handle: "dev", AgentKind: "codex", Enabled: true, WorkDir: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "skills/example/SKILL.md"
+	const base = ".example/plugins/cache/my-app/"
+	writePreviewFixture(t, workspace, "guide.md", "workspace")
+	writePreviewFixture(t, home, base+"1.0.3-old/"+path, "old")
+	writePreviewFixture(t, home, base+"1.0.6-abc123/"+path, "# Current")
+	svc := &Service{store: store}
+	preview := func(kind protocol.CallerKind, body, requested string) (string, error) {
+		msg, err := store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: ch.Topics[0].ID, SenderType: channels.SenderMember, SenderID: member.ID, Text: body, Status: channels.MessageDone})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(map[string]any{"channel_id": ch.ID, "message_id": msg.ID, "path": requested})
+		ctx := protocol.WithCaller(context.Background(), &protocol.CallerContext{Kind: kind})
+		out, err := svc.filePreview(ctx, raw)
+		if err != nil {
+			return "", err
+		}
+		return out.(files.Preview).Text, nil
+	}
+	body := "- **缓存**（`~/" + base + "1.0.6-abc…/`）\n  - `guide.md`\n  - `" + path + "` → 文档\n- **其他**（`~/other/`）"
+	for _, text := range []string{body, strings.Replace(body, "…", "...", 1), strings.Replace(body, "…", "123", 1)} {
+		if got, err := preview(protocol.CallerLocalIPC, text, path); err != nil || got != "# Current" {
+			t.Fatalf("context preview %q: %v", got, err)
+		}
+	}
+	if _, err := preview(protocol.CallerPairedDevice, body, path); err == nil {
+		t.Fatal("paired device escaped workspace")
+	}
+	if _, err := preview(protocol.CallerLocalIPC, strings.Replace(body, "  - `"+path, "- `"+path, 1), path); err == nil {
+		t.Fatal("sibling inherited unrelated directory")
+	}
+	if _, err := preview(protocol.CallerLocalIPC, body, "../chat.sqlite"); err == nil {
+		t.Fatal("unexpected traversal")
+	}
+	writePreviewFixture(t, home, base+"1.0.6-abc456/"+path, "other")
+	if _, err := preview(protocol.CallerLocalIPC, body, path); protocolCode(err) != protocol.CodeConflict {
+		t.Fatal("ambiguous version selected")
+	}
+}

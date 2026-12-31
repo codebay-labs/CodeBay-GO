@@ -95,11 +95,3 @@ internal fun NightRailChip(label: String, onClick: () -> Unit, modifier: Modifie
         AppText(label, size = 12.sp, color = p.text, weight = FontWeight.SemiBold)
     }
 }
-
-/** Original night prototype's geometric fallback avatars; explicit user avatars are never replaced. */
-internal val nightPortraits = listOf(com.codebay.chat.R.drawable.night_avatar_0, com.codebay.chat.R.drawable.night_avatar_1, com.codebay.chat.R.drawable.night_avatar_2, com.codebay.chat.R.drawable.night_avatar_3, com.codebay.chat.R.drawable.night_avatar_4, com.codebay.chat.R.drawable.night_avatar_5, com.codebay.chat.R.drawable.night_avatar_6, com.codebay.chat.R.drawable.night_avatar_7, com.codebay.chat.R.drawable.night_avatar_8)
-
-@Composable
-internal fun NightPortrait(index: Int, modifier: Modifier = Modifier) {
-    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(nightPortraits[index.coerceIn(nightPortraits.indices)]), contentDescription = null, modifier = modifier.clip(CircleShape))
-}

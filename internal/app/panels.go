@@ -42,8 +42,12 @@ type panelData struct {
 	lazyGeneration uint64
 	// fullBusy guards the single whole-tree fetch the picker and @ mentions
 	// need, which match across every folder at once.
-	fullBusy bool
-	err      string
+	fullBusy    bool
+	fullRetryAt time.Time
+	err         string
+	errReason   string
+	retryAt     time.Time
+	fullVersion uint64
 }
 
 func (a *App) panelsFor(projectID string) *panelData {
@@ -71,73 +75,114 @@ type cachePanel struct {
 }
 
 func (a *App) ensurePanels(project projects.Project) {
-	data := a.panelsFor(project.ID)
-	if data.loading || (data.loaded && !data.cached) {
+	if a.machineUnavailable(project.Remote) {
 		return
 	}
-	// Stale-while-revalidate: the cached tree and git facts show at once,
-	// the goroutine below replaces them with the server's current answer.
-	if !data.loaded && project.Remote != "" {
-		if raw, ok := a.remoteCache.Get("panels", project.ID); ok {
-			var cp cachePanel
-			if json.Unmarshal([]byte(raw), &cp) == nil {
-				var lazy map[string][]files.Entry
-				if cp.RootEntries != nil {
-					lazy = map[string][]files.Entry{"": cp.RootEntries}
-					for dir, open := range a.openDirs {
-						if !open || dir == "" {
-							continue
+	data := a.panelsFor(project.ID)
+	if data.loading {
+		return
+	}
+	if data.err != "" && (project.Remote == "" || a.remoteBackendFor(project.Remote) == nil || time.Now().Before(data.retryAt)) {
+		return
+	}
+	if data.loaded && !data.cached && data.err == "" {
+		return
+	}
+	// Snapshot UI-owned data, then hydrate the cache and contact the executor off the window thread.
+	hydrate := !data.loaded && project.Remote != ""
+	data.loading = true
+	children := a.worktreeGroupChildren(project)
+	opened := make([]string, 0, len(a.openDirs))
+	for dir, open := range a.openDirs {
+		if open && dir != "" {
+			opened = append(opened, dir)
+		}
+	}
+	go func(children []projects.Project) {
+		if hydrate {
+			if raw, ok := a.remoteCache.Get("panels", project.ID); ok {
+				var cp cachePanel
+				if json.Unmarshal([]byte(raw), &cp) == nil {
+					lazy := map[string][]files.Entry{}
+					if cp.RootEntries != nil {
+						lazy[""] = cp.RootEntries
+					}
+					// Root first. Expanded/cached children remain independently lazy;
+					// a slow cache key must not hold the top-level explorer hostage.
+					result := panelData{loading: true, loaded: true, cached: true, root: cp.Root, branch: cp.Branch, changes: cp.Changes, worktrees: cp.Worktrees, repos: cp.Repos, repoBranches: cp.RepoBranches, lazy: lazy}
+					a.post(func() {
+						if a.panels[project.ID] != data || !data.loading {
+							return
 						}
-						if dRaw, dOk := a.remoteCache.Get("dir", project.ID+":"+dir); dOk {
+						stale := data.stale
+						generation := data.lazyGeneration
+						*data = result
+						data.stale = stale
+						data.lazyGeneration = generation
+					})
+					for _, dir := range opened {
+						if raw, ok := a.remoteCache.Peek("dir", project.ID+":"+dir); ok {
 							var entries []files.Entry
-							if json.Unmarshal([]byte(dRaw), &entries) == nil {
-								lazy[dir] = entries
+							if json.Unmarshal([]byte(raw), &entries) == nil {
+								a.post(func() {
+									if a.panels[project.ID] == data && data.loading && data.lazy[dir] == nil {
+										data.lazy[dir] = entries
+									}
+								})
 							}
 						}
 					}
-				}
-				var cachedFiles []string
-				if fRaw, fOk := a.remoteCache.Get("files_list", project.ID); fOk {
-					_ = json.Unmarshal([]byte(fRaw), &cachedFiles)
-				}
-				// Keep the existing pointer: mounted file views hold it.
-				*data = panelData{
-					loading: true, loaded: true, cached: true,
-					root: cp.Root, branch: cp.Branch, changes: cp.Changes,
-					worktrees: cp.Worktrees, repos: cp.Repos,
-					repoBranches: cp.RepoBranches,
-					lazy:         lazy,
-					files:        cachedFiles,
+					if raw, ok := a.remoteCache.Peek("files_list", project.ID); ok {
+						var cached []string
+						if json.Unmarshal([]byte(raw), &cached) == nil {
+							a.post(func() {
+								if a.panels[project.ID] == data && data.loading {
+									data.files = cached
+									data.fullVersion++
+								}
+							})
+						}
+					}
 				}
 			}
 		}
-	}
-	data.loading = true
-	// Read on the main thread: the project list is only safe to touch here.
-	children := a.worktreeGroupChildren(project)
-	go func(children []projects.Project) {
-		if project.Remote != "" {
-			if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
-				a.post(func() {
-					data.loading = false
-					data.err = err.Error()
-				})
-				return
-			}
-		}
-		// The backend must exist before the service is picked: asking first
-		// handed the reader an empty transport on the very first open.
+		// File browsing uses the daemon-owned SSH data plane; remote execution readiness is independent.
 		filesService := a.filesForProject(project)
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(backgroundGit(context.Background()), 20*time.Second)
 		defer cancel()
-
 		result := &panelData{loaded: true}
 		// One level at a time for both local and remote projects: large
 		// multi-repo workspaces never get truncated and empty dirs stay visible.
 		if entries, err := filesService.ListDir(ctx, project.Path, ""); err == nil {
 			result.lazy = map[string][]files.Entry{"": entries}
+			a.post(func() {
+				if a.panels[project.ID] != data || !data.loading {
+					return
+				}
+				if data.lazy == nil {
+					data.lazy = map[string][]files.Entry{}
+				}
+				data.lazy[""] = entries
+				data.loaded = true
+				data.lazyGeneration++
+			})
 		} else {
 			result.err = err.Error()
+			if project.Remote != "" {
+				result.errReason = hostOperationReason(err)
+			}
+		}
+		if result.err != "" {
+			a.post(func() {
+				if a.panels[project.ID] == data {
+					data.loading = false
+					data.loaded = true
+					data.retryAt = time.Now().Add(15 * time.Second)
+					data.err = result.err
+					data.errReason = result.errReason
+				}
+			})
+			return
 		}
 		gateway := a.gitForProject(project)
 		if status, err := gateway.ReadStatus(ctx, project.Path); err == nil {
@@ -168,14 +213,32 @@ func (a *App) ensurePanels(project projects.Project) {
 		if repos, derr := a.wbDiscoverRepos(ctx, project); derr == nil {
 			var mu sync.Mutex
 			var wg sync.WaitGroup
+			failed := false
 			branches := map[string]string{}
+			sem := make(chan struct{}, 4)
 			for _, rp := range repos {
 				wg.Add(1)
 				go func(rp projects.Project) {
 					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+					case <-ctx.Done():
+						return
+					}
+					defer func() { <-sem }()
+					mu.Lock()
+					stop := failed
+					mu.Unlock()
+					if stop {
+						return
+					}
 					if st, serr := a.gitForProject(rp).ReadStatus(ctx, rp.Path); serr == nil {
 						mu.Lock()
 						branches[filepath.Clean(rp.Path)] = st.Branch
+						mu.Unlock()
+					} else if hostScanUnavailable(serr) {
+						mu.Lock()
+						failed = true
 						mu.Unlock()
 					}
 				}(rp)
@@ -194,6 +257,9 @@ func (a *App) ensurePanels(project projects.Project) {
 			}
 		}
 		a.post(func() {
+			if a.panels[project.ID] != data {
+				return
+			}
 			// Open folders keep their old rows while the fresh levels ship: the
 			// swap carries them over, then re-fetches each in the background.
 			// openDirs is app-wide, so only levels this project already holds
@@ -209,6 +275,10 @@ func (a *App) ensurePanels(project projects.Project) {
 			stale := old != nil && old.stale
 			// Replace the contents in place: mounted views bind to this pointer.
 			result.lazyGeneration = data.lazyGeneration + 1
+			result.files = data.files
+			result.fullVersion = data.fullVersion
+			result.fullBusy = data.fullBusy
+			result.fullRetryAt = data.fullRetryAt
 			*data = *result
 			for dir := range data.lazy {
 				if dir != "" {
@@ -236,6 +306,9 @@ func (a *App) refreshPanels(project projects.Project) {
 	if data.loaded {
 		data.cached = true
 	}
+	data.err = ""
+	data.errReason = ""
+	data.retryAt = time.Time{}
 	a.ensurePanels(project)
 }
 
@@ -243,19 +316,9 @@ func (a *App) refreshPanels(project projects.Project) {
 // for a live tunnel in the background: the browse never waits on a reconnect,
 // and a recovered tunnel earns one more silent reload.
 func (a *App) refreshRemoteExplorer(project projects.Project) {
+	// ensurePanels owns the single cache/connection/tree load. Do not start a
+	// second connection and refresh behind the same explicit action.
 	a.refreshPanels(project)
-	if project.Remote == "" {
-		return
-	}
-	go func() {
-		if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
-			if err != errSSHPasswordPending {
-				a.post(func() { a.status = err.Error() })
-			}
-			return
-		}
-		a.post(func() { a.refreshPanels(project) })
-	}()
 }
 
 // ensureLazyDir fetches one directory level once, when a folder opens.
@@ -264,17 +327,7 @@ func (a *App) ensureLazyDir(project projects.Project, data *panelData, dir strin
 	if data.lazy[dir] != nil || data.lazyBusy[dir] {
 		return
 	}
-	if project.Remote != "" && dir != "" {
-		if raw, ok := a.remoteCache.Get("dir", project.ID+":"+dir); ok {
-			var entries []files.Entry
-			if json.Unmarshal([]byte(raw), &entries) == nil {
-				if data.lazy == nil {
-					data.lazy = map[string][]files.Entry{}
-				}
-				data.lazy[dir] = entries
-			}
-		}
-	}
+
 	a.fetchLazyDir(project, data, dir)
 }
 
@@ -287,15 +340,24 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 	generation := data.lazyGeneration
 	data.lazyBusy[dir] = true
 	go func() {
+		if project.Remote != "" && dir != "" {
+			if raw, ok := a.remoteCache.Get("dir", project.ID+":"+dir); ok {
+				var cached []files.Entry
+				if json.Unmarshal([]byte(raw), &cached) == nil {
+					a.post(func() {
+						if generation == data.lazyGeneration && a.panels[project.ID] == data && data.lazy[dir] == nil {
+							if data.lazy == nil {
+								data.lazy = map[string][]files.Entry{}
+							}
+							data.lazy[dir] = cached
+						}
+					})
+				}
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		var entries []files.Entry
-		var err error
-		if project.Remote == "" {
-			entries, err = a.filesForProject(project).ListDir(ctx, project.Path, dir)
-		} else if _, err = a.ensureRemoteBackend(project.Remote); err == nil {
-			entries, err = a.filesForProject(project).ListDir(ctx, project.Path, dir)
-		}
+		entries, err := a.filesForProject(project).ListDir(ctx, project.Path, dir)
 		if err != nil {
 			entries = nil
 		} else if project.Remote != "" {
@@ -305,7 +367,7 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 		}
 		a.post(func() {
 			// A panel refresh replaces both maps while a request can still be in flight.
-			if generation != data.lazyGeneration {
+			if generation != data.lazyGeneration || a.panels[project.ID] != data {
 				return
 			}
 			delete(data.lazyBusy, dir)
@@ -313,6 +375,9 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 				data.lazy = map[string][]files.Entry{}
 			}
 			if entries == nil {
+				if data.lazy[dir] != nil {
+					return
+				}
 				entries = []files.Entry{}
 			}
 			data.lazy[dir] = entries
@@ -325,32 +390,65 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 // The loading guard lets a silent refresh finish first: the picker waits one
 // reload rather than racing it, and retries on the next frame.
 func (a *App) ensureFullFiles(project projects.Project, data *panelData) {
-	if data.files != nil || data.fullBusy || data.loading {
+	if data.files != nil || data.fullBusy || time.Now().Before(data.fullRetryAt) {
 		return
 	}
-	if project.Remote != "" {
-		if raw, ok := a.remoteCache.Get("files_list", project.ID); ok {
-			var cached []string
-			if json.Unmarshal([]byte(raw), &cached) == nil && len(cached) > 0 {
-				data.files = cached
-			}
-		}
-	}
+
 	data.fullBusy = true
 	go func() {
+		if project.Remote != "" {
+			if raw, ok := a.remoteCache.Get("files_list", project.ID); ok {
+				var cached []string
+				if json.Unmarshal([]byte(raw), &cached) == nil && len(cached) > 0 {
+					a.post(func() {
+						if a.panels[project.ID] == data && data.files == nil {
+							data.files = cached
+							data.fullVersion++
+						}
+					})
+				}
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		tree, err := a.filesForProject(project).List(ctx, project.Path)
+		var tree files.Tree
+		var err error
+		if project.Remote != "" {
+			_, err = a.ensureRemoteBackendContext(ctx, project.Remote)
+		}
+		if err == nil {
+			tree, err = a.filesForProject(project).List(ctx, project.Path)
+		}
 		if err == nil && project.Remote != "" {
 			if raw, mErr := json.Marshal(tree.Paths); mErr == nil {
 				a.remoteCache.Put("files_list", project.ID, string(raw))
 			}
 		}
 		a.post(func() {
+			if a.panels[project.ID] != data {
+				return
+			}
 			data.fullBusy = false
 			if err == nil {
 				data.files = tree.Paths
+				data.fullVersion++
+				data.fullRetryAt = time.Time{}
+			} else {
+				data.fullRetryAt = time.Now().Add(15 * time.Second)
 			}
 		})
 	}()
+}
+
+func (data *panelData) errorSummary() string {
+	if data.errReason != "" {
+		return hostErrorReasonText(data.errReason, data.err)
+	}
+	return data.err
+}
+func (data *panelData) errorDetail() string {
+	if data.errReason != "" {
+		return hostErrorDetail(data.errReason, data.err)
+	}
+	return data.err
 }

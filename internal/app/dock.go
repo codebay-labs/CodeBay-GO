@@ -205,7 +205,7 @@ func (a *App) dockBodyKey() string {
 		fmt.Fprintf(&b, "branch:%p:%s:%t:%s:%d|", br, br.name, br.loading, br.err, len(br.commits))
 	}
 	if data, ok := a.panels[a.activeProject]; ok && data != nil {
-		fmt.Fprintf(&b, "panel:%p:%t:%s:%s:%d:%d:%d:%s|", data, data.loading, data.root, data.branch, len(data.changes), len(data.worktrees), len(data.repos), data.err)
+		fmt.Fprintf(&b, "panel:%p:%t:%s:%s:%d:%d:%d:%s|", data, data.loading, data.root, data.branch, len(data.changes), len(data.worktrees), len(data.repos), data.errorDetail())
 	}
 	for _, p := range a.dockSt().branches {
 		if p != nil {
@@ -1034,7 +1034,7 @@ func (a *App) fileRows(project projects.Project, data *panelData) {
 		if !a.pickSt().open {
 			hits = strings.Join(a.fileHits, "\x00")
 		}
-		return fmt.Sprintf("%p|%t|%t|%t|%d|%s|%s|%s|%s", data, a.pickSt().open, data.loading, data.lazy != nil, data.lazyGeneration, data.root, a.fileQuery, strings.Join(data.files, "\x00"), hits)
+		return fmt.Sprintf("%p|%t|%t|%t|%d|%s|%s|%d|%d|%s|%s", data, a.pickSt().open, data.loading, data.lazy != nil, data.lazyGeneration, data.root, a.fileQuery, len(data.files), data.fullVersion, hits, data.errorDetail())
 	}, func(string) { a.fileRowsView(project, data) })
 }
 
@@ -1049,6 +1049,11 @@ func (a *App) fileRowsView(project projects.Project, data *panelData) {
 	}
 	if data.loading && !data.loaded {
 		ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(6))
+		return
+	}
+	if data.err != "" && len(data.lazy[""]) == 0 && data.files == nil {
+		ui.Text(data.errorSummary()).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(3), s.Padding(6)).Tooltip(data.errorDetail())
+		ui.Button(t("重试", "Retry")).OnClick(func() { a.refreshRemoteExplorer(project) })
 		return
 	}
 	listed := data.files

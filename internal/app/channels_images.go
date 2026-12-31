@@ -3,9 +3,12 @@ package app
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"hash/crc32"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -16,6 +19,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/files"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // An edit owns its attachments, even while a picker or decoder is running.
@@ -253,4 +257,149 @@ func channelImagesSig(images []acp.Image) string {
 		fmt.Fprintf(&b, "%s:%x", img.MimeType, crc32.ChecksumIEEE([]byte(img.Data)))
 	}
 	return b.String()
+}
+
+// The pointer identifies one request, even when the same link is reopened.
+type channelLinkedPreview struct {
+	files.Preview
+	loading   bool
+	highlight bool
+	cancel    context.CancelFunc
+}
+
+func (a *App) openChannelFileLink(channel, topic string, message int64, target string) {
+	if message <= 0 || a.channels == nil {
+		return
+	}
+	target = strings.TrimPrefix(strings.TrimPrefix(target, "codebay-file://"), "file://")
+	path, anchor, hasAnchor := strings.Cut(target, "#")
+	if !hasAnchor {
+		path, anchor = splitPathLine(path)
+	}
+	if path == "" || strings.Contains(path, "://") || strings.HasPrefix(path, "//") {
+		return
+	}
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = decoded
+	}
+	start, end, _ := strings.Cut(anchor, "-")
+	line, _ := strconv.Atoi(strings.TrimPrefix(start, "L"))
+	endLine, _ := strconv.Atoi(strings.TrimPrefix(end, "L"))
+	st := a.channels
+	d := &st.dock
+	d.resetFilePreview()
+	d.previewOpen = true
+	d.previewTopic = topic
+	d.previewArtifact = channels.Artifact{Name: filepath.Base(path), Message: message}
+	ref := &channelLinkedPreview{loading: true, highlight: line > 0}
+	d.previewLink = ref
+	a.notifyChannelsUI()
+	if err := a.channelGW().daemon(); err != nil {
+		ref.loading = false
+		d.previewErr = err.Error()
+		return
+	}
+	rpc := a.agentRPC
+	ctx, cancel := context.WithCancel(context.Background())
+	ref.cancel = cancel
+	go func() {
+		defer cancel()
+		file, err := rpc.channelFilePreview(ctx, channel, topic, message, path, line, endLine)
+		var data []byte
+		if err == nil && file.Kind == "image" {
+			data, err = base64.StdEncoding.DecodeString(file.Data)
+		}
+		a.post(func() {
+			if a.channels != st || d.previewLink != ref || !d.previewOpen {
+				return
+			}
+			defer a.notifyChannelsUI()
+			ref.loading = false
+			if err != nil {
+				var pe *protocol.Error
+				switch {
+				case isNotFoundRPCError(err):
+					d.previewErr = fmt.Sprintf(t("找不到文件 %s，请确认路径和版本是否仍然有效。", "File %s was not found. Check the path and version."), path)
+				case errors.Is(err, errChannelPreviewChanged):
+					d.previewErr = t("文件已更新，请重新打开预览。", "The file changed. Reopen the preview.")
+				case errors.As(err, &pe) && pe.Code == protocol.CodeConflict:
+					d.previewErr = t("路径缩写匹配多个目录，请使用包含完整版本号的路径。", "Several directories match this abbreviation. Use the full version path.")
+				default:
+					d.previewErr = err.Error()
+				}
+				return
+			}
+			file.Data = ""
+			ref.Preview = file
+			d.previewArtifact.Name = file.Name
+			d.previewArtifact.Size = int(file.Bytes)
+			d.previewArtifact.Mime = file.MimeType
+			switch file.Kind {
+			case "text":
+				d.previewText = file.Text
+				d.previewTruncated = file.Truncated || file.StartLine > 1
+			case "image":
+				src, decodeErr := ui.DecodeImage(data)
+				if decodeErr != nil {
+					d.previewErr = decodeErr.Error()
+					return
+				}
+				d.previewImageSrc = src
+				d.previewImageRaw = data
+				d.previewImageW, d.previewImageH = file.Width, file.Height
+			default:
+				d.previewBinary = true
+			}
+		})
+	}()
+}
+
+var errChannelPreviewChanged = errors.New("file changed during preview")
+
+// The desktop editor needs a buffer starting at line one. Keep the clicked
+// range separate from the range requested over the bounded preview RPC.
+func (rpc *agentClient) channelFilePreview(ctx context.Context, channel, topic string, message int64, path string, line, endLine int) (files.Preview, error) {
+	params := map[string]any{"channel_id": channel, "topic_id": topic, "message_id": message, "path": path, "line": 1, "end_line": 5000}
+	var file files.Preview
+	if err := rpc.callRPC(protocol.MethodChannelsFilePreview, params, &file); err != nil {
+		return file, err
+	}
+	file.TargetLine = line
+	file.TargetEndLine = max(line, endLine)
+	if file.Kind != "text" || !file.HasMore {
+		return file, nil
+	}
+	// Re-read the boundary line in case the byte budget cut it mid-line.
+	const maxBytes = 2 << 20
+	var text strings.Builder
+	for page := 1; file.HasMore && page < 64 && file.EndLine > 1; page++ {
+		if text.Len()+len(file.Text) >= maxBytes {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return file, err
+		}
+		params["offset"] = file.EndLine
+		var next files.Preview
+		if err := rpc.callRPC(protocol.MethodChannelsFilePreview, params, &next); err != nil {
+			return file, err
+		}
+		if next.Kind != "text" || next.Path != file.Path || next.Remote != file.Remote || next.Bytes != file.Bytes || next.ModTime != file.ModTime {
+			return file, errChannelPreviewChanged
+		}
+		if next.StartLine != file.EndLine || next.EndLine <= file.EndLine {
+			break
+		}
+		cut := strings.LastIndexByte(file.Text, '\n') + 1
+		if text.Len()+cut+len(next.Text) > maxBytes {
+			break
+		}
+		text.WriteString(file.Text[:cut])
+		file.Text = next.Text
+		file.EndLine, file.TotalLines = next.EndLine, next.TotalLines
+		file.Truncated, file.HasMore, file.NextOffset = next.Truncated, next.HasMore, next.NextOffset
+	}
+	text.WriteString(file.Text)
+	file.Text = text.String()
+	return file, nil
 }

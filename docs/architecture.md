@@ -65,9 +65,10 @@ internal/app             薄 UI：状态 + 视图 + RPC 客户端（不直连 DB
 - **方法元数据与路由**：所有 RPC 用 `RegisterWithMeta` 显式声明 `RequiredScopes` / `LocalOnly` / `Public` /
   `Mutating` / `Idempotent` / `HostRoutable`，`newHandler` 末尾 `ValidateAllMeta()` 校验，未声明方法默认拒绝。
   中间件顺序固定为 `Auth → HostRoute → Idempotency`：只有 `HostRoutable` 方法由 `HostRouteMiddleware` 剥离
-  `params.host` 并转发到远端 daemon（空 = 本机）；自行解释 `host` 的方法（如 `quota.snapshot`、`agent.options`）
+  `params.host` 并交给 HostRouter（空 = 本机）；自行解释 `host` 的方法（如 `quota.snapshot`、`agent.options`）
   不标 `HostRoutable`。断连/远端不可达统一映射 `host_unavailable`。写请求可带 `idempotency_key` 做重放保护；
   IPC 帧有 4 MiB 上限，桌面列表按帧预算分页裁剪（不改库内数据）。
+- **读数据面与运行面**：经本机 daemon 完成 scope/主机授权后，单层文件列表、文件 stat/read/preview 使用共享 SSH master 的独立 SFTP channel；17 个类型化 Git 读取方法复用现有解析器，其中 `git.repos` 仅通过 SFTP 有界发现，其余使用远端 Git argv 白名单、输出限制与 GNU timeout 进程组。无需检查/部署远端 daemon。递归文件列表及搜索、文件/Git 写入、stash/operation 元数据及所有 Agent/PTY/LSP/MCP 继续走所属 daemon；读路径不自动回退本机/旧 daemon。每主机 1 个数据操作、全局 4 个；SSH master 认证和失败退避共享，停用/删除/断开撤销该 host 的数据租约。
 - **HostRouter**：`internal/hostrouter` 统一管理本机与各 SSH 主机（配置于 `projectMachineHosts` /
   `projectDisabledMachineHosts` / 项目远端 / 频道成员）的连接、远端 daemon 同步与安装、心跳与退避重连、
   SSH 密码质询（keychain + askpass broker）与取消后不重弹、连接日志与进度事件，以及供 App 透明复用本地 IPC

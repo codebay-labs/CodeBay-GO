@@ -96,7 +96,8 @@ type Engine struct {
 	mcpDir  string
 	mcpErr  error
 
-	models map[string]int
+	models         map[string]int
+	explicitModels map[string]int
 
 	mu       sync.Mutex
 	byToken  map[string]*Route
@@ -106,8 +107,11 @@ type Engine struct {
 
 	wg sync.WaitGroup
 
-	httpClientOnce sync.Once
-	httpClientVal  *http.Client
+	httpClientOnce   sync.Once
+	httpClientVal    *http.Client
+	publicClientOnce sync.Once
+	publicClientVal  *http.Client
+	publicDial       func(context.Context, string, string) (net.Conn, error)
 }
 
 // New creates an engine rooted at opts.Dir. Storage failures degrade to
@@ -122,13 +126,21 @@ func New(opts Options) *Engine {
 		}
 	}
 	e := &Engine{
-		opts:     opts,
-		store:    openStore(opts.Dir, opts.MaxBytes),
-		byToken:  map[string]*Route{},
-		bySess:   map[string]*Route{},
-		shutdown: make(chan struct{}),
+		opts:       opts,
+		store:      openStore(opts.Dir, opts.MaxBytes),
+		byToken:    map[string]*Route{},
+		bySess:     map[string]*Route{},
+		shutdown:   make(chan struct{}),
+		publicDial: dialPublicContext,
 	}
 	e.models = loadModelWindows(opts.Models)
+	e.explicitModels = map[string]int{}
+	mergeModelWindows(e.explicitModels, os.Getenv("CODEBAY_CONTEXT_MODEL_WINDOWS"))
+	for model, window := range opts.Models {
+		if window > 0 && strings.TrimSpace(model) != "" {
+			e.explicitModels[strings.ToLower(strings.TrimSpace(model))] = window
+		}
+	}
 
 	return e
 }
@@ -161,6 +173,7 @@ func (e *Engine) OpenRoute(ctx context.Context, opts RouteOptions) (*Route, erro
 		e.removeRouteLocked(old)
 	}
 	token := randomHex(32)
+	routeCtx, routeCancel := context.WithCancel(context.Background())
 	rt := &Route{
 		engine:      e,
 		token:       token,
@@ -169,7 +182,7 @@ func (e *Engine) OpenRoute(ctx context.Context, opts RouteOptions) (*Route, erro
 		agent:       opts.Agent,
 		protocol:    opts.Protocol,
 		workDir:     opts.WorkDir,
-		model:       opts.Model,
+		model:       canonicalRouteModel(opts.Model),
 		window:      opts.Window,
 		maxOutput:   opts.MaxOutput,
 		tools:       opts.Tools,
@@ -177,6 +190,8 @@ func (e *Engine) OpenRoute(ctx context.Context, opts RouteOptions) (*Route, erro
 		allowedMITM: map[string]bool{},
 		recovered:   map[string]int{},
 		createdAt:   time.Now(),
+		ctx:         routeCtx,
+		cancel:      routeCancel,
 	}
 	rt.initMITMHosts()
 	e.byToken[token] = rt
@@ -330,6 +345,11 @@ func (e *Engine) lookupRoute(token string) *Route {
 }
 
 func (e *Engine) ensureHTTP() (net.Listener, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, errors.New("context-engine: engine closed")
+	}
 	e.httpOnce.Do(func() {
 		listen := e.opts.HTTPListen
 		if listen == nil {
@@ -368,6 +388,11 @@ func (e *Engine) ensureCA() (*certAuthority, error) {
 }
 
 func (e *Engine) ensureMITM() (net.Listener, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil, errors.New("context-engine: engine closed")
+	}
 	e.mitmOnce.Do(func() {
 		listen := e.opts.MITMListen
 		if listen == nil {
@@ -410,26 +435,32 @@ func (e *Engine) mcpSocketPath(token string) (string, error) {
 	return filepath.Join(dir, token[:24]+".sock"), nil
 }
 
+// Public model/control-plane destinations use a separate transport pool with
+// a DNS-to-IP pinned public address dialer. Trusted explicitly configured
+// direct bindings retain their existing private/local-provider support.
+func newContextHTTPClient(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
+	tr := &http.Transport{
+		Proxy: nil, DialContext: dial, DisableCompression: true,
+		ForceAttemptHTTP2: true, MaxIdleConns: 32, MaxIdleConnsPerHost: 8,
+		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 15 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func (e *Engine) httpClient() *http.Client {
-	e.httpClientOnce.Do(func() {
-		tr := &http.Transport{
-			Proxy:                 nil,
-			DisableCompression:    true,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          32,
-			MaxIdleConnsPerHost:   8,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   15 * time.Second,
-			ExpectContinueTimeout: time.Second,
-		}
-		e.httpClientVal = &http.Client{
-			Transport: tr,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-	})
+	e.httpClientOnce.Do(func() { e.httpClientVal = newContextHTTPClient(nil) })
 	return e.httpClientVal
+}
+
+func (e *Engine) publicHTTPClient() *http.Client {
+	e.publicClientOnce.Do(func() { e.publicClientVal = newContextHTTPClient(e.publicDial) })
+	return e.publicClientVal
 }
 
 // serveHTTP handles direct loopback requests under /ctx/<token>/...
@@ -479,7 +510,7 @@ func (e *Engine) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	rt.handleProxy(w, r, target, protocol, r.URL.Path, b)
+	rt.handleProxy(w, r, target, protocol, reqPath, b)
 }
 
 // ---------- model window resolution ----------
@@ -549,6 +580,10 @@ func mergeModelWindows(out map[string]int, raw string) {
 		}
 		out[strings.ToLower(strings.TrimSpace(k))] = n
 	}
+}
+
+func (e *Engine) explicitModelWindow(model string) int {
+	return e.explicitModels[strings.ToLower(canonicalRouteModel(model))]
 }
 
 // modelWindow resolves a context window for model using configured,

@@ -2176,9 +2176,6 @@ func (a *App) openWBConflictModal(repo *wbRepo, change protocol.GitFileChange) {
 		defer cancel()
 		versions, err := a.gitForProject(repo.project).ConflictVersions(ctx, repo.root, change.Path)
 		var worktreeText string
-		if repo.project.Remote != "" {
-			_, _ = a.ensureRemoteBackend(repo.project.Remote)
-		}
 		if text, rerr := a.filesForProject(repo.project).Read(ctx, repo.root, change.Path); rerr == nil && !text.Binary {
 			worktreeText = text.Text
 		}

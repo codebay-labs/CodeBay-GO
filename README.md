@@ -89,7 +89,7 @@
 
 ### SSH 远程开发
 
-- 本地窗口经 Daemon `HostRouter` 连接服务器 daemon（自动同步/安装 Linux 组件，经 SSH 隧道复用本机 IPC 会话语义）；终端、文件、Git、Agent、LSP 与共享目录挂载都在远端执行。
+- 本地窗口统一调用本机 Daemon `HostRouter`。基础文件读取走 SSH/SFTP，类型化 Git 读取走有界远端 Git 命令或 SFTP 发现；终端、Agent、LSP、共享目录、文件/Git 写入和有状态操作仍走服务器 daemon（自动同步/安装 Linux 组件）。远端 daemon 不可用时，已有 SSH 权限的基础读取不受其部署状态阻塞。
 - 连接页实时展示连接进度与密码质询，失败原因与连接日志经 daemon `hosts.*` RPC / `host.*` 事件提供，密码取消后不会反复弹窗。
 - 远端 Agent 的启用状态、可执行文件、参数与自定义定义以服务器设置为准；远端项目文件通过 FUSE agent 挂载。
 - 远端频道成员可直接在服务器上干活，本地成员负责本机编译、内网查询或评审，跨端协作自然衔接。

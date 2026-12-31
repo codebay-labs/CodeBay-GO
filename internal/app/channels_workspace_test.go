@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
@@ -15,6 +16,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestChannelWorkspaceDock(tst *testing.T) {
@@ -1048,5 +1050,196 @@ func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
 	editRect, ok := tt.Find(editLabel)
 	if !ok || editRect.H != 24 {
 		tst.Fatalf("expected user message edit button (24pt) inside minimal card footer; ok=%v rect=%+v texts=%v", ok, editRect, tt.Texts())
+	}
+}
+
+func TestChannelFileRecordPreview(tst *testing.T) {
+	for _, kind := range []string{"user", "member", "markdown"} {
+		tst.Run(kind, func(tst *testing.T) {
+			a, ch, member, _ := policyTestApp(tst, nil)
+			h := daemonFor(tst, a)
+			top := ch.Topics[0]
+			for _, body := range []string{"# First revision", "# Second revision"} {
+				if err := h.hub.PublishFile(top.ID, "guide.MD", []byte(body)); err != nil {
+					tst.Fatal(err)
+				}
+			}
+			h.settle()
+			h.selectTopic(ch.ID, top.ID)
+			h.refreshChannelsCache(ch.ID, top.ID)
+			a.switchMode(workspace.Channels)
+			a.dockCollapsed = true
+			arts, err := h.store.Artifacts(top.ID, false)
+			if err != nil || len(arts) != 2 {
+				tst.Fatalf("artifacts %v %v", arts, err)
+			}
+			first := arts[1]
+			var label string
+			for i := range a.channels.messages[top.ID] {
+				m := &a.channels.messages[top.ID][i]
+				if m.ID == first.Message {
+					label = strings.TrimSpace(m.Text)
+					if kind == "member" {
+						m.SenderType = channels.SenderMember
+						m.SenderID = member.ID
+						m.Source = "channel_mcp"
+					}
+				}
+			}
+			a.channels.artifactsByTopic[top.ID] = nil
+			a.syncChannelTimeline()
+			tt := ui.NewTester(a.View, 1400, 900)
+			tt.Frame()
+			if kind == "markdown" {
+				a.openArtifactPreview(top.ID, first)
+			} else if err := tt.Click(label); err != nil {
+				tst.Fatalf("click %q: %v", label, err)
+			}
+			tt.Frame()
+			d := &a.channels.dock
+			if !d.previewOpen || d.previewArtifact.Version != 1 || d.previewText != "# First revision" {
+				tst.Fatalf("wrong preview open=%v file=%+v err=%s", d.previewOpen, d.previewArtifact, d.previewErr)
+			}
+			if !tt.HasText("First revision") || tt.HasText("# First revision") {
+				tst.Fatalf("unrendered heading: %v", tt.Texts())
+			}
+			if err := tt.Click(t("源码", "Source")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText("# First revision") {
+				tst.Fatal("missing source")
+			}
+			a.notifyChannelsUI()
+			tt.Frame()
+			if !tt.HasText("# First revision") {
+				tst.Fatal("source reset after update")
+			}
+		})
+	}
+}
+
+func TestChannelMessageFileLink(tst *testing.T) {
+	a, ch, _, member := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	top := ch.Topics[0]
+	if err := os.WriteFile(filepath.Join(member.WorkDir, "guide notes.md"), []byte("# File heading\nDetails"), 0600); err != nil {
+		tst.Fatal(err)
+	}
+	msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: member.ID, Status: channels.MessageDone, Text: "[guide](guide%20notes.md#L2)"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	h.refreshChannelsCache(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	opts := a.channelMarkdownOptions(ch, top, msg.ID)
+	opts.OnLink("guide%20notes.md#L2")
+	waitForCondition(tst, tt, func() bool { return tt.HasText("File heading") }, "linked Markdown")
+	if tt.HasText(t("用系统打开", "Open externally")) {
+		tst.Fatal("artifact actions on workspace file")
+	}
+	if opts.CodeLink == nil {
+		tst.Fatal("missing inline code handler")
+	}
+	if _, ok := opts.CodeLink("docs/guide.md:2"); !ok {
+		tst.Fatal("missing file code link")
+	}
+	if _, ok := opts.CodeLink("value.field"); ok {
+		tst.Fatal("unexpected code link")
+	}
+}
+
+func TestChannelMessageCacheLink(tst *testing.T) {
+	a, ch, _, member := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	top := ch.Topics[0]
+	home := tst.TempDir()
+	tst.Setenv("HOME", home)
+	tst.Setenv("USERPROFILE", home)
+	parent := ".example/plugins/cache/my-app/1.0-abc…/"
+	child := "skills/example/SKILL.md"
+	dir := filepath.Join(home, strings.Replace(parent, "…", "123", 1), filepath.Dir(child))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		tst.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, filepath.Base(child)), []byte("# Plugin notes"), 0600); err != nil {
+		tst.Fatal(err)
+	}
+	body := "- **缓存**（`~/" + parent + "`）\n  - `" + child + "` → 文档"
+	msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: member.ID, Status: channels.MessageDone, Text: body})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	h.refreshChannelsCache(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	opts := a.channelMarkdownOptions(ch, top, msg.ID)
+	link, ok := opts.CodeLink(child)
+	if !ok {
+		tst.Fatal("missing file link")
+	}
+	opts.OnLink(link)
+	waitForCondition(tst, tt, func() bool { return a.channels.dock.previewErr != "" || tt.HasText(t("源码", "Source")) }, "cache preview")
+	if a.channels.dock.previewErr != "" || !tt.HasText("Plugin notes") {
+		tst.Fatalf("cache preview failed: %s", a.channels.dock.previewErr)
+	}
+}
+
+func TestChannelCodePreviewComplete(tst *testing.T) {
+	a, ch, _, member := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	top := ch.Topics[0]
+	body := "package example\n" + strings.Repeat("// context\n", 1174) + "const Last = 1\n"
+	if err := os.WriteFile(filepath.Join(member.WorkDir, "example.go"), []byte(body), 0600); err != nil {
+		tst.Fatal(err)
+	}
+	msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: member.ID, Status: channels.MessageDone, Text: "[code](example.go#L980-L982)"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	h.refreshChannelsCache(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	opts := a.channelMarkdownOptions(ch, top, msg.ID)
+	for _, target := range []string{"example.go", "example.go#L980-L982"} {
+		opts.OnLink(target)
+		waitForCondition(tst, tt, func() bool { return tt.HasText(t("复制内容", "Copy")) }, "code preview")
+		d := &a.channels.dock
+		if d.previewTruncated || d.previewText != strings.TrimSuffix(body, "\n") {
+			tst.Fatalf("incomplete code preview: %d bytes", len(d.previewText))
+		}
+		if !strings.Contains(strings.Join(tt.Texts(), " "), t("共 1176 行", "1176 lines")) {
+			tst.Fatal("missing total lines")
+		}
+		if (target != "example.go") != strings.Contains(strings.Join(tt.Texts(), " "), t("引用第 980–982 行", "Referenced lines 980–982")) {
+			tst.Fatal("incorrect reference range")
+		}
+		st := a.channelCodeEditor("example.go", d.previewText, d.previewLink)
+		if !st.ReadOnly || st.LineNumbers != editor.LineNumbersOn || st.Buffer.Language() == nil || st.Buffer.LineCount() != 1176 {
+			tst.Fatal("missing read-only syntax or line numbers")
+		}
+		if target == "example.go" {
+			if len(st.LineBackgrounds) != 0 {
+				tst.Fatal("unanchored preview highlighted as a reference")
+			}
+		} else if len(st.LineBackgrounds) != 1 || st.LineBackgrounds[0].First != 979 || st.LineBackgrounds[0].Last != 981 {
+			tst.Fatal("incorrect highlighted lines")
+		}
+		a.closeArtifactPreview()
+		tt.Frame()
+	}
+
+	// Force a page boundary inside a line and check the assembled text exactly.
+	large := strings.Repeat("// "+strings.Repeat("x", 199)+"\n", 1400) + "const Last = 1"
+	if err := os.WriteFile(filepath.Join(member.WorkDir, "example.go"), []byte(large), 0600); err != nil {
+		tst.Fatal(err)
+	}
+	file, err := a.agentRPC.channelFilePreview(context.Background(), ch.ID, top.ID, msg.ID, "example.go", 0, 0)
+	if err != nil || file.Truncated || file.Text != large || file.TotalLines != 1401 {
+		tst.Fatalf("page merge: %v, got %d bytes and %d lines", err, len(file.Text), file.TotalLines)
 	}
 }

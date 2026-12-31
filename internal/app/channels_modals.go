@@ -111,7 +111,7 @@ func (a *App) openAddMemberModal(channelID string) {
 	a.resetMemberSkillDiscovery(st)
 
 	if ch, ok := a.activeChannel(); ok && ch.ID == channelID {
-		for _, pr := range a.projectList {
+		for _, pr := range a.activeProjects() {
 			if strings.EqualFold(pr.Name, ch.ProjectKey) {
 				st.memModalRemote = pr.Remote
 				st.memModalWorkDir = pr.Path
@@ -279,15 +279,19 @@ func (a *App) channelsModals() {
 	a.channelEditDialog()
 	a.botDirModals()
 	type previewKey struct {
+		link    *channelLinkedPreview
+		loading bool
 		open    bool
 		topic   string
 		message int64
 		version int
 		err     string
 	}
-	channelRegion(a, func() previewKey {
+	stableChannelRegion(a, func() previewKey {
 		d := &st.dock
 		return previewKey{
+			link:    d.previewLink,
+			loading: d.previewLink != nil && d.previewLink.loading,
 			open:    d.previewOpen,
 			topic:   d.previewTopic,
 			message: d.previewArtifact.Message,
@@ -378,10 +382,10 @@ func (a *App) channelsModalContent() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 							ui.Text(t("所属项目分组", "Project group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 							ui.TextInput(bindUI(&st.chModalProject)).Placeholder(t("例如：CodeBay-GO", "e.g. CodeBay-GO")).OnSubmit(submit).Style(s.Width(s.Fill))
-							if len(a.projectList) > 0 {
+							if len(a.activeProjects()) > 0 {
 								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 									seen := map[string]bool{}
-									for _, pr := range a.projectList {
+									for _, pr := range a.activeProjects() {
 										if seen[pr.Name] {
 											continue
 										}

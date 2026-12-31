@@ -582,17 +582,18 @@ func (a *App) agentOpenInspectorLink(tab *Tab, url string) {
 	a.agentOpenInspectorFile(tab, url, 0)
 }
 
+func newReadOnlyFileEditor(name, text string) *editor.State {
+	st := &editor.State{Buffer: editor.NewBuffer(text), SoftWrap: true, ReadOnly: true}
+	if lang := editor.LanguageFor(filepath.Base(name)); lang != nil {
+		st.Buffer.SetLanguage(lang)
+	}
+	return st
+}
+
 func (a *App) agentInspectorFileEditor(tab *Tab, displayPath string) *editor.State {
 	key := displayPath + "\x00" + fmt.Sprint(tab.agentPreviewText.Bytes)
 	if tab.agentPreviewEditor == nil || tab.agentPreviewEditorKey != key {
-		st := &editor.State{
-			Buffer:   editor.NewBuffer(tab.agentPreviewText.Text),
-			SoftWrap: true,
-			ReadOnly: true,
-		}
-		if lang := editor.LanguageFor(filepath.Base(displayPath)); lang != nil {
-			st.Buffer.SetLanguage(lang)
-		}
+		st := newReadOnlyFileEditor(displayPath, tab.agentPreviewText.Text)
 		tab.agentPreviewEditor = st
 		tab.agentPreviewEditorKey = key
 		a.agentApplyPreviewLine(tab, st)

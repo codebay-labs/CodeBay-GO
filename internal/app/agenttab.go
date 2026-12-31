@@ -71,6 +71,10 @@ func (a *App) startACPSessionOn(tab *Tab, p projects.Project, kind launch.Kind, 
 		}
 		a.err = msg
 	}
+	if a.machineUnavailable(p.Remote) {
+		setCoverErr(t("机器已停用或移除。", "Machine is disabled or removed."))
+		return
+	}
 	var client *agentClient
 	var backend *remoteBackend
 	if p.Remote != "" {
@@ -1687,7 +1691,7 @@ func (a *App) restoreAgentTabs() {
 	seen := map[string]bool{}
 	a.remotesMu.Lock()
 	a.remoteMaps()
-	for _, p := range a.projectList {
+	for _, p := range a.activeProjects() {
 		host := p.Remote
 		if host == "" || seen[host] {
 			continue
@@ -1917,7 +1921,7 @@ func agentTabRecords(list []*Tab) []agentTabRecord {
 // persistAgentTabs writes the resumable conversations beside terminal-tabs.json,
 // which the Swift app reads and must not carry agent sessions.
 func (a *App) persistAgentTabs() {
-	records := agentTabRecords(a.mainTabs())
+	records := agentTabRecords(a.allMainTabs())
 	for _, id := range a.closedResumes {
 		records = append(records, agentTabRecord{Resume: id, Closed: true})
 	}
@@ -2007,7 +2011,7 @@ func (a *App) projectForDirectory(dir string) (projects.Project, bool) {
 	clean := filepath.Clean(dir)
 	var best projects.Project
 	bestLen := -1
-	for _, project := range a.projectList {
+	for _, project := range a.activeProjects() {
 		root := filepath.Clean(project.Path)
 		if clean != root && !strings.HasPrefix(clean, root+string(filepath.Separator)) {
 			continue
@@ -2583,4 +2587,55 @@ func (a *App) agentErrorText(tab *Tab) string {
 		}
 	}
 	return message
+}
+
+// stopMachineTabs ends only concrete tabs this window already controls.
+// Never resolve/dial a missing backend, inspect other remote sessions or stop
+// the shared remote daemon. The settings RPC enforces further use centrally.
+func (a *App) stopMachineTabs(host string) {
+	if a.runs == nil || host == "" {
+		return
+	}
+	b := a.remoteBackendFor(host)
+	if b == nil || b.transport == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	type stopResult struct {
+		tab *Tab
+		err error
+	}
+	tabs := a.runs.List()
+	done := make(chan stopResult, len(tabs))
+	n := 0
+	for _, tab := range tabs {
+		if tab.remote != host || tab.exited {
+			continue
+		}
+		if tab.IsAgent() && tab.ID != "" && tab.agentStatus != "" && tab.agentStatus != acpservice.StatusClosed {
+			n++
+			go func(tab *Tab) {
+				err := b.transport.rpc(ctx, protocol.MethodAgentClose, map[string]any{"id": tab.ID}, nil)
+				done <- stopResult{tab, err}
+			}(tab)
+		} else if tab.daemon != nil && tab.daemon.id != "" && tab.daemon.client != nil {
+			n++
+			go func(tab *Tab) { err := tab.daemon.client.Kill(ctx, tab.daemon.id); done <- stopResult{tab, err} }(tab)
+		}
+	}
+	for i := 0; i < n; i++ {
+		select {
+		case result := <-done:
+			if result.err == nil {
+				if result.tab.IsAgent() {
+					result.tab.agentStatus = acpservice.StatusClosed
+				} else {
+					result.tab.exited = true
+				}
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
 }

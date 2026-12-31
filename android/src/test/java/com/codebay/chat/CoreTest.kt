@@ -327,7 +327,12 @@ class CoreTest {
         assertEquals(4, AvatarLogic.groupPresetIndex("group:5"))
         assertNotNull(AvatarLogic.groupTextSpec("text:solid:3"))
         assertFalse(AvatarLogic.groupTextSpec("text:solid:9") != null)
-        assertEquals("第一" to "二三四", AvatarLogic.groupLabel("第一二三四"))
+        assertEquals("第一" to "二三", AvatarLogic.groupLabel("第一二三四"))
+        assertEquals("🐱组" to "开发", AvatarLogic.groupLabel("#🐱组 开发"))
+        for ((kind, icon) in mapOf("general" to "channels", "unknown" to "channels", "investigate" to "search", "feature" to "sparkles", "bug" to "bug")) {
+            assertEquals(icon, ChatFormat.topicKind(kind, "Example").icon)
+        }
+        assertEquals("clock", ChatFormat.topicKind("general", "[定时] Example").icon)
     }
 
     @Test

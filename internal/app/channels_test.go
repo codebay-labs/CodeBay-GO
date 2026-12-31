@@ -2484,7 +2484,7 @@ func TestChannelMemberStatusViewThreeLayers(tst *testing.T) {
 	if svFail.Machine.Label != t("连接失败", "Connection failed") || svFail.Session.Label != t("未启动", "Not started") || svFail.Task.Label != t("空闲", "Idle") {
 		tst.Fatalf("remote failed 3-layer = (%q, %q, %q)", svFail.Machine.Label, svFail.Session.Label, svFail.Task.Label)
 	}
-	if svFail.PrimaryLabel != t("连接失败", "Connection failed") || svFail.Subline != "SSH 认证失败" || svFail.ActionLabel != t("重新连接", "Reconnect") || !svFail.NeedsAction {
+	if svFail.PrimaryLabel != t("连接失败", "Connection failed") || svFail.Subline != t("SSH 认证失败，请检查密码或密钥。", "SSH authentication failed; check the password or key.") || svFail.ActionLabel != t("重新连接", "Reconnect") || !svFail.NeedsAction {
 		tst.Fatalf("remote failed summary = primary %q subline %q action %q needs %v", svFail.PrimaryLabel, svFail.Subline, svFail.ActionLabel, svFail.NeedsAction)
 	}
 

@@ -146,7 +146,59 @@ func (a *App) isMachineDisabled(host string) bool {
 	if host == "" {
 		return false
 	}
-	return slices.Contains(settingsStringList(a.settingsValues, disabledMachineHostsKey), host)
+	var values map[string]any
+	if snapshot := a.settingsSnapshot.Load(); snapshot != nil {
+		values = *snapshot
+	} else {
+		values = a.settingsValues
+	}
+	return slices.Contains(settingsStringList(values, disabledMachineHostsKey), host)
+}
+
+// machineUnavailable separates active work from retained historical records.
+func (a *App) machineUnavailable(host string) bool {
+	if host == "" {
+		return false
+	}
+	if a.isMachineDisabled(host) {
+		return true
+	}
+	var values map[string]any
+	if snapshot := a.settingsSnapshot.Load(); snapshot != nil {
+		values = *snapshot
+	} else {
+		values = a.settingsValues
+	}
+	if _, explicit := values[machineHostsKey]; explicit {
+		return !slices.Contains(settingsStringList(values, machineHostsKey), host)
+	}
+	return false
+}
+func (a *App) activeProjects() []projects.Project {
+	out := make([]projects.Project, 0, len(a.projectList))
+	for _, p := range a.projectList {
+		if !a.machineUnavailable(p.Remote) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+func (a *App) reconcileActiveProject() {
+	if a.runs != nil {
+		if tab := a.runs.Get(a.activeTab); tab != nil && a.tabUnavailable(tab) {
+			a.activeTab = ""
+		}
+	}
+	if a.activeProject != "" {
+		if p, ok := a.project(a.activeProject); !ok || !a.machineUnavailable(p.Remote) {
+			return
+		}
+	}
+	a.activeProject = ""
+	for _, p := range a.activeProjects() {
+		a.activeProject = p.ID
+		break
+	}
 }
 
 func (g projectMachine) title() string {
@@ -180,7 +232,9 @@ func (a *App) machineStatus(host string) (string, style.Color) {
 	return t("未连接", "Disconnected"), p.Faint
 }
 
-func (a *App) disconnectMachine(host string) {
+func (a *App) disconnectMachine(host string) { a.detachMachine(host, true) }
+
+func (a *App) detachMachine(host string, disconnect bool) {
 	if host == "" {
 		return
 	}
@@ -207,6 +261,9 @@ func (a *App) disconnectMachine(host string) {
 		for _, id := range unmountIDs {
 			a.unmountProjectVFS(id)
 		}
+		if !disconnect {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		var status protocol.HostStatus
@@ -223,12 +280,14 @@ func (a *App) setMachineEnabled(host string, enabled bool) error {
 	disabled = slices.DeleteFunc(disabled, func(h string) bool { return h == host })
 	if !enabled {
 		disabled = append(disabled, host)
+		a.stopMachineTabs(host)
 	}
 	if err := a.saveSetting([]string{disabledMachineHostsKey}, stringListValue(disabled)); err != nil {
 		return err
 	}
 	if !enabled {
-		a.disconnectMachine(host)
+		a.detachMachine(host, false)
+		a.reconcileActiveProject()
 		if a.daemonState().open {
 			a.refreshDaemonStatus(false)
 		}
@@ -236,7 +295,7 @@ func (a *App) setMachineEnabled(host string, enabled bool) error {
 	}
 	a.remotesMu.Lock()
 	if st := a.remoteStates[host]; st != nil {
-		st.err = ""
+		st.setHostFailure(nil)
 		st.connecting = false
 	}
 	a.remotesMu.Unlock()
@@ -295,6 +354,9 @@ func (a *App) editMachine(oldHost, newHost, displayName string, enabled bool) er
 	disabled = slices.DeleteFunc(disabled, func(h string) bool { return h == oldHost || h == newHost })
 	if !enabled {
 		disabled = append(disabled, newHost)
+		if oldHost == newHost {
+			a.stopMachineTabs(newHost)
+		}
 	}
 
 	namePatch := map[string]any{}
@@ -336,7 +398,8 @@ func (a *App) editMachine(oldHost, newHost, displayName string, enabled bool) er
 	}
 
 	if !enabled {
-		a.disconnectMachine(newHost)
+		a.detachMachine(newHost, false)
+		a.reconcileActiveProject()
 	} else if a.win != nil {
 		a.connectMachine(newHost)
 	}
@@ -356,7 +419,6 @@ func (a *App) removeMachine(host string) error {
 			return fmt.Errorf("%s", t("请先移除该机器下的项目。", "Remove all projects on this machine first."))
 		}
 	}
-	a.disconnectMachine(host)
 	hosts := slices.Clone(settingsStringList(a.settingsValues, machineHostsKey))
 	hosts = slices.DeleteFunc(hosts, func(h string) bool { return h == host })
 	disabled := slices.Clone(settingsStringList(a.settingsValues, disabledMachineHostsKey))
@@ -370,6 +432,8 @@ func (a *App) removeMachine(host string) error {
 	if err := a.saveSetting([]string{machineNamesKey}, map[string]any{host: nil}); err != nil {
 		return err
 	}
+	a.detachMachine(host, false)
+	a.reconcileActiveProject()
 	if a.uiSt().machineHost == host {
 		a.uiSt().machineHost = ""
 	}
@@ -430,9 +494,9 @@ func (a *App) machineActionMenu(m *ui.Menu, g projectMachine) {
 			m.Item(t("重新连接", "Reconnect")).OnClick(func() { a.connectMachine(g.host) })
 		}
 	}
-	m.Item(t("机器 Agent 设置", "Machine agent settings")).OnClick(func() {
-		a.openAgentSettingsFor(g.host)
-	})
+	if !disabled {
+		m.Item(t("机器 Agent 设置", "Machine agent settings")).OnClick(func() { a.openAgentSettingsFor(g.host) })
+	}
 	if len(g.items) == 0 {
 		m.Separator()
 		m.Item(t("移除机器", "Remove machine")).Danger().OnClick(func() {
@@ -718,6 +782,9 @@ func (a *App) projectHubBody(width float32) {
 					ui.Text(t("已连接", "Connected")).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				}
 			})
+			if disabled {
+				return
+			}
 			agents := t("机器 Agent 设置", "Machine agent settings")
 			a.iconButton("cpu", agents, func() { a.openAgentSettingsFor(g.host) }).Tooltip(agents)
 			guide := t("配置指南", "Setup guide")
@@ -750,6 +817,10 @@ func (a *App) projectHubBody(width float32) {
 					ui.Text(t("项目", "Projects")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
 					ui.Text(fmt.Sprint(len(g.items))).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 				})
+			}
+			if disabled {
+				ui.Text(fmt.Sprintf(t("已停用 · %d 个项目已保留。启用机器后恢复访问。远端进程退出状态未确认。", "Disabled · %d projects retained. Enable to restore access. Remote process exit is not confirmed."), len(g.items))).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
+				return
 			}
 			if len(g.items) == 0 {
 				ui.Column().Style(style.Width(style.Fill), style.Height(132), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), panelCardStyle(p)).Children(func() {
@@ -798,7 +869,14 @@ func (a *App) machineConnectionRow(g projectMachine) {
 		} else if _, step, ok := a.remoteProgressFor(g.host); ok {
 			errText = step
 		}
-		ui.Text(errText).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.FontSize(metaFont), style.TextColor(p.Muted)).Tooltip(errText)
+		detail := errText
+		if failureDetail := a.remoteFailureDetail(g.host); failureDetail != "" && !disabled {
+			detail = failureDetail
+		}
+		if progressDetail := a.remoteProgressDetail(g.host); progressDetail != "" {
+			detail = progressDetail
+		}
+		ui.Text(errText).Style(style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.FontSize(metaFont), style.TextColor(p.Muted)).Tooltip(detail)
 		if disabled {
 			ui.Button(t("启用", "Enable")).Style(style.Height(panelToolHeight), style.FontSize(metaFont)).OnClick(func() {
 				if err := a.setMachineEnabled(g.host, true); err != nil {

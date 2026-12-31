@@ -78,22 +78,24 @@ func withBgTaskLog(line string) bgTaskOption {
 }
 
 type bgTask struct {
-	ID         string
-	Title      string
-	Detail     string
-	Progress   float32
-	Done       int
-	Total      int
-	Status     bgTaskStatus
-	Logs       []string
-	StartedAt  time.Time
-	FinishedAt time.Time
-	Cancel     context.CancelFunc
-	Canceling  bool
-	OnOpen     func()
-	Err        string
-	QuietDone  bool
-	expanded   bool
+	ID            string
+	Title         string
+	Detail        string
+	DetailTooltip string
+	Progress      float32
+	Done          int
+	Total         int
+	Status        bgTaskStatus
+	Logs          []string
+	StartedAt     time.Time
+	FinishedAt    time.Time
+	Cancel        context.CancelFunc
+	Canceling     bool
+	OnOpen        func()
+	Err           string
+	ErrReason     string
+	QuietDone     bool
+	expanded      bool
 }
 
 type bgTaskManager struct {
@@ -362,8 +364,14 @@ func (a *App) updateBgTask(id, detail string, done, total int, logLine string) {
 	a.post(func() {
 		m := a.bgTaskState()
 		task := m.find(id)
-		if task == nil {
+		if task == nil || task.Status != bgTaskRunning {
 			return
+		}
+		if total > 0 && done > total {
+			done = total
+		}
+		if task.Total == total && done < task.Done {
+			done = task.Done
 		}
 		if detail != "" {
 			task.Detail = detail
@@ -385,7 +393,7 @@ func (a *App) updateBgTask(id, detail string, done, total int, logLine string) {
 
 // finishBgTask marks a task finished on the UI thread. Quiet successful tasks
 // are removed immediately, leaving the panel's open state untouched.
-func (a *App) finishBgTask(id string, status bgTaskStatus, summary, errText string) {
+func (a *App) finishBgTask(id string, status bgTaskStatus, summary, errText string, hostReason ...string) {
 	a.post(func() {
 		m := a.bgTaskState()
 		idx := -1
@@ -404,6 +412,9 @@ func (a *App) finishBgTask(id string, status bgTaskStatus, summary, errText stri
 		task.Cancel = nil
 		task.Canceling = false
 		task.Err = errText
+		if len(hostReason) > 0 {
+			task.ErrReason = hostReason[0]
+		}
 		if status == bgTaskFailed {
 			detail := errText
 			if detail == "" {
@@ -515,6 +526,12 @@ func (a *App) bgTaskSummary() (running, failed int, primary *bgTask) {
 			}
 		}
 	}
+	for _, task := range a.remoteBackgroundTasks() {
+		running++
+		if primary == nil {
+			primary = task
+		}
+	}
 	if primary == nil {
 		if firstFailed != nil {
 			primary = firstFailed
@@ -550,6 +567,8 @@ type bgOverlayKey struct {
 	unreadErrors int
 	errorsOnly   bool
 	dark         bool
+	remoteKey    string
+	language     string
 }
 
 func (a *App) bgTasksOverlayKey() bgOverlayKey {
@@ -566,6 +585,8 @@ func (a *App) bgTasksOverlayKey() bgOverlayKey {
 		unreadErrors: m.unreadErrors,
 		errorsOnly:   m.errorsOnly,
 		dark:         a.palette.Dark,
+		remoteKey:    a.remoteBackgroundKey(),
+		language:     uiLanguage(),
 	}
 }
 
@@ -732,7 +753,6 @@ func (a *App) workspaceFooterContextualSlot() {
 	switch {
 	case a.workspaceFooterReaderActive():
 		a.readerStatusItems(a.readerActive)
-		a.remoteProgressFooterItem()
 	case a.workspaceFooterWorkbenchLogActive():
 		a.wbLogFooterItems()
 		ui.Box().Style(style.Grow(1), style.MinWidth(0))
@@ -743,7 +763,6 @@ func (a *App) workspaceFooterContextualSlot() {
 		a.terminalFooterRightItems(tab)
 	default:
 		ui.Box().Style(style.Grow(1), style.MinWidth(0))
-		a.remoteProgressFooterItem()
 	}
 }
 
@@ -765,94 +784,37 @@ func (a *App) workspaceFooterRightSlot() {
 			ui.Box().Style(style.Width(1), style.Height(12), style.NoShrink(true), style.Background(p.Hairline))
 		}
 		ui.Row().Style(style.NoShrink(true), style.Gap(4), style.Align(style.Center)).Children(func() {
-			a.workspaceFooterTasksButton(m, running, p)
+			if running == 0 {
+				a.workspaceFooterTasksButton(m, running, p)
+			}
 			a.workspaceFooterLogsButton(m, p)
 		})
 	})
 }
 
-func (a *App) workspaceFooterProgress(m *bgTaskManager, primary *bgTask, running int, p Palette, stopGuard *bool) {
+func (a *App) workspaceFooterProgress(m *bgTaskManager, primary *bgTask, running int, p Palette, _ *bool) {
 	label := primary.Title
 	if primary.Total > 0 {
 		label = fmt.Sprintf("%s (%d/%d)", label, primary.Done, primary.Total)
 	}
-	if primary.Detail != "" {
-		label += " · " + primary.Detail
-	}
-	item := ui.Row().Key("bg-footer-progress").Label(primary.Title).Style(
-		style.Height(22),
-		style.Padding(0, 6),
-		style.Gap(6),
-		style.Radius(5),
-		style.Align(style.Center),
-		style.Background(style.Transparent),
-		style.Hover(style.Background(p.Hover)),
-		style.MaxWidth(style.Percent(100)),
-		style.MinWidth(0),
-		style.Shrink(1),
-	)
+
+	item := ui.Row().Key("bg-footer-progress").Label(primary.Title).Tooltip(t("后台任务与进度", "Background tasks & progress")).Style(style.Height(22), style.Padding(0, 6), style.Gap(6), style.Radius(5), style.Align(style.Center), style.Hover(style.Background(p.Hover)), style.MaxWidth(style.Percent(100)), style.MinWidth(0), style.Shrink(1))
 	item.OnHover(func(bool) {})
 	a.trackFooterPress(item)
-	item.OnClick(func() {
-		if *stopGuard {
-			*stopGuard = false
-			return
-		}
-		m.footerPressed = false
-		m.open = true
-		m.activeTab = bgTabTasks
-		m.rev++
-		a.refreshModel()
-	})
+	item.OnClick(func() { m.footerPressed = false; a.openBgPanel(bgTabTasks) })
 	item.Children(func() {
-		ui.Spinner().Style(style.FontSize(11), style.TextColor(p.Brand), style.NoShrink(true))
-		ui.Text(label).Style(
-			style.FontSize(actionFont),
-			style.FontWeight(500),
-			style.TextColor(p.Ink),
-			style.SingleLine(true),
-			style.Ellipsis("…"),
-			style.MinWidth(0),
-			style.Shrink(1),
-		)
-		if running > 1 {
-			panelPill(p, fmt.Sprintf("+%d", running-1), p.Brand)
+		if primary.Progress < 0 {
+			ui.Spinner().Style(style.FontSize(11), style.TextColor(p.Brand), style.NoShrink(true))
 		}
-		ui.ProgressBar(primary.Progress).Style(
-			style.Width(84),
-			style.Height(4),
-			style.MinWidth(84),
-			style.TextColor(p.Brand),
-			style.Background(p.DrawerWell),
-			style.NoShrink(true),
-		)
-		if primary.Cancel != nil {
-			stop := ui.ButtonBase().Label(t("停止任务", "Stop task")).Tooltip(t("停止任务", "Stop task")).Style(
-				style.Width(20), style.Height(20),
-				style.Radius(panelControlRadius),
-				style.Align(style.Center), style.Justify(style.Center),
-				style.NoShrink(true),
-				style.Hover(style.Background(p.Hover)),
-				style.Pressed(style.Background(p.Selection)),
-			)
-			stop.OnPointer(func(ev ui.PointerEvent) {
-				switch ev.Kind {
-				case ui.PointerPress:
-					*stopGuard = true
-					m.footerPressed = true
-				case ui.PointerRelease, ui.PointerCancel:
-					m.footerPressed = false
-				}
-			})
-			stop.OnClick(func() {
-				*stopGuard = true
-				m.footerPressed = false
-				a.cancelBgTask(primary.ID)
-			})
-			stop.Disabled(primary.Canceling)
-			stop.Children(func() {
-				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(2), style.Background(p.Red))
-			})
+		ui.Text(label).Style(style.FontSize(actionFont), style.FontWeight(500), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Shrink(1))
+		if strings.HasPrefix(primary.ID, "ssh:") && primary.Detail != "" {
+			ui.Text(primary.Detail).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+		}
+		if primary.Progress >= 0 {
+			ui.ProgressBar(primary.Progress).Style(style.Width(64), style.Height(4), style.NoShrink(true), style.TextColor(p.Brand), style.Background(p.DrawerWell))
+		}
+		if running > 1 {
+			ui.Text(fmt.Sprintf(t("%d 个后台任务", "%d background tasks"), running)).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.SingleLine(true), style.NoShrink(true))
 		}
 	})
 }
@@ -1120,7 +1082,8 @@ func (a *App) bgTaskPanelTasksBody(m *bgTaskManager, p Palette, now time.Time) {
 		style.Gap(8),
 	)
 	scroll.Children(func() {
-		if len(m.tasks) == 0 {
+		remote := a.remoteBackgroundTasks()
+		if len(m.tasks) == 0 && len(remote) == 0 {
 			ui.Text(t("暂无后台任务", "No background tasks")).Style(
 				style.FontSize(actionFont),
 				style.TextColor(p.Muted),
@@ -1128,7 +1091,7 @@ func (a *App) bgTaskPanelTasksBody(m *bgTaskManager, p Palette, now time.Time) {
 			)
 			return
 		}
-		for _, task := range m.tasks {
+		for _, task := range append(append([]*bgTask(nil), m.tasks...), remote...) {
 			a.bgTaskCardView(m, task, p, now)
 		}
 	})
@@ -1299,7 +1262,7 @@ func (a *App) bgTaskCardView(m *bgTaskManager, task *bgTask, p Palette, now time
 				stop.OnClick(func() {
 					a.cancelBgTask(task.ID)
 				})
-			} else {
+			} else if task.Status != bgTaskRunning {
 				remove := panelIconButton(p, "x", t("移除任务", "Remove task"), 22)
 				remove.OnClick(func() {
 					a.removeBgTask(task.ID)
@@ -1307,18 +1270,24 @@ func (a *App) bgTaskCardView(m *bgTaskManager, task *bgTask, p Palette, now time
 			}
 		})
 		if task.Err != "" {
-			ui.Text(task.Err).Style(
+			errSummary := task.Err
+			detail := task.Err
+			if task.ErrReason != "" {
+				errSummary = hostErrorReasonText(task.ErrReason, task.Err)
+				detail = hostErrorDetail(task.ErrReason, task.Err)
+			}
+			ui.Text(errSummary).Style(
 				style.Font(homeMonoFont),
 				style.FontSize(metaFont),
 				style.TextColor(p.Red),
-			).Selectable()
+			).Tooltip(detail).Selectable()
 		} else if task.Detail != "" {
 			ui.Text(task.Detail).Style(
 				style.FontSize(metaFont),
 				style.TextColor(p.Muted),
 				style.MaxLines(2),
 				style.Ellipsis("…"),
-			)
+			).Tooltip(task.DetailTooltip)
 		}
 		if task.Total > 0 || task.Status == bgTaskRunning {
 			fill := p.Brand
@@ -1366,4 +1335,36 @@ func (a *App) bgTaskCardView(m *bgTaskManager, task *bgTask, p Palette, now time
 			})
 		}
 	})
+}
+
+// Present ongoing SSH handshakes in the same Task Manager rather than a
+// second competing footer progress bar. These shared host flights aren't
+// canceled from the generic task panel; explicit machine disconnect owns that.
+func (a *App) remoteBackgroundTasks() []*bgTask {
+	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
+	var out []*bgTask
+	for host, st := range a.remoteStates {
+		if st == nil || !st.connecting || a.remotes[host] != nil {
+			continue
+		}
+		frac := float32(st.frac)
+		if frac <= 0 {
+			frac = -1
+		}
+		step := st.hostProgressText()
+		if st.startedAt.IsZero() {
+			st.startedAt = time.Now()
+		}
+		out = append(out, &bgTask{ID: "ssh:" + host, Title: "SSH " + host, Detail: step, DetailTooltip: st.hostProgressDetail(), Status: bgTaskRunning, Progress: frac, StartedAt: st.startedAt})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Title < out[j].Title })
+	return out
+}
+func (a *App) remoteBackgroundKey() string {
+	var b strings.Builder
+	for _, task := range a.remoteBackgroundTasks() {
+		fmt.Fprintf(&b, "%s|%s|%s|%.2f|%s;", task.ID, task.Detail, task.DetailTooltip, task.Progress, formatBgDuration(time.Since(task.StartedAt)))
+	}
+	return b.String()
 }

@@ -104,7 +104,7 @@ func (s *Service) Describe(ctx context.Context, _ json.RawMessage) (any, error) 
 		ProtocolVersion:    protocol.ControlProtocolVersion,
 		SchemaVersion:      protocol.ContractSchemaVersion,
 		InstanceID:         s.instanceID,
-		Capabilities:       []string{"rpc", "events", "terminal.data", "files", "git", "agents", "agent.acp", "ai", "context.engine"},
+		Capabilities:       []string{"rpc", "events", "terminal.data", "files", "git", "agents", "agent.acp", "ai", "context.engine", "host.lifecycle.ownedClose"},
 		Methods:            s.registry.Methods(),
 		Events:             append([]string(nil), Events...),
 		Build:              BuildStamp(),

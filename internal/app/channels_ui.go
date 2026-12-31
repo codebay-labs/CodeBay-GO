@@ -163,15 +163,7 @@ func (a *App) channelsSidebarContent() {
 			})
 		}
 		ui.Spacer()
-		addBtn := ui.ButtonBase().Key("ch-im-new-btn").Style(style.Width(controlSize+4), style.Height(controlSize+4), style.Radius(6), style.Justify(style.Center), style.Align(style.Center)).
-			Label(t("新建群聊或私聊", "New chat")).
-			Tooltip(t("发起私聊或新建群聊", "Start DM or create group"))
-		addBtn.Style(style.Hover(style.Background(p.SidebarHoverFill)))
-		addBtn.Children(func() {
-			if svg := Chrome("plus"); svg != nil {
-				ui.Icon(svg).Style(style.Width(15), style.Height(15), style.TextColor(p.Ink))
-			}
-		})
+		addBtn := a.drawerAddControl(t("新建群聊或私聊", "New chat"), t("发起私聊或新建群聊", "Start DM or create group")).Key("ch-im-new-btn")
 		addBtn.PopoverMenuButton(func(menu *ui.Menu) {
 			menu.Item(t("发起私聊…", "New direct message…")).ID("ch-menu-new-dm").OnClick(func() {
 				a.openProfilesDMModal()
@@ -2002,7 +1994,9 @@ func (a *App) channelMessageCard(ch channels.Channel, top channels.Topic, row ch
 						ui.Column().Style(style.Padding(11, 14), style.Gap(8)).Children(func() {
 							a.channelSentQuote(ch, msg)
 							a.channelMessageImages(msg, false)
-							if strings.TrimSpace(userText) != "" || len(msg.Mentions) > 0 {
+							if isChannelFileRecord(msg) {
+								a.channelFileRecord(top.ID, msg, false)
+							} else if strings.TrimSpace(userText) != "" || len(msg.Mentions) > 0 {
 								ui.Spans(channelUserSpans(ch, userText, msg.Mentions,
 									ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Ink))},
 									ui.Span{Style: style.Of(style.FontSize(agentBodyFont), style.TextColor(p.Brand), style.FontWeight(600))})).
@@ -2399,6 +2393,59 @@ func channelStatusRowMeta(ch channels.Channel, msg channels.Message, p Palette) 
 	return icon, badge, detail, tint
 }
 
+func isChannelFileRecord(msg channels.Message) bool {
+	return msg.WorkAction == "artifact_publish" || msg.WorkAction == "change_publish"
+}
+
+func (a *App) channelFileRecord(topic string, msg channels.Message, compact bool) {
+	p := a.palette
+	label := strings.TrimSpace(msg.Text)
+	btn := ui.ButtonBase().Label(label).Tooltip(t("点击预览：", "Click to preview: ")+label).Style(style.MinWidth(0), style.MaxWidth(style.Percent(100)), style.Radius(6), style.Hover(style.Background(p.Hover)))
+	if compact {
+		btn.Style(style.Grow(1))
+	}
+	btn.Children(func() {
+		row := ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0))
+		row.Children(func() {
+			if !compact {
+				if svg := Chrome("folder"); svg != nil {
+					ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.Brand), style.NoShrink(true))
+				}
+			}
+			text := ui.Text(label).Style(style.TextColor(p.Brand), style.MinWidth(0), style.FontSize(agentBodyFont))
+			if compact {
+				text.Style(style.FontSize(11.5), style.MaxLines(2), style.Ellipsis("…"))
+			}
+		})
+	})
+	btn.OnClick(func() { a.previewChannelRecord(topic, msg.ID) })
+}
+
+// Resolve by publication message so an older version never opens the latest file.
+func (a *App) previewChannelRecord(topic string, message int64) {
+	gw := a.channelGW()
+	files := gw.RenderArtifacts(topic)
+	matches := func(file channels.Artifact) bool { return file.Message == message }
+	if i := slices.IndexFunc(files, matches); i >= 0 {
+		a.openArtifactPreview(topic, files[i])
+		return
+	}
+	files, err := gw.Artifacts(topic, false)
+	if err != nil {
+		a.notifyToast(ui.Toast{Title: t("无法加载共享文件", "Cannot load shared files"), Description: err.Error(), Type: "error"})
+		return
+	}
+	if a.channels.artifactsByTopic == nil {
+		a.channels.artifactsByTopic = map[string][]channels.Artifact{}
+	}
+	a.channels.artifactsByTopic[topic] = files
+	if i := slices.IndexFunc(files, matches); i >= 0 {
+		a.openArtifactPreview(topic, files[i])
+		return
+	}
+	a.notifyToast(ui.Toast{Title: t("未找到这条消息的共享文件", "Shared file not found for this message"), Type: "error"})
+}
+
 func (a *App) channelStatusRowCard(ch channels.Channel, top channels.Topic, row channelDisplayRow) {
 	msg := row.msg
 	p := a.palette
@@ -2431,7 +2478,9 @@ func (a *App) channelStatusRowCard(ch channels.Channel, top channels.Topic, row 
 				if senderLabel != "" {
 					ui.Text(senderLabel).Style(style.FontSize(11), style.TextColor(p.Muted), style.NoShrink(true), style.SingleLine(true))
 				}
-				if detail != "" {
+				if isChannelFileRecord(msg) {
+					a.channelFileRecord(top.ID, msg, true)
+				} else if detail != "" {
 					ui.Text(detail).Style(style.FontSize(11.5), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.MaxLines(2), style.Ellipsis("…")).Tooltip(detail)
 				} else {
 					ui.Spacer()
@@ -2442,13 +2491,9 @@ func (a *App) channelStatusRowCard(ch channels.Channel, top channels.Topic, row 
 						*draft += fmt.Sprintf(" #%d ", msg.ID)
 						a.channels.refocus = true
 					})
-				} else if msg.WorkAction == "artifact_publish" || msg.WorkAction == "change_publish" {
+				} else if isChannelFileRecord(msg) {
 					a.workGhostAction(fmt.Sprintf("st-file:%d", msg.ID), "", t("查看", "View"), "", false, func() {
-						a.dockCollapsed = false
-						a.channels.dock.topicID = top.ID
-						a.channels.dock.workTab = 1
-						a.channels.dock.workOpen = true
-						a.loadTopicWork(top.ID)
+						a.previewChannelRecord(top.ID, msg.ID)
 					})
 				}
 				ui.Textf("#%d", msg.ID).Style(style.FontSize(metaFont), style.TextColor(p.Faint), style.NoShrink(true))
@@ -2964,6 +3009,7 @@ func (a *App) channelMarkdownOptions(ch channels.Channel, top channels.Topic, ms
 	return &markdown.Options{
 		Theme:    theme,
 		WrapCode: true,
+		CodeLink: func(code string) (string, bool) { return a.resolveAgentCodeLink(nil, code) },
 		CodeBlock: func(b *markdown.CodeBlockView) {
 			a.channelCodeBlock(b, index, msgID, p)
 			index++
@@ -2987,6 +3033,8 @@ func (a *App) channelMarkdownOptions(ch channels.Channel, top channels.Topic, ms
 			}
 			if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "mailto:") {
 				a.openPreviewLink(url)
+			} else if url != "" && !strings.HasPrefix(url, "#") {
+				a.openChannelFileLink(ch.ID, top.ID, msgID, url)
 			}
 
 			return true
@@ -3218,7 +3266,7 @@ func isFoldableFilePost(msg channels.Message) bool {
 	if len(msg.Tools) > 0 || len(msg.Images) > 0 {
 		return false
 	}
-	return msg.WorkAction == "artifact_publish" || msg.WorkAction == "change_publish"
+	return isChannelFileRecord(msg)
 }
 
 // isFoldableMCPReplyPost reports whether a channel_mcp post is a same-turn
@@ -3582,13 +3630,8 @@ func (a *App) channelDeliverablesStrip(ch channels.Channel, top channels.Topic, 
 					})
 				})
 				chip.OnClick(func() {
-					if hasArt {
-						st.filePopMsgID = 0
-						a.openArtifactPreview(top.ID, art)
-					} else {
-						st.postPopMsgID = 0
-						st.filePopMsgID = msg.ID
-					}
+					st.filePopMsgID = 0
+					a.previewChannelRecord(top.ID, fm.ID)
 				})
 			}
 			a.channelMessageFoldedFiles(top, msg.ID, files, true)
@@ -3733,12 +3776,13 @@ func (a *App) channelFoldedFilesPopover(anchor ui.Element, top channels.Topic, m
 								a.workKindBadge(badge, tint)
 								ui.Textf("#%d · %s", fm.ID, fm.CreatedAt.Format("15:04:05")).Style(style.Font(homeMonoFont), style.FontSize(badgeFont), style.TextColor(p.Muted), style.NoShrink(true))
 								ui.Spacer()
+
+								a.workGhostAction(fmt.Sprintf("ch-file-prev:%d:%d", msgID, i), "expand", t("预览", "Preview"), fm.Text, true, func() {
+									st.filePopMsgID = 0
+									open.Set(false)
+									a.previewChannelRecord(top.ID, fm.ID)
+								})
 								if hasArt {
-									a.workGhostAction(fmt.Sprintf("ch-file-prev:%d:%d", msgID, i), "expand", t("预览", "Preview"), art.Name, true, func() {
-										st.filePopMsgID = 0
-										open.Set(false)
-										a.openArtifactPreview(top.ID, art)
-									})
 									a.workGhostAction(fmt.Sprintf("ch-file-save:%d:%d", msgID, i), "save", t("另存为", "Save as"), art.Name, false, func() {
 										a.saveTopicArtifact(top.ID, art)
 									})

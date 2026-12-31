@@ -235,3 +235,15 @@ func TestRemotePasteCopiesOnServer(t *testing.T) {
 		t.Fatal("paste target not opened")
 	}
 }
+
+func TestFileSavedToastLeavesComposerAlone(tst *testing.T) {
+	a := &App{status: "existing"}
+	a.notifyFileSaved("remote-transfer", "docs/example.html")
+	if a.status != "existing" || len(a.pendingToasts) != 1 {
+		tst.Fatalf("status=%q toasts=%v", a.status, a.pendingToasts)
+	}
+	toast := a.pendingToasts[0]
+	if toast.ID != "remote-transfer" || toast.Title != t("已保存 example.html", "Saved example.html") || toast.Timeout <= 0 {
+		tst.Fatalf("unexpected save feedback: %+v", toast)
+	}
+}

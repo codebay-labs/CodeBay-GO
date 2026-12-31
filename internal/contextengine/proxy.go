@@ -9,7 +9,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -69,13 +71,17 @@ func removeSocket(path string) error {
 // forward sends the upstream request and streams the response byte-for-byte.
 // The returned needAbort reports an upstream stream error after headers were
 // sent: direct callers abort the connection while MITM callers close it.
-func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, meta *prepareResult) (needAbort bool) {
+func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, meta *prepareResult, publicOnly bool) (needAbort bool) {
 	start := meta.At
 	if start.IsZero() {
 		start = time.Now()
 	}
 	reqCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	if rt.ctx != nil {
+		stop := context.AfterFunc(rt.ctx, cancel)
+		defer stop()
+	}
 
 	var bodyReader io.Reader
 	if len(meta.Body) > 0 {
@@ -101,16 +107,24 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 		upReq.Host = parsed.Host
 	}
 
-	resp, err := rt.engine.httpClient().Do(upReq)
+	client := rt.engine.httpClient()
+	if publicOnly {
+		client = rt.engine.publicHTTPClient()
+	}
+	resp, err := client.Do(upReq)
 	if err != nil {
 		if r.Context().Err() != nil || reqCtx.Err() != nil {
 			return true
 		}
+		logContextProxyFailure("upstream", http.StatusBadGateway, err)
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		rt.recordUsage(meta, usageSample{}, 0, time.Now())
 		return false
 	}
 	defer resp.Body.Close()
+	if meta.SkipMeter && resp.StatusCode >= 400 {
+		logContextProxyFailure("control-response", resp.StatusCode, nil)
+	}
 
 	dstHeader := w.Header()
 	for k, vals := range resp.Header {
@@ -149,9 +163,9 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 				ttftMs = int(time.Since(start).Milliseconds())
 			}
 			chunk := buf[:n]
-			if isSSE {
+			if !meta.SkipMeter && isSSE {
 				parser.feed(chunk)
-			} else if !jsonOverflow {
+			} else if !meta.SkipMeter && !jsonOverflow {
 				if jsonBuf.Len()+len(chunk) > maxJSONCapture {
 					jsonOverflow = true
 					jsonBuf.Reset()
@@ -161,7 +175,7 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 			}
 			if _, werr := w.Write(chunk); werr != nil {
 				cancel()
-				upstreamErr = false
+				upstreamErr = true
 				break
 			}
 			if flusher != nil {
@@ -560,7 +574,7 @@ func (rt *Route) mitmHostAllowed(hostport string) bool {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.allowedMITM[host+":"+port] {
+	if !rt.closed && rt.allowedMITM[host+":"+port] {
 		return true
 	}
 	return false
@@ -615,16 +629,26 @@ func (e *Engine) handleMITMConn(conn net.Conn) {
 		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"codebay-context\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
+	if !rt.trackMITMConn(conn) {
+		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
+	defer rt.untrackMITMConn(conn)
 	hostport := req.Host
 	if !strings.Contains(hostport, ":") {
 		hostport += ":443"
 	}
 	if !rt.mitmHostAllowed(hostport) {
+		logContextProxyFailure("connect-target-denied", http.StatusForbidden, nil)
 		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil {
+		return
+	}
+	if rt.blindControlTarget(hostport) {
+		e.blindControlTunnel(rt.ctx, conn, br, hostport)
 		return
 	}
 	ca, err := e.ensureCA()
@@ -638,12 +662,18 @@ func (e *Engine) handleMITMConn(conn net.Conn) {
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
+	// HTTP/1.1 is the inner protocol used by this proxy. Close the TLS
+	// session cleanly; a bare TCP close is an invalid end-of-message for
+	// strict TLS clients when a response has no Content-Length.
 	tlsConn := tls.Server(conn, &tls.Config{
 		Certificates: []tls.Certificate{*leaf},
 		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"http/1.1"},
 	})
+	defer tlsConn.Close()
 	_ = tlsConn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := tlsConn.Handshake(); err != nil {
+		logContextProxyFailure("client-tls", 0, err)
 		return
 	}
 	_ = tlsConn.SetDeadline(time.Time{})
@@ -680,53 +710,66 @@ func (e *Engine) handleMITMConn(conn net.Conn) {
 	if connPort != "" && connPort != "443" {
 		targetAuthority = net.JoinHostPort(host, connPort)
 	}
+	// Reject absolute-form targets and inner Host port changes: the
+	// CONNECT target is the only authorized egress destination.
+	_, targetPort, err := splitHostPort(targetHost, "https")
+	if inner.URL.IsAbs() || inner.URL.Host != "" || err != nil || targetPort != connPort {
+		_, _ = io.WriteString(tlsConn, "HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
 	target := "https://" + targetAuthority + inner.URL.RequestURI()
 
+	// We do not implement a stateful WebSocket Responses bridge. Return
+	// an explicit upgrade refusal so Codex can immediately use HTTPS.
+	if isWebSocketUpgrade(inner) {
+		_, _ = io.WriteString(tlsConn, "HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
 	body, err := readBodyLimit(inner.Body, 64<<20)
 	if err != nil {
 		_, _ = io.WriteString(tlsConn, "HTTP/1.1 413 Request Entity Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
-	protocol := protocolForRequest(rt.protocol, path)
-	modelHint := rt.getModel()
-	reqID := strings.TrimSpace(inner.Header.Get("x-request-id"))
-	if reqID == "" {
-		reqID = strings.TrimSpace(inner.Header.Get("request-id"))
+	// Non-model requests (including workspace discovery, OAuth/control
+	// requests, and native compaction) retain the exact body and do not
+	// enter folding, retrieval or usage accounting.
+	meta := rt.requestMeta(inner, path, protocolForRequest(rt.protocol, path), body)
+	rw := newRawResponseWriter(tlsConn, method)
+	aborted := rt.forward(rw, inner, target, meta, rt.mitmPublicOnly(hostport))
+	rw.finish(!aborted)
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
+}
+
+// Do not log headers, URLs, route tokens, bodies or arbitrary error strings:
+// these may contain credential material. The stage and error type are enough
+// to distinguish CONNECT/TLS/HTTP errors during a support investigation.
+func logContextProxyFailure(stage string, status int, err error) {
+	if err != nil {
+		log.Printf("context-engine proxy: stage=%s status=%d error_type=%T", stage, status, err)
+		return
 	}
-	if reqID == "" {
-		reqID = "gen-" + randomHex(16)
-	}
-	meta := rt.prepare(body, protocol, path, modelHint, reqID)
-	rw := newRawResponseWriter(tlsConn)
-	rw.CloseAfter = true
-	if method != http.MethodPost {
-		meta = &prepareResult{
-			Protocol:  "raw",
-			Model:     modelHint,
-			Main:      false,
-			RequestID: "gen-" + randomHex(16),
-			At:        time.Now(),
-			SkipMeter: true,
-		}
-	}
-	_ = rt.forward(rw, inner, target, meta)
-	rw.finish()
+	log.Printf("context-engine proxy: stage=%s status=%d", stage, status)
 }
 
 // rawResponseWriter streams one HTTP/1.1 response to a MITM TLS connection.
-// The connection is closed after the response (Connection: close), so chunked
-// framing is unnecessary.
+// An upstream may send HTTP/2 data or chunked HTTP/1.1 without a content
+// length. Reframe such messages rather than relying on close-delimited TLS:
+// strict clients (including Codex 0.172) otherwise reject the response.
 type rawResponseWriter struct {
-	conn       net.Conn
-	bufw       *bufio.Writer
-	header     http.Header
-	status     int
-	wrote      bool
-	CloseAfter bool
+	bufw    *bufio.Writer
+	header  http.Header
+	method  string
+	wrote   bool
+	chunked bool
+	noBody  bool
+	failed  error
 }
 
-func newRawResponseWriter(conn net.Conn) *rawResponseWriter {
-	return &rawResponseWriter{conn: conn, bufw: bufio.NewWriter(conn), header: http.Header{}}
+func newRawResponseWriter(conn net.Conn, method string) *rawResponseWriter {
+	return &rawResponseWriter{bufw: bufio.NewWriter(conn), header: http.Header{}, method: method}
 }
 
 func (w *rawResponseWriter) Header() http.Header { return w.header }
@@ -736,41 +779,67 @@ func (w *rawResponseWriter) WriteHeader(code int) {
 		return
 	}
 	w.wrote = true
-	w.status = code
-	if w.status == 0 {
-		w.status = 200
-	}
-	text := http.StatusText(w.status)
+	text := http.StatusText(code)
 	if text == "" {
 		text = "Status"
 	}
-	_, _ = w.bufw.WriteString("HTTP/1.1 " + strconv.Itoa(w.status) + " " + text + "\r\n")
+	w.noBody = w.method == http.MethodHead || (code >= 100 && code < 200) || code == http.StatusNoContent || code == http.StatusNotModified
 	w.header.Set("Connection", "close")
 	w.header.Del("Transfer-Encoding")
+	if !w.noBody && w.header.Get("Content-Length") == "" {
+		w.chunked = true
+		w.header.Set("Transfer-Encoding", "chunked")
+	}
+	_, _ = w.bufw.WriteString("HTTP/1.1 " + strconv.Itoa(code) + " " + text + "\r\n")
 	_ = w.header.Write(w.bufw)
 	_, _ = w.bufw.WriteString("\r\n")
-	_ = w.bufw.Flush()
+	w.failed = w.bufw.Flush()
 }
 
 func (w *rawResponseWriter) Write(p []byte) (int, error) {
 	if !w.wrote {
 		w.WriteHeader(http.StatusOK)
 	}
+	if w.failed != nil {
+		return 0, w.failed
+	}
+	if w.noBody || len(p) == 0 {
+		return len(p), nil
+	}
+	if w.chunked {
+		if _, err := fmt.Fprintf(w.bufw, "%x\r\n", len(p)); err != nil {
+			w.failed = err
+			return 0, err
+		}
+	}
 	n, err := w.bufw.Write(p)
+	if err == nil && w.chunked {
+		_, err = w.bufw.WriteString("\r\n")
+	}
 	if err == nil {
 		err = w.bufw.Flush()
 	}
+	w.failed = err
 	return n, err
 }
 
 func (w *rawResponseWriter) Flush() {
-	if w.bufw != nil {
-		_ = w.bufw.Flush()
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.failed == nil {
+		w.failed = w.bufw.Flush()
 	}
 }
 
-func (w *rawResponseWriter) finish() {
-	if w.bufw != nil {
-		_ = w.bufw.Flush()
+func (w *rawResponseWriter) finish(success bool) {
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
 	}
+	// Never terminate a truncated upstream response as successfully
+	// completed. A missing terminal chunk causes the client to reject it.
+	if success && w.chunked && w.failed == nil {
+		_, _ = w.bufw.WriteString("0\r\n\r\n")
+	}
+	_ = w.bufw.Flush()
 }

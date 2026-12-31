@@ -175,6 +175,7 @@ func (a *App) applySettingsValues(values map[string]any) {
 		values = map[string]any{}
 	}
 	a.setSettingsValues(values)
+	a.reconcileActiveProject()
 	if v, ok := values["appearance"].(string); ok {
 		a.appearance = v
 	}
@@ -328,10 +329,14 @@ func (a *App) applyLocalEvent(ev protocol.Event) {
 	case protocol.EventProjectsChanged:
 		if err := a.refreshProjectsFromDaemon(); err != nil {
 			a.err = err.Error()
-		} else if a.activeProject == "" && len(a.projectList) > 0 {
-			a.activeProject = a.projectList[0].ID
+		} else {
+			a.reconcileActiveProject()
 		}
 	case protocol.EventWorkspaceChanged:
+		_, busy := a.workspaceWriter.version()
+		if busy {
+			return
+		}
 		if err := a.refreshWorkspaceFromDaemon(); err != nil {
 			a.err = err.Error()
 		}

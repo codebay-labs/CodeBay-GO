@@ -92,7 +92,7 @@ func TestValidateHostAndKnownHostSet(t *testing.T) {
 		ProjectRemotes: []string{"buildbox:2222"},
 		ChannelRemotes: []string{"devbox", "agentbox"},
 	})
-	if strings.Join(known, ",") != "agentbox,buildbox:2222,devbox,user@devbox" {
+	if strings.Join(known, ",") != "devbox,user@devbox" {
 		t.Fatalf("known = %v", known)
 	}
 	if strings.Join(disabled, ",") != "devbox" {
@@ -117,6 +117,7 @@ type fakeRemoteDaemon struct {
 	connSeq          atomic.Int64
 	lastStart        acpservice.StartParams
 	lastPrompt       acpservice.PromptParams
+	ownedCloses      map[string]string
 	capabilities     []string
 	lastPreview      files.PreviewRequest
 	preview          files.Preview
@@ -222,6 +223,21 @@ func (f *fakeRemoteDaemon) serve(c *ipc.Client) {
 			result := f.preview
 			f.mu.Unlock()
 			res = result
+		case protocol.MethodAgentClose:
+			var p struct {
+				ID      string `json:"id"`
+				Attempt string `json:"expected_channel_attempt"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			if p.Attempt != "" {
+				f.mu.Lock()
+				if f.ownedCloses == nil {
+					f.ownedCloses = map[string]string{}
+				}
+				f.ownedCloses[p.ID] = p.Attempt
+				delete(f.sessions, p.ID)
+				f.mu.Unlock()
+			}
 		case protocol.MethodAgentStart:
 			var p acpservice.StartParams
 			_ = json.Unmarshal(req.Params, &p)

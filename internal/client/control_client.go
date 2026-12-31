@@ -455,15 +455,22 @@ func (c *ControlClient) callRPC(ctx context.Context, method string, params any, 
 		Method         string `json:"method"`
 		Params         any    `json:"params"`
 		IdempotencyKey string `json:"idempotency_key,omitempty"`
-	}{ID: id, Method: method, Params: params, IdempotencyKey: idemKey}
+		TimeoutMS      int64  `json:"timeout_ms,omitempty"`
+	}{ID: id, Method: method, Params: params, IdempotencyKey: idemKey, TimeoutMS: remainingRPCMS(ctx)}
 	body, err := json.Marshal(envelope)
 	if err != nil {
 		return err
 	}
 
+	var started atomic.Bool
 	call := func() ([]ipc.Frame, error) {
 		c.callMu.Lock()
 		defer c.callMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		started.Store(true)
+		defer started.Store(false)
 		c.connMu.Lock()
 		conn := c.call
 		c.connMu.Unlock()
@@ -487,6 +494,10 @@ func (c *ControlClient) callRPC(ctx context.Context, method string, params any, 
 		select {
 		case <-done:
 		case <-ctx.Done():
+			// A queued/canceled RPC doesn't own the in-flight control socket.
+			if !started.Load() {
+				return ctx.Err()
+			}
 			c.connMu.Lock()
 			conn := c.call
 			c.connMu.Unlock()

@@ -115,6 +115,7 @@ func (a *App) SetupPlatform() {
 		// next launch reopens it without ever touching a buffer.
 		a.captureWorkspace(a.activeProject)
 		a.saveWorkspaces()
+		a.workspaceWriter.wait(2 * time.Second)
 		// Ending sessions talks to the daemon, two seconds a session at worst.
 		// Quitting must not look like a hang when one of them does not answer:
 		// the work gets a bounded time and the quit goes on either way.

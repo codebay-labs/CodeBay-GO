@@ -22,10 +22,18 @@ type hostAuthPayload struct {
 }
 
 type hostProgressPayload struct {
-	Host    string  `json:"host"`
-	Attempt uint64  `json:"attempt"`
-	Frac    float64 `json:"frac"`
-	Step    string  `json:"step,omitempty"`
+	Host        string                     `json:"host"`
+	Attempt     uint64                     `json:"attempt"`
+	Frac        float64                    `json:"frac"`
+	Step        string                     `json:"step,omitempty"`
+	Phase       protocol.HostProgressPhase `json:"phase,omitempty"`
+	StagedBytes int64                      `json:"staged_bytes,omitempty"`
+	TotalBytes  int64                      `json:"total_bytes,omitempty"`
+	StartedAtMS int64                      `json:"started_at_ms,omitempty"`
+}
+
+func (e hostProgressPayload) progress() protocol.HostProgress {
+	return protocol.NormalizeHostProgress(protocol.HostProgress{Frac: e.Frac, Step: e.Step, Phase: e.Phase, StagedBytes: e.StagedBytes, TotalBytes: e.TotalBytes, StartedAtMS: e.StartedAtMS})
 }
 
 type hostLogPayload struct {
@@ -34,79 +42,19 @@ type hostLogPayload struct {
 	Lines   []string `json:"lines"`
 }
 
-// hostErrorReasonText maps the daemon's stable failure reason to UI copy.
-func hostErrorReasonText(reason, fallback string) string {
-	switch reason {
-	case "auth_required":
-		return errSSHPasswordPending.Error()
-	case "auth_cancelled":
-		return t("已取消 SSH 密码认证，请点击重试。", "SSH password authentication was cancelled; retry to connect.")
-	case "auth_failed":
-		return t("SSH 认证失败，请检查密码或密钥。", "SSH authentication failed; check the password or key.")
-	case "disabled":
-		return t("该主机已停用。", "This host is disabled.")
-	case "not_configured":
-		return t("本地 daemon 未配置主机路由。", "Host routing is not configured in the local daemon.")
-	case "daemon_unreachable":
-		return t("无法连接主机上的 CodeBay daemon。", "Cannot reach the CodeBay daemon on the host.")
-	case "disconnected":
-		return t("与主机的连接已断开。", "The connection to the host was lost.")
-	case "connect_failed":
-		return t("连接主机失败，请检查网络或 SSH 配置。", "Failed to connect to the host; check the network or SSH config.")
-	}
-	if fallback != "" {
-		return fallback
-	}
-	return t("连接主机失败。", "Failed to connect to the host.")
-}
-
-// hostStatusErrorText turns one HostStatus failure into the message the
-// connection view and host list show.
+// hostStatusErrorText and hostConnectErrorText expose the current localized
+// summary; the presentation object retains diagnostics for the UI detail.
 func (a *App) hostStatusErrorText(s protocol.HostStatus) string {
-	if s.Disabled || s.State == protocol.HostStateDisabled {
-		return hostErrorReasonText("disabled", "")
+	if e := hostFailureFromStatus(s); e != nil {
+		return e.Error()
 	}
-	if s.Error == nil {
-		if s.State == protocol.HostStateConnected {
-			return ""
-		}
-		return hostErrorReasonText("", "")
-	}
-	reason := s.Error.Reason
-	base := hostErrorReasonText(reason, s.Error.Message)
-	msg := strings.TrimSpace(s.Error.Message)
-	if msg == "" || reason == "auth_required" || reason == "auth_cancelled" ||
-		reason == "disabled" || reason == "not_configured" || strings.Contains(base, msg) {
-		return base
-	}
-	return base + ": " + msg
+	return ""
 }
-
-// hostConnectErrorText turns one hosts.* RPC error into a readable message.
 func (a *App) hostConnectErrorText(err error) string {
-	if err == nil {
-		return ""
+	if e := hostFailureFromError(err); e != nil {
+		return e.Error()
 	}
-	var pe *protocol.Error
-	if errors.As(err, &pe) {
-		if pe.Code == protocol.CodeHostUnavailable {
-			reason := protocolErrorReason(err)
-			if reason == "auth_required" {
-				return errSSHPasswordPending.Error()
-			}
-			return hostErrorReasonText(reason, pe.Message)
-		}
-		if pe.Message != "" {
-			return pe.Message
-		}
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return t("连接主机超时。", "Timed out connecting to the host.")
-	}
-	if errors.Is(err, errLocalDaemonUnavailable) {
-		return t("本地 daemon 尚未就绪，请稍后重试。", "The local daemon is not ready; try again shortly.")
-	}
-	return err.Error()
+	return ""
 }
 
 // protocolErrorReason extracts data.reason from a coded host_unavailable error.
@@ -143,6 +91,9 @@ func protocolErrorReason(err error) string {
 // is safe from the event goroutine, the connect goroutine and the UI thread.
 // Callers repaint on the UI goroutine.
 func (a *App) applyHostStatus(host string, s protocol.HostStatus) bool {
+	return a.applyHostStatusEpoch(host, s, nil)
+}
+func (a *App) applyHostStatusEpoch(host string, s protocol.HostStatus, epoch *uint64) bool {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		host = strings.TrimSpace(s.Host)
@@ -151,18 +102,28 @@ func (a *App) applyHostStatus(host string, s protocol.HostStatus) bool {
 		return false
 	}
 	a.remotesMu.Lock()
+	if epoch != nil && *epoch != a.remoteEpoch {
+		a.remotesMu.Unlock()
+		return false
+	}
 	a.remoteMaps()
 	st := a.remoteStates[host]
 	if st == nil {
 		st = &remoteConnState{}
 		a.remoteStates[host] = st
 	}
-	if s.Attempt != 0 && s.Attempt < st.attempt || st.declined && s.Attempt <= st.attempt && s.Auth.Pending {
+	staleConnecting := s.Attempt != 0 && st.terminalAttempt == s.Attempt && (s.State == protocol.HostStateConnecting || s.State == protocol.HostStateReconnecting || s.Connecting || s.Reconnecting)
+	if s.Attempt != 0 && s.Attempt < st.attempt || st.declined && s.Attempt <= st.attempt && s.Auth.Pending || staleConnecting {
 		a.remotesMu.Unlock()
 		return false
 	}
 	prevChallenge := st.challengeID
 	prevAsk := st.askPassword
+	newAttempt := s.Attempt > st.attempt
+	if newAttempt {
+		st.terminalAttempt = 0
+	}
+	wasConnecting := st.connecting
 	switch {
 	case s.Disabled || s.State == protocol.HostStateDisabled:
 		st.queued = false
@@ -172,9 +133,12 @@ func (a *App) applyHostStatus(host string, s protocol.HostStatus) bool {
 		st.pwErr = ""
 		st.pwSubmitting = false
 		st.declined = false
-		st.err = ""
-		st.frac, st.step = 0, ""
+		st.setHostFailure(nil)
+		st.setHostProgress(protocol.HostProgress{})
 	case s.Connected:
+		st.retryAt = time.Time{}
+		st.failure = nil
+		st.failures = 0
 		st.queued = false
 		st.connecting = false
 		st.askPassword = false
@@ -182,21 +146,21 @@ func (a *App) applyHostStatus(host string, s protocol.HostStatus) bool {
 		st.pwErr = ""
 		st.pwSubmitting = false
 		st.declined = false
-		st.err = ""
-		st.frac, st.step = 1, ""
+		st.setHostFailure(nil)
+		st.setHostProgress(protocol.HostProgress{Frac: 1})
 	case s.Auth.Pending || (s.Error != nil && s.Error.Reason == "auth_required"):
 		st.queued = false
 		st.connecting = false
 		st.askPassword = true
 		st.declined = false
-		st.frac, st.step = 0, ""
+		st.setHostProgress(protocol.HostProgress{})
 		if s.Auth.ChallengeID != "" {
 			st.challengeID = s.Auth.ChallengeID
 		}
 		if st.challengeID == "" || (prevChallenge != "" && prevChallenge != st.challengeID) || !prevAsk {
 			st.pwErr = ""
 		}
-		st.err = errSSHPasswordPending.Error()
+		st.setHostFailure(&hostFailure{reason: "auth_required"})
 	case s.Auth.Declined || (s.Error != nil && s.Error.Reason == "auth_cancelled"):
 		st.queued = false
 		st.connecting = false
@@ -205,8 +169,8 @@ func (a *App) applyHostStatus(host string, s protocol.HostStatus) bool {
 		st.pwErr = ""
 		st.pwSubmitting = false
 		st.declined = true
-		st.err = hostErrorReasonText("auth_cancelled", "")
-		st.frac, st.step = 0, ""
+		st.setHostFailure(&hostFailure{reason: "auth_cancelled"})
+		st.setHostProgress(protocol.HostProgress{})
 	case s.State == protocol.HostStateConnecting || s.State == protocol.HostStateReconnecting || s.Connecting || s.Reconnecting:
 		st.queued = false
 		st.connecting = true
@@ -215,9 +179,8 @@ func (a *App) applyHostStatus(host string, s protocol.HostStatus) bool {
 		st.pwErr = ""
 		st.pwSubmitting = false
 		st.declined = false
-		st.err = ""
-		st.step = s.Progress.Step
-		st.frac = s.Progress.Frac
+		st.setHostFailure(nil)
+		st.setHostProgress(s.Progress)
 	case s.State == protocol.HostStateFailed || s.Error != nil:
 		st.queued = false
 		st.connecting = false
@@ -225,8 +188,8 @@ func (a *App) applyHostStatus(host string, s protocol.HostStatus) bool {
 		st.challengeID = ""
 		st.pwErr = ""
 		st.pwSubmitting = false
-		st.err = a.hostStatusErrorText(s)
-		st.frac, st.step = 0, ""
+		st.setHostFailure(hostFailureFromStatus(s))
+		st.setHostProgress(protocol.HostProgress{})
 	default:
 		// disconnected / unknown host: the link is down and no attempt runs.
 		st.queued = false
@@ -236,20 +199,41 @@ func (a *App) applyHostStatus(host string, s protocol.HostStatus) bool {
 		st.pwErr = ""
 		st.pwSubmitting = false
 		st.declined = false
-		st.err = ""
-		st.frac, st.step = 0, ""
+		st.setHostFailure(nil)
+		st.setHostProgress(protocol.HostProgress{})
+	}
+	if st.connecting {
+		if s.Progress.StartedAtMS > 0 {
+			st.startedAt = time.UnixMilli(s.Progress.StartedAtMS)
+		} else if newAttempt || !wasConnecting || st.startedAt.IsZero() {
+			st.startedAt = time.Now()
+		}
+	} else {
+		st.startedAt = time.Time{}
+		if s.Attempt != 0 {
+			st.terminalAttempt = s.Attempt
+		}
 	}
 	if s.Attempt > st.attempt {
 		st.attempt = s.Attempt
 	}
+	busy := st.connecting
 	a.remotesMu.Unlock()
+	if busy {
+		a.wakeAgentPulse()
+	}
 	return true
 }
 
 // mirrorHostStatus applies a status from a background connect goroutine and
 // schedules one repaint when a UI exists.
 func (a *App) mirrorHostStatus(host string, s protocol.HostStatus) {
-	a.applyHostStatus(host, s)
+	a.mirrorHostStatusEpoch(host, s, nil)
+}
+func (a *App) mirrorHostStatusEpoch(host string, s protocol.HostStatus, epoch *uint64) {
+	if !a.applyHostStatusEpoch(host, s, epoch) {
+		return
+	}
 	if a.win != nil || a.currentModelContext() != nil {
 		a.post(func() { a.invalidateMainWindow() })
 	}
@@ -265,13 +249,16 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 		if json.Unmarshal(ev.Payload, &s) != nil {
 			return true
 		}
+		if a.machineUnavailable(s.Host) && !s.Disabled && s.Known {
+			return true
+		}
 		a.applyHostStatus(s.Host, s)
 		a.invalidateMainWindow()
 		return true
 
 	case protocol.EventHostProgress:
 		var e hostProgressPayload
-		if json.Unmarshal(ev.Payload, &e) != nil || strings.TrimSpace(e.Host) == "" {
+		if json.Unmarshal(ev.Payload, &e) != nil || strings.TrimSpace(e.Host) == "" || a.machineUnavailable(e.Host) {
 			return true
 		}
 		a.remotesMu.Lock()
@@ -282,11 +269,13 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 			a.remoteStates[e.Host] = st
 		}
 		// Late callbacks from a superseded attempt must not move the bar.
-		if e.Attempt != 0 && st.attempt != 0 && e.Attempt < st.attempt {
+		if e.Attempt != 0 && (st.attempt != 0 && e.Attempt < st.attempt || st.terminalAttempt == e.Attempt) {
 			a.remotesMu.Unlock()
 			return true
 		}
-		if e.Attempt > st.attempt {
+		newAttempt := e.Attempt > st.attempt
+		if newAttempt {
+			st.terminalAttempt = 0
 			st.attempt = e.Attempt
 			st.askPassword = false
 			st.challengeID = ""
@@ -294,14 +283,26 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 			st.pwSubmitting = false
 			st.declined = false
 		}
-		if a.remotes[e.Host] == nil {
+		if e.Frac >= 1 || e.progress().Phase == protocol.HostPhaseReady {
+			st.connecting = false
+			st.startedAt = time.Time{}
+			st.terminalAttempt = e.Attempt
+		} else if a.remotes[e.Host] == nil {
+			if e.StartedAtMS > 0 {
+				st.startedAt = time.UnixMilli(e.StartedAtMS)
+			} else if newAttempt || !st.connecting || st.startedAt.IsZero() {
+				st.startedAt = time.Now()
+			}
 			st.connecting = true
 			st.queued = false
-			st.err = ""
+			st.setHostFailure(nil)
 		}
-		st.frac = e.Frac
-		st.step = e.Step
+		st.setHostProgress(e.progress())
+		busy := st.connecting
 		a.remotesMu.Unlock()
+		if busy {
+			a.wakeAgentPulse()
+		}
 		a.invalidateMainWindow()
 		return true
 
@@ -340,8 +341,8 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 			st.pwErr = ""
 		}
 		st.pwSubmitting = false
-		st.err = errSSHPasswordPending.Error()
-		st.frac, st.step = 0, ""
+		st.setHostFailure(&hostFailure{reason: "auth_required"})
+		st.setHostProgress(protocol.HostProgress{})
 		if fresh {
 			// A new challenge is a new prompt: forget a previous dismissal.
 			delete(a.pwModalAsked, e.Host)
@@ -369,7 +370,7 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 			if st.challengeID == "" {
 				st.challengeID = e.ChallengeID
 			}
-			st.err = errSSHPasswordPending.Error()
+			st.setHostFailure(&hostFailure{reason: "auth_required"})
 			st.pwErr = t("密码错误，请重试。", "Incorrect password. Retry.")
 			delete(a.pwModalAsked, e.Host)
 			if a.pwModalHost == "" || a.pwModalHost == e.Host {
@@ -398,8 +399,8 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 			st.pwSubmitting = false
 			st.declined = false
 			st.connecting = true
-			st.err = ""
-			st.frac, st.step = 0, ""
+			st.setHostFailure(nil)
+			st.setHostProgress(protocol.HostProgress{})
 			if e.Attempt > st.attempt {
 				st.attempt = e.Attempt
 			}
@@ -432,13 +433,13 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 			st.connecting = false
 			if e.Reason == "cancelled" || e.Reason == "" {
 				st.declined = true
-				if wasPrompt || st.err == "" || st.err == errSSHPasswordPending.Error() {
-					st.err = hostErrorReasonText("auth_cancelled", "")
+				if wasPrompt || st.err == "" || st.failureReason == "auth_required" {
+					st.setHostFailure(&hostFailure{reason: "auth_cancelled"})
 				}
 			} else if wasPrompt {
-				st.err = hostErrorReasonText(e.Reason, "")
+				st.setHostFailure(&hostFailure{reason: e.Reason})
 			}
-			st.frac, st.step = 0, ""
+			st.setHostProgress(protocol.HostProgress{})
 		}
 		if a.pwModalHost == e.Host {
 			a.pwModalHost = ""
@@ -464,6 +465,9 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 // it into remoteStates. It returns immediately: the ready hook and reconnect
 // resync call it from the UI goroutine, and a dead daemon must not stall them.
 func (a *App) syncHostStates() {
+	a.remotesMu.Lock()
+	epoch := a.remoteEpoch
+	a.remotesMu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -473,9 +477,30 @@ func (a *App) syncHostStates() {
 		}
 		a.post(func() {
 			for _, s := range out.Hosts {
-				a.applyHostStatus(s.Host, s)
+				a.applyHostStatusEpoch(s.Host, s, &epoch)
 			}
 			a.invalidateMainWindow()
 		})
 	}()
+}
+
+// A daemon process owns its attempt counters. Reset only on instance change,
+// not an ordinary event-stream reconnect. Retire local UI clients, not remote
+// sessions, processes or the daemon. Old RPC snapshots are epoch-gated.
+func (a *App) resetRemoteHostMirrors() {
+	a.remotesMu.Lock()
+	a.remoteEpoch++
+	old := a.remotes
+	a.remotes = map[string]*remoteBackend{}
+	a.remoteStates = map[string]*remoteConnState{}
+	a.remoteBoots = map[string]*remoteBoot{}
+	a.pwModalHost = ""
+	clear(a.pwModalAsked)
+	a.remotesMu.Unlock()
+	for host, b := range old {
+		if b != nil {
+			go b.closePipes()
+			a.dropRemoteLSPWorkspaces(host)
+		}
+	}
 }

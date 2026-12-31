@@ -1,6 +1,7 @@
 package contextengine
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -15,12 +16,13 @@ import (
 
 // binding is one allowed upstream base for a route.
 type binding struct {
-	key      string
-	protocol string
-	scheme   string
-	auth     string
-	host     string
-	basePath string
+	key        string
+	protocol   string
+	scheme     string
+	auth       string
+	host       string
+	basePath   string
+	publicOnly bool
 }
 
 // Route is one session's loopback binding, folding plan and MCP endpoint.
@@ -37,6 +39,8 @@ type Route struct {
 	maxOutput  int
 	tools      bool
 	createdAt  time.Time
+	ctx        context.Context
+	cancel     context.CancelFunc
 
 	planMu           sync.Mutex
 	retrieval        retrievalState
@@ -48,6 +52,7 @@ type Route struct {
 	bindings         map[string]*binding
 	bindingList      []*binding
 	allowedMITM      map[string]bool
+	mitmConns        map[net.Conn]struct{}
 	bindingsMade     []string
 
 	plan       plan
@@ -203,8 +208,21 @@ func (rt *Route) BindURL(upstream, protocol string) (string, error) {
 		host:     host,
 		basePath: basePath,
 	}
+	// The engine accepts local provider bindings explicitly declared by
+	// the user. A Codex/OMP HTTPS provider hostname is public-only, even
+	// if someone holding its route token tries the direct HTTP path.
+	if scheme == "https" && (strings.EqualFold(rt.agent, "codex") || strings.EqualFold(rt.agent, "omp")) {
+		b.publicOnly = true
+		if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+			b.publicOnly = false
+		}
+	}
 	b.key = protoMarker(proto) + "|" + scheme + "|" + auth + "|" + basePath
 	rt.mu.Lock()
+	if rt.closed {
+		rt.mu.Unlock()
+		return "", errors.New("context-engine: route closed")
+	}
 	if _, ok := rt.bindings[b.key]; !ok {
 		rt.bindings[b.key] = b
 		rt.bindingList = append(rt.bindingList, b)
@@ -258,6 +276,12 @@ func (rt *Route) MITMTarget() (proxyOrigin, rootCA, combinedCA string, ok bool) 
 	if !rt.wantsMITM() {
 		return "", "", "", false
 	}
+	rt.mu.Lock()
+	closed := rt.closed
+	rt.mu.Unlock()
+	if closed {
+		return "", "", "", false
+	}
 	ln, err := rt.engine.ensureMITM()
 	if err != nil || ln == nil {
 		return "", "", "", false
@@ -268,6 +292,10 @@ func (rt *Route) MITMTarget() (proxyOrigin, rootCA, combinedCA string, ok bool) 
 	}
 	root, combo := ca.paths()
 	rt.mu.Lock()
+	if rt.closed {
+		rt.mu.Unlock()
+		return "", "", "", false
+	}
 	rt.initMITMHostsLocked()
 	rt.mu.Unlock()
 	return "http://codebay-ctx:" + rt.token + "@" + ln.Addr().String(), root, combo, true
@@ -377,6 +405,9 @@ func badPath(p string) bool {
 func (rt *Route) lookupBinding(marker, scheme, auth, reqPath string) *binding {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if rt.closed {
+		return nil
+	}
 	var best *binding
 	for _, b := range rt.bindingList {
 		if b.scheme != scheme || !strings.EqualFold(b.auth, auth) {
@@ -405,6 +436,10 @@ func (rt *Route) update(upd RouteUpdate) error {
 	}
 	if upd.ProviderID != "" {
 		if rt.providerID != upd.ProviderID {
+			if rt.providerID != "" {
+				rt.window = 0
+				rt.maxOutput = 0
+			}
 			rt.planKey = ""
 			rt.planLoaded = false
 			rt.plan = plan{}
@@ -421,7 +456,12 @@ func (rt *Route) update(upd RouteUpdate) error {
 		rt.providerID = upd.ProviderID
 	}
 	if upd.Model != "" {
-		rt.model = upd.Model
+		model := canonicalRouteModel(upd.Model)
+		if model != rt.model {
+			rt.window = 0
+			rt.maxOutput = 0
+		}
+		rt.model = model
 	}
 	if upd.Window > 0 {
 		rt.window = upd.Window
@@ -442,6 +482,9 @@ func (rt *Route) close() {
 		return
 	}
 	rt.closed = true
+	if rt.cancel != nil {
+		rt.cancel()
+	}
 	ln := rt.mcpLn
 	srv := rt.mcpSrv
 	sock := rt.mcpPath
@@ -450,7 +493,13 @@ func (rt *Route) close() {
 	rt.mcpPath = ""
 	rt.bindings = map[string]*binding{}
 	rt.bindingList = nil
+	rt.allowedMITM = nil
+	conns := rt.mitmConns
+	rt.mitmConns = nil
 	rt.mu.Unlock()
+	for conn := range conns {
+		_ = conn.Close()
+	}
 	if srv != nil {
 		_ = srv.Close()
 	}
@@ -462,17 +511,54 @@ func (rt *Route) close() {
 	}
 }
 
-// handleProxy is invoked by the loopback HTTP server for an allowed binding.
-func (rt *Route) handleProxy(w http.ResponseWriter, r *http.Request, target, protocol, pathHint string, _ *binding) {
-	if r.Method != http.MethodPost {
-		rt.forwardRaw(w, r, target)
-		return
+// trackMITMConn ties already-authenticated socket lifetime to its route.
+// Revoking the route immediately closes its active CONNECT sessions, and a
+// token lookup racing with revocation cannot re-register an old connection.
+func (rt *Route) trackMITMConn(conn net.Conn) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.closed {
+		return false
 	}
-	body, err := readBodyLimit(r.Body, 64<<20)
-	if err != nil {
-		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-		return
+	if rt.mitmConns == nil {
+		rt.mitmConns = make(map[net.Conn]struct{})
 	}
+	rt.mitmConns[conn] = struct{}{}
+	return true
+}
+
+func (rt *Route) untrackMITMConn(conn net.Conn) {
+	rt.mu.Lock()
+	delete(rt.mitmConns, conn)
+	rt.mu.Unlock()
+}
+
+func canonicalRouteModel(model string) string {
+	model = strings.TrimSpace(model)
+	var decoded string
+	if json.Unmarshal([]byte(model), &decoded) == nil {
+		return strings.TrimSpace(decoded)
+	}
+	return model
+}
+
+// Do not classify arbitrary POST bodies as model calls. Restrict context
+// rewriting to known inference endpoints; control plane and native compact
+// endpoints may contain model-looking payloads but must remain transparent.
+func isModelPost(method, path string, body []byte) bool {
+	if method != http.MethodPost || len(body) == 0 {
+		return false
+	}
+	path = strings.ToLower(strings.TrimSuffix(path, "/"))
+	for _, suffix := range []string{"/messages", "/chat/completions", "/completions", "/responses", ":generatecontent", ":streamgeneratecontent"} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (rt *Route) requestMeta(r *http.Request, path, protocol string, body []byte) *prepareResult {
 	modelHint := rt.getModel()
 	reqID := strings.TrimSpace(r.Header.Get("x-request-id"))
 	if reqID == "" {
@@ -481,22 +567,28 @@ func (rt *Route) handleProxy(w http.ResponseWriter, r *http.Request, target, pro
 	if reqID == "" {
 		reqID = "gen-" + randomHex(16)
 	}
-	meta := rt.prepare(body, protocol, pathHint, modelHint, reqID)
-	if needAbort := rt.forward(w, r, target, meta); needAbort {
-		panic(http.ErrAbortHandler)
+	if !isModelPost(r.Method, path, body) {
+		return &prepareResult{
+			Body: body, Protocol: "raw", Model: modelHint, RequestID: reqID,
+			At: time.Now(), SkipMeter: true,
+		}
 	}
+	return rt.prepare(body, protocol, path, modelHint, reqID)
 }
 
-func (rt *Route) forwardRaw(w http.ResponseWriter, r *http.Request, target string) {
-	meta := &prepareResult{
-		Protocol:  "raw",
-		Model:     rt.getModel(),
-		Main:      false,
-		RequestID: "gen-" + randomHex(16),
-		At:        time.Now(),
-		SkipMeter: true,
+// handleProxy is invoked by the loopback HTTP server for an allowed binding.
+func (rt *Route) handleProxy(w http.ResponseWriter, r *http.Request, target, protocol, pathHint string, b *binding) {
+	if isWebSocketUpgrade(r) {
+		http.Error(w, "WebSocket upgrades are not supported; use HTTP POST", http.StatusUpgradeRequired)
+		return
 	}
-	if needAbort := rt.forward(w, r, target, meta); needAbort {
+	body, err := readBodyLimit(r.Body, 64<<20)
+	if err != nil {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	meta := rt.requestMeta(r, pathHint, protocol, body)
+	if needAbort := rt.forward(w, r, target, meta, b != nil && b.publicOnly); needAbort {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -580,6 +672,10 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	window := rt.window
 	tools := rt.tools
 	maxOutput := rt.maxOutput
+	if rt.model == "" || canonicalRouteModel(model) != rt.model {
+		window = 0
+		maxOutput = 0
+	}
 	closed := rt.closed
 	rt.cleanRecoveredLocked(turn)
 	rt.mu.Unlock()
@@ -588,7 +684,14 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 		return res, false
 	}
 	if window <= 0 {
-		window = rt.engine.modelWindow(model)
+		if strings.EqualFold(rt.agent, "codex") {
+			// Codex model/catalog windows are host-, account- and model-
+			// specific. Only use explicitly supplied exact overrides here;
+			// the adapter initializes and refreshes the actual runtime window.
+			window = rt.engine.explicitModelWindow(model)
+		} else {
+			window = rt.engine.modelWindow(model)
+		}
 	}
 	if window <= 0 {
 		res.Reason = "unknown model window; observe only"

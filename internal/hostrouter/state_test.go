@@ -1102,3 +1102,165 @@ func TestSubscribeAckBeforeDispatch(t *testing.T) {
 		t.Fatalf("dial count = %d, want 2 (call + events)", got)
 	}
 }
+
+func TestRegisteredHostLifecycleRejectsHistoricalReferences(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	var mu sync.Mutex
+	attempts := map[string]int{}
+	r := New(Options{KnownHosts: func() []string { return []string{"valid", "disabled"} }, DialHost: func(ctx context.Context, host string) (func() (*ipc.Client, error), func(), error) {
+		mu.Lock()
+		attempts[host]++
+		mu.Unlock()
+		return fake.dial, nil, nil
+	}, TunnelSocket: func(host string) string { return filepath.Join(t.TempDir(), "h.sock") }, PulseInterval: -1})
+	defer r.Close()
+	r.SyncDisabledHosts([]string{"disabled"})
+	r.Prewarm([]string{"orphan", "disabled"})
+	if _, err := r.ensureLink(context.Background(), "orphan"); err == nil {
+		t.Fatal("historical reference could start SSH")
+	}
+	if _, err := r.ensureLink(context.Background(), "disabled"); err == nil {
+		t.Fatal("disabled host could start SSH")
+	}
+	if _, err := r.Connect(context.Background(), "valid"); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	before := r.hosts["valid"].attempt
+	r.mu.Unlock()
+	r.SyncKnownHosts([]string{"disabled"})
+	r.Prewarm([]string{"valid", "orphan"})
+	if _, err := r.Connect(context.Background(), "valid"); err == nil {
+		t.Fatal("removed host accepted")
+	}
+	if _, err := r.CallHost(context.Background(), "valid", "describe", nil); err == nil {
+		t.Fatal("removed host routed")
+	}
+	r.reportProgress("valid", before, 1, "late")
+	if out := r.List(); len(out) != 1 || out[0].Host != "disabled" {
+		t.Fatalf("stale host stayed listed: %+v", out)
+	}
+	if got := r.Status().(map[string]HostStatus); len(got) != 0 {
+		t.Fatalf("disabled/removed counted: %+v", got)
+	}
+	r.SyncKnownHosts([]string{"valid", "disabled"})
+	r.SyncDisabledHosts(nil)
+	if _, err := r.Connect(context.Background(), "valid"); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	after := r.hosts["valid"].attempt
+	r.mu.Unlock()
+	if after <= before {
+		t.Fatal("attempt reused on re-registration")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts["orphan"] != 0 || attempts["disabled"] != 0 || attempts["valid"] != 2 {
+		t.Fatalf("incorrect dial inventory: %v", attempts)
+	}
+}
+
+func TestExplicitEmptyHostInventoryDoesNotReviveReferences(t *testing.T) {
+	known, _ := KnownHostSet(HostSources{Settings: map[string]any{SettingMachineHosts: []string{}}, ProjectRemotes: []string{"legacy"}, ChannelRemotes: []string{"orphan"}})
+	if len(known) != 0 {
+		t.Fatalf("empty inventory revived references: %v", known)
+	}
+	known, _ = KnownHostSet(HostSources{ProjectRemotes: []string{"legacy"}, ChannelRemotes: []string{"orphan"}})
+	if len(known) != 1 || known[0] != "legacy" {
+		t.Fatalf("legacy project inventory: %v", known)
+	}
+}
+
+func TestDisableClosesOnlyOwnedAttemptOnCapableLivePeer(t *testing.T) {
+	for _, capable := range []bool{true, false} {
+		t.Run(fmt.Sprint(capable), func(t *testing.T) {
+			fake := newFakeRemoteDaemon()
+			if capable {
+				fake.capabilities = append(fake.capabilities, "host.lifecycle.ownedClose")
+			}
+			r := New(Options{KnownHosts: func() []string { return []string{"one", "other"} }, DialHost: fakeDialHost(fake), TunnelSocket: func(host string) string { return filepath.Join(t.TempDir(), "h.sock") }, PulseInterval: -1})
+			defer r.Close()
+			if _, err := r.Connect(context.Background(), "one"); err != nil {
+				t.Fatal(err)
+			}
+			r.mu.Lock()
+			r.sessions["chan:c:t:m"] = &remoteSession{host: "one", attempt: "owned-attempt", started: true}
+			r.sessions["chan:other:t:m"] = &remoteSession{host: "other", attempt: "other-attempt", started: true}
+			r.mu.Unlock()
+			r.SyncDisabledHosts([]string{"one"})
+			fake.mu.Lock()
+			got := fake.ownedCloses["chan:c:t:m"]
+			other := fake.ownedCloses["chan:other:t:m"]
+			fake.mu.Unlock()
+			if capable && got != "owned-attempt" || !capable && got != "" || other != "" {
+				t.Fatalf("wrong owned close: %q %q", got, other)
+			}
+			if _, err := r.ensureLink(context.Background(), "one"); err == nil {
+				t.Fatal("disabled host reconnected")
+			}
+		})
+	}
+}
+
+func TestAutomaticConnectFailureSharedBy58Callers(t *testing.T) {
+	var calls atomic.Int32
+	r := New(Options{KnownHosts: func() []string { return []string{"offline"} }, PulseInterval: -1, DialHost: func(ctx context.Context, host string) (func() (*ipc.Client, error), func(), error) {
+		calls.Add(1)
+		select {
+		case <-time.After(20 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, errors.New("probe remote architecture: exit status 255")
+	}})
+	defer r.Close()
+	var wg sync.WaitGroup
+	for i := 0; i < 58; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			status, err := r.ConnectAutomatic(context.Background(), "offline")
+			if err != nil || status.State != protocol.HostStateFailed {
+				t.Errorf("status=%+v err=%v", status, err)
+			}
+		}()
+	}
+	wg.Wait()
+	r.Prewarm([]string{"offline"})
+	if calls.Load() != 1 {
+		t.Fatalf("58 automatic requests caused %d architecture probes", calls.Load())
+	}
+	if _, err := r.Connect(context.Background(), "offline"); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatal("an explicit retry did not create exactly one fresh attempt")
+	}
+}
+
+func TestCanceledQueuedHostRPCDoesNotReachPeer(t *testing.T) {
+	fake := newFakeRemoteDaemon()
+	r := New(Options{KnownHosts: func() []string { return []string{"fixture"} }, PulseInterval: -1, DialHost: fakeDialHost(fake), TunnelSocket: func(string) string { return filepath.Join(t.TempDir(), "h.sock") }})
+	defer r.Close()
+	if _, err := r.Connect(context.Background(), "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	link := r.getLink("fixture")
+	link.callMu.Lock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	_, err := callHostRaw(ctx, link, "test.echo", json.RawMessage(`{"value":"must not send"}`))
+	cancel()
+	link.callMu.Unlock()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued error=%v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, m := range fake.methods {
+		if m == "test.echo" {
+			t.Fatal("canceled queued RPC reached peer")
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -384,6 +385,9 @@ func (c *SessionClient) fail(err error) {
 func (c *SessionClient) call(ctx context.Context, frame ipc.Frame, want ipc.Type) (ipc.Frame, error) {
 	c.callMu.Lock()
 	defer c.callMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ipc.Frame{}, err
+	}
 	reply := &reply{want: want, ch: make(chan replyResult, 1)}
 	c.mu.Lock()
 	if c.closed {
@@ -419,6 +423,7 @@ type rpcRequest struct {
 	Method         string `json:"method"`
 	Params         any    `json:"params"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	TimeoutMS      int64  `json:"timeout_ms,omitempty"`
 }
 
 // RPC sends one control-plane request and decodes its result into out.
@@ -439,7 +444,7 @@ func (c *SessionClient) RPCWithIdempotencyKey(ctx context.Context, method string
 // response envelope, including coded error envelopes. It lets CLI commands print
 // the daemon's answer verbatim without reimplementing the IPC plumbing.
 func (c *SessionClient) RPCResponse(ctx context.Context, method string, params any, key string) ([]byte, error) {
-	body, err := json.Marshal(rpcRequest{ID: "cli", Method: method, Params: params, IdempotencyKey: key})
+	body, err := json.Marshal(rpcRequest{ID: "cli", Method: method, Params: params, IdempotencyKey: key, TimeoutMS: remainingRPCMS(ctx)})
 	if err != nil {
 		return nil, err
 	}
@@ -451,7 +456,7 @@ func (c *SessionClient) RPCResponse(ctx context.Context, method string, params a
 }
 
 func (c *SessionClient) rpc(ctx context.Context, method string, params any, key string, out any) error {
-	body, err := json.Marshal(rpcRequest{ID: "probe", Method: method, Params: params, IdempotencyKey: key})
+	body, err := json.Marshal(rpcRequest{ID: "probe", Method: method, Params: params, IdempotencyKey: key, TimeoutMS: remainingRPCMS(ctx)})
 	if err != nil {
 		return err
 	}
@@ -896,4 +901,19 @@ func Grid(cols, rows int) (int, int) {
 		rows = 0xFFFF
 	}
 	return cols, rows
+}
+
+func remainingRPCMS(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 0
+	}
+	ms := time.Until(deadline).Milliseconds()
+	if ms < 1 {
+		return 1
+	}
+	return ms
 }

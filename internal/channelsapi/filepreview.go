@@ -101,6 +101,17 @@ func (s *Service) filePreview(ctx context.Context, raw json.RawMessage) (any, er
 	roots := previewRoots(s.store, ch, topic, hasTopic, remote, msg.SenderID, msg.SenderHandle)
 	roots = append(roots, s.projectPreviewRoots(remote)...)
 	roots = dedupePreviewRoots(roots)
+	// Only the local desktop may open a referenced local plugin cache.
+	// Paired devices and remote senders retain the original workspace roots.
+	if caller, ok := protocol.CallerFromContext(ctx); ok && caller.Kind == protocol.CallerLocalIPC && remote == "" && msg.SenderType == channels.SenderMember {
+		if dir := messageCacheDirectory(msg.Text, p.Path); dir != "" {
+			root, err := resolveMessageCache(dir)
+			if err != nil {
+				return nil, previewProtocolError(err)
+			}
+			roots = []string{root}
+		}
+	}
 	if len(roots) == 0 {
 		return nil, protocol.Errorf(protocol.CodeNotFound, "no accessible workspace root for this file")
 	}

@@ -131,6 +131,20 @@ func PrepareBuiltinAgent(
 			},
 		}
 
+	case launch.Codex:
+		if !target.MITM || target.ProxyOrigin == "" {
+			return direct()
+		}
+		// Keep the subscription/provider configuration intact. Register only
+		// an explicitly known external HTTPS authority on this route.
+		if upstream := CodexModelUpstream(cwd, outArgv, env); upstream != "" {
+			if _, err := wrap(upstream, "openai"); err != nil {
+				return PreparedAgent{}, fmt.Errorf("bind codex upstream: %w", err)
+			}
+		}
+		applyMITM()
+		envChanged = true
+
 	case launch.OpenCode:
 		overlayPath, rewritten, err := m.writeOpenCodeOverlayWith(sessionID, func(upstream string) (string, error) {
 			return wrap(upstream, "")
@@ -197,13 +211,15 @@ func PrepareBuiltinAgent(
 		mergeLoopbackNoProxy(envMap)
 		envChanged = true
 
-	default:
+	case launch.OMP:
 		if target.MITM && target.ProxyOrigin != "" {
 			applyMITM()
 			envChanged = true
 		} else {
 			return direct()
 		}
+	default:
+		return direct()
 	}
 
 	var outEnv []string

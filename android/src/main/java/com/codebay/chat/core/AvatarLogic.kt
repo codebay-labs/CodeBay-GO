@@ -55,7 +55,7 @@ object AvatarLogic {
         val cleaned = name.trim().replace(Regex("^#?【?\\[?"), "").replace(" ", "")
         val chars = cleaned.codePoints().toArray().map { String(Character.toChars(it)) }
         val first = chars.take(2).joinToString("")
-        val second = chars.drop(2).take(4).joinToString("")
+        val second = chars.drop(2).take(2).joinToString("")
         // The second line only exists when there are more than two characters.
         return if (chars.size > 2) first to second else first to ""
     }

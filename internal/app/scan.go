@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -20,6 +21,10 @@ func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
 		if onDone != nil {
 			onDone()
 		}
+	}
+	if a.machineUnavailable(project.Remote) {
+		finish()
+		return
 	}
 	replace := a.replaceScan[project.ID]
 	if project.Remote != "" {
@@ -49,7 +54,10 @@ func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
 						a.replaceScan[project.ID] = true
 						delete(a.scanned, project.ID)
 					}
-					a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
+					if hostOperationReason(err) != "" {
+						a.logRemote(project.Remote, "session scan diagnostic: %s", hostFailureFromError(err).diagnostic)
+					}
+					a.err = fmt.Sprintf(t("扫描会话失败（SSH %s）：%s", "Session scan failed (SSH %s): %s"), project.Remote, hostOperationErrorText(err))
 				})
 				return
 			}
@@ -75,7 +83,10 @@ func (a *App) scanProjectAsync(project projects.Project, onDone func()) {
 						a.replaceScan[project.ID] = true
 						delete(a.scanned, project.ID)
 					}
-					a.err = t("扫描会话失败：", "Session scan failed: ") + err.Error()
+					if hostOperationReason(err) != "" {
+						a.logRemote(project.Remote, "session scan diagnostic: %s", hostFailureFromError(err).diagnostic)
+					}
+					a.err = fmt.Sprintf(t("扫描会话失败（SSH %s）：%s", "Session scan failed (SSH %s): %s"), project.Remote, hostOperationErrorText(err))
 				})
 				return
 			}
@@ -181,7 +192,7 @@ func (a *App) rescan() {
 	done := make(chan []projects.Project, 1)
 	a.post(func() {
 		rest := make([]projects.Project, 0, len(a.projectList))
-		for _, project := range a.projectList {
+		for _, project := range a.activeProjects() {
 			if project.ID == a.activeProject || project.Remote != "" {
 				a.scanProject(project)
 				continue

@@ -168,7 +168,7 @@ func (a *App) botDirEntryByKey(key string) (botDirectoryEntry, bool) {
 
 func (a *App) defaultBotWorkDir(remote string) string {
 	remote = strings.TrimSpace(remote)
-	for _, pr := range a.projectList {
+	for _, pr := range a.activeProjects() {
 		if strings.TrimSpace(pr.Remote) == remote && strings.TrimSpace(pr.Path) != "" {
 			return pr.Path
 		}

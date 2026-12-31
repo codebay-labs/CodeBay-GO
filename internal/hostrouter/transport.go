@@ -3,6 +3,7 @@ package hostrouter
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -25,13 +26,16 @@ import (
 )
 
 const (
-	defaultConnectSeconds = 60
-	connectTimeoutMin     = 5
-	connectTimeoutMax     = 600
-	sshDoneMarker         = "CODEBAY_SSH_DONE"
-	remoteBin             = "$HOME/.codebay/codebay-go"
-	remoteEnvPrefix       = `CODEBAY_DATA_DIR="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" `
-	remoteStdioScript     = remoteEnvPrefix + `exec "$HOME/.codebay/codebay-go" --daemon-stdio`
+	defaultConnectSeconds         = 60
+	connectTimeoutMin             = 5
+	connectTimeoutMax             = 600
+	sshDoneMarker                 = "CODEBAY_SSH_DONE"
+	remoteBin                     = "$HOME/.codebay/codebay-go"
+	remoteComponentUploadTimeout  = 10 * time.Minute
+	remoteComponentInstallTimeout = 45 * time.Second
+	remoteUpgradeAllowance        = remoteComponentUploadTimeout + remoteComponentInstallTimeout + 15*time.Second
+	remoteEnvPrefix               = `CODEBAY_DATA_DIR="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" `
+	remoteStdioScript             = remoteEnvPrefix + `exec "$HOME/.codebay/codebay-go" --daemon-stdio`
 )
 
 type sshConfig struct {
@@ -89,7 +93,13 @@ func safeHost(host string) string {
 }
 
 func sshControlPath(host string) string {
-	return filepath.Join(os.TempDir(), "cb-d-ssh-"+safeHost(host)+"-"+shortHash(host))
+	full := filepath.Join(os.TempDir(), "cb-d-ssh-"+safeHost(host)+"-"+shortHash(host))
+	// OpenSSH appends a temporary 17-byte suffix before binding the master.
+	// Preserve existing short paths; hashed names fit long aliases and ports.
+	if len(full) > 85 {
+		return filepath.Join(os.TempDir(), "cb-d-ssh-"+shortHash(host))
+	}
+	return full
 }
 
 func sshConnectTimeoutSeconds(cfg sshConfig) string {
@@ -177,13 +187,14 @@ func truncateTail(s string, limit int) string {
 // launched a new one.
 func remoteStartScript() string {
 	cmd := `CODEBAY_DATA_DIR="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1`
-	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if pgrep -u "$(id -u)" -f "$HOME/.codebay/[c]odebay-go (--daemon|daemon)($| --socket( |$))" >/dev/null 2>&1; then echo RUNNING; exit 0; fi; c='%s'; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon "$c" 2>/dev/null; else setsid nohup sh -c "$c" </dev/null & fi; echo STARTED`, cmd)
+	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if pgrep -u "$(id -u)" -f "$HOME/.codebay/[c]odebay-go (--daemon|daemon)($| --socket( |$))" >/dev/null 2>&1; then echo RUNNING; else c='%s'; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon "$c" 2>/dev/null; else setsid nohup sh -c "$c" </dev/null & fi; echo STARTED; fi`, cmd)
 }
 
-// remoteRestartScript kills every daemon using this data directory so the
-// freshly synced binary is started on the next start call.
+// remoteRestartScript retires only the one verified CodeBay daemon using
+// this user's data directory. A slow/ambiguous exit is a blocker, never a
+// reason to force-kill a process or a second owner.
 func remoteRestartScript() string {
-	return `k=""; for p in $(pgrep -u "$(id -u)" -f '[c]odebay-go (--daemon|daemon)($| --socket( |$))'); do e=$(tr '\0' '\n' </proc/$p/environ 2>/dev/null); printf '%s\n' "$e" | grep -qE "(XDG_DATA_HOME|CODEBAY_DATA_DIR)=$HOME/.codebay/data" || continue; k="$k $p"; kill $p 2>/dev/null; done; a=""; for i in $(seq 50); do a=""; for p in $k; do kill -0 $p 2>/dev/null && a="$a $p"; done; [ -z "$a" ] && break; sleep .1; done; [ -n "$a" ] && kill -9 $a 2>/dev/null; if [ -n "$k" ]; then echo "RESTARTED:$k"; else echo CURRENT; fi`
+	return `k=""; for p in $(pgrep -u "$(id -u)" -f '[c]odebay-go (--daemon|daemon)($| --socket( |$))'); do exe=$(readlink /proc/$p/exe 2>/dev/null) || continue; case "$exe" in "$HOME/.codebay/codebay-go"|"$HOME/.codebay/codebay-go (deleted)") ;; *) continue;; esac; e=$(tr '\0' '\n' </proc/$p/environ 2>/dev/null); printf '%s\n' "$e" | grep -qFx -e "XDG_DATA_HOME=$HOME/.codebay/data" -e "CODEBAY_DATA_DIR=$HOME/.codebay/data" || continue; if [ -n "$k" ]; then echo BLOCKED_MULTIPLE_OWNERS; exit 1; fi; k="$p"; done; if [ -z "$k" ]; then echo CURRENT; echo CODEBAY_RESTART_DONE; exit 0; fi; kill -TERM "$k" 2>/dev/null || { echo BLOCKED_SHUTDOWN; exit 1; }; for i in $(seq 100); do if ! kill -0 "$k" 2>/dev/null; then echo "RESTARTED:$k"; echo CODEBAY_RESTART_DONE; exit 0; fi; sleep .1; done; echo BLOCKED_SHUTDOWN_TIMEOUT; exit 1`
 }
 
 func sshMasterAlive(ctx context.Context, path, host string) bool {
@@ -201,6 +212,7 @@ func (r *Router) sshArgs(dest string, cfg sshConfig) []string {
 		"-o", "ServerAliveInterval=30",
 		"-o", "Compression=yes",
 		"-o", "ControlMaster=no",
+		"-o", "ProxyCommand=false",
 		"-o", "ControlPath="+sshControlPath(dest),
 	)
 	h, port := launch.SplitSSHPort(dest)
@@ -210,14 +222,51 @@ func (r *Router) sshArgs(dest string, cfg sshConfig) []string {
 	return append(args, h)
 }
 
+// sshMasterGate serializes only a single destination's authentication. Both
+// daemon and data-plane consumers share its short negative cache.
+type sshMasterGate struct {
+	slot    chan struct{}
+	lastErr error
+	retryAt time.Time
+}
+
 func (r *Router) ensureSSHMaster(ctx context.Context, host string, cfg sshConfig) error {
 	r.sshMutex.Lock()
-	defer r.sshMutex.Unlock()
-
+	gate := r.sshGates[host]
+	if gate == nil {
+		gate = &sshMasterGate{slot: make(chan struct{}, 1)}
+		r.sshGates[host] = gate
+	}
+	r.sshMutex.Unlock()
+	select {
+	case gate.slot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-gate.slot }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if gate.lastErr != nil && time.Now().Before(gate.retryAt) {
+		return gate.lastErr
+	}
+	err := r.openSSHMaster(ctx, host, cfg)
+	if err != nil && !sshNeedsPassword(err.Error()) {
+		gate.lastErr = err
+		gate.retryAt = time.Now().Add(3 * time.Second)
+	} else {
+		gate.lastErr = nil
+	}
+	return err
+}
+func (r *Router) openSSHMaster(ctx context.Context, host string, cfg sshConfig) error {
 	path := sshControlPath(host)
 	h, port := launch.SplitSSHPort(host)
 	if sshMasterAlive(ctx, path, h) {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	_ = os.Remove(path)
 	args := append(r.askpass.batchMode(host),
@@ -306,6 +355,13 @@ func sshDiagnosticsHint(path string) string {
 	return ": " + strings.Join(lines, " ")
 }
 
+// A mux session refusal is not a transient command result. Retrying the
+// same failed channel four times makes the server busier without recovery.
+func isSSHChannelFailure(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 255
+}
+
 func (r *Router) sshOutputRetry(ctx context.Context, host string, cfg sshConfig, script string) (string, error) {
 	var out string
 	var err error
@@ -316,7 +372,7 @@ func (r *Router) sshOutputRetry(ctx context.Context, host string, cfg sshConfig,
 		if err == nil {
 			return out, nil
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || isSSHChannelFailure(err) {
 			return out, err
 		}
 		select {
@@ -346,6 +402,8 @@ func (r *Router) sshOutputUntil(ctx context.Context, host string, cfg sshConfig,
 	cmd := exec.CommandContext(ctx, "ssh", append(r.sshArgs(host, cfg), script)...)
 	r.askpass.applyEnv(cmd, host)
 	cmd.Stdout = f
+	diag := &stderrTail{limit: 4096}
+	cmd.Stderr = diag
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
@@ -369,13 +427,22 @@ func (r *Router) sshOutputUntil(ctx context.Context, host string, cfg sshConfig,
 				return out, nil
 			}
 			if waitErr != nil {
+				if detail := truncateTail(diag.String(), 500); detail != "" {
+					return out, fmt.Errorf("%w: %s", waitErr, detail)
+				}
 				return out, waitErr
 			}
 			return out, fmt.Errorf("ssh: marker %q missing", marker)
 		case <-ticker.C:
 			if out, found := read(); found {
-				_ = cmd.Process.Kill()
-				<-done
+				// A normal command should close its own mux channel. Only
+				// detach a background-start command that retains the pipe.
+				select {
+				case <-done:
+				case <-time.After(150 * time.Millisecond):
+					_ = cmd.Process.Kill()
+					<-done
+				}
 				return out, nil
 			}
 		case <-ctx.Done():
@@ -393,18 +460,23 @@ func (r *Router) sshOutputUntil(ctx context.Context, host string, cfg sshConfig,
 func (r *Router) remoteFileSHA(ctx context.Context, target string, cfg sshConfig, path string) (string, error) {
 	checkCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	script := fmt.Sprintf("if [ -f %s ]; then sha256sum %s | cut -d' ' -f1; else echo MISSING; fi; echo CODEBAY_SHA_DONE", path, path)
+	// A failed checksum command is not a missing file. The exit status must
+	// survive the shell; otherwise a congested or denied probe triggers a bulk upload.
+	script := fmt.Sprintf(`if [ -f %[1]s ]; then h=$(sha256sum -- %[1]s) || exit $?; printf '%%s\n' "${h%%%% *}"; else echo MISSING; fi; echo CODEBAY_SHA_DONE`, path)
 	out, err := r.sshOutputUntil(checkCtx, target, cfg, script, "CODEBAY_SHA_DONE")
 	if err != nil {
 		return "", err
 	}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
+		if line == "MISSING" {
+			return "", nil
+		}
 		if len(line) == 64 && strings.Trim(line, "0123456789abcdef") == "" {
 			return line, nil
 		}
 	}
-	return "", nil
+	return "", fmt.Errorf("remote component checksum response malformed")
 }
 
 func (r *Router) scpRemoteFile(ctx context.Context, target string, cfg sshConfig, local, remote string) error {
@@ -442,15 +514,35 @@ func (r *Router) scpRemoteFile(ctx context.Context, target string, cfg sshConfig
 
 // ensureRemoteDaemonBinary checks the remote binary against the bundled
 // sha256 and uploads/installs it when missing or outdated. report may be nil.
-func (r *Router) ensureRemoteDaemonBinary(ctx context.Context, host string, cfg sshConfig, attempt uint64, report func(frac float64, step string)) (arch string, installed bool, err error) {
+func (r *Router) ensureRemoteDaemonBinary(ctx context.Context, host string, cfg sshConfig, attempt uint64, report func(protocol.HostProgress)) (arch string, installed bool, err error) {
 	if report == nil {
-		report = func(float64, string) {}
+		report = func(protocol.HostProgress) {}
 	}
-	archOut, err := r.sshOutputRetry(ctx, host, cfg, "uname -m")
+	// SSH master liveness only checks its control socket. A real command
+	// must finish before attempting any binary check, upload or daemon start.
+	report(protocol.HostProgressForPhase(0.3, protocol.HostPhaseArchitecture))
+	// A local proxy can authenticate the master before it has connected
+	// upstream. The first session therefore needs the SSH connection budget.
+	budget := cfg.connectTimeout
+	if budget <= 0 {
+		budget = r.connectTimeout()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, budget)
+	archOut, err := r.sshOutput(probeCtx, host, cfg, "uname -m")
+	cancel()
 	if err != nil {
 		return "", false, fmt.Errorf("probe remote architecture on %s: %w", host, err)
 	}
-	arch = linuxArchFromUname(archOut)
+	detected := strings.TrimSpace(archOut)
+	switch detected {
+	case "x86_64", "amd64":
+		arch = "amd64"
+	case "aarch64", "arm64":
+		arch = "arm64"
+	default:
+		return "", false, fmt.Errorf("unsupported remote architecture on %s", host)
+	}
+	report(protocol.HostProgressForPhase(0.4, protocol.HostPhaseBinary))
 	expected := remoteDaemonSHA(arch)
 	const remotePath = `"$HOME/.codebay/codebay-go"`
 	remoteSHA, err := r.remoteFileSHA(ctx, host, cfg, remotePath)
@@ -480,35 +572,80 @@ func (r *Router) ensureRemoteDaemonBinary(ctx context.Context, host string, cfg 
 		return "", false, fmt.Errorf("read bundled remote daemon: %w", err)
 	}
 	sum := fmt.Sprintf("%x", sha256.Sum256(data))
-	const tmp = "/tmp/codebay-install.xz"
-	if remote, hashErr := r.remoteFileSHA(ctx, host, cfg, tmp); hashErr != nil || remote != sum {
-		var lastErr error
-		for range 2 {
-			uploadCtx, uploadCancel := context.WithTimeout(ctx, 5*time.Minute)
-			scpErr := r.scpRemoteFile(uploadCtx, host, cfg, pkg, tmp)
-			uploadCancel()
-			if scpErr == nil {
-				lastErr = nil
-				break
-			}
-			if remote, hashErr := r.remoteFileSHA(ctx, host, cfg, tmp); hashErr == nil && remote == sum {
-				lastErr = nil
-				break
-			}
-			lastErr = scpErr
-			select {
-			case <-ctx.Done():
-				return "", false, ctx.Err()
-			case <-time.After(time.Second):
-			}
+	const legacyStage = "/tmp/codebay-install.xz"
+	tmp := legacyStage
+	remote, hashErr := r.remoteFileSHA(ctx, host, cfg, shellQuote(tmp))
+	if hashErr != nil {
+		return "", false, fmt.Errorf("check staged remote component on %s: %w", host, hashErr)
+	}
+	var stageToken [16]byte
+	if _, randomErr := rand.Read(stageToken[:]); randomErr != nil {
+		return "", false, randomErr
+	}
+	generation := fmt.Sprintf("%x", stageToken[:])
+	stageDir := "/tmp/.codebay-install-" + generation
+	if remote != sum {
+		// Do not overwrite an older partial staging file or another client’s
+		// upload. A private per-attempt directory makes real progress observable.
+		createCtx, createCancel := context.WithTimeout(ctx, 8*time.Second)
+		_, createErr := r.sshOutputUntil(createCtx, host, cfg, "umask 077; mkdir -- "+shellQuote(stageDir)+" && echo CODEBAY_STAGE_CREATED", "CODEBAY_STAGE_CREATED")
+		createCancel()
+		if createErr != nil {
+			return "", false, fmt.Errorf("prepare private component staging on %s: %w", host, createErr)
 		}
-		if lastErr != nil {
-			return "", false, fmt.Errorf("upload remote daemon to %s failed: %w", host, lastErr)
+		tmp = stageDir + "/component.xz"
+		defer func() {
+			if ctx.Err() != nil {
+				return
+			} // user cancellation must not open additional work
+			cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			// The exact private generation only; no recursive or wildcard cleanup.
+			_, _ = r.sshOutputUntil(cleanupCtx, host, cfg, "rm -f -- "+shellQuote(tmp)+" && rmdir -- "+shellQuote(stageDir)+"; echo CODEBAY_STAGE_CLEAN", "CODEBAY_STAGE_CLEAN")
+		}()
+		report(protocol.HostProgressForPhase(.48, protocol.HostPhaseUpload))
+		r.appendLog(host, attempt, "uploading remote daemon component (%d bytes)", len(data))
+		uploadCtx, uploadCancel := context.WithTimeout(ctx, remoteComponentUploadTimeout)
+		scpErr := monitorComponentUpload(uploadCtx, componentProgressEvery, componentProgressStall,
+			func(transferCtx context.Context) error { return r.scpRemoteFile(transferCtx, host, cfg, pkg, tmp) },
+			func(sampleCtx context.Context) (componentStageSample, error) {
+				return r.componentStageSample(sampleCtx, host, cfg, tmp)
+			},
+			func(sample componentStageSample) {
+				if sample.exists {
+					// Keep the phase fraction fixed: an old partial file or
+					// preallocated length is not an upload acknowledgement.
+					report(protocol.HostUploadProgress(.48, sample.bytes, int64(len(data))))
+					r.appendLog(host, attempt, "remote component staging: %d bytes (unverified; write metadata changed)", sample.bytes)
+				}
+			})
+		uploadCancel()
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		// A lost acknowledgement does not imply the data is absent. Verify
+		// once; never blindly retransmit after transport or checksum failure.
+		report(protocol.HostProgressForPhase(.56, protocol.HostPhaseVerify))
+		verified, verifyErr := r.remoteFileSHA(ctx, host, cfg, shellQuote(tmp))
+		if verifyErr != nil {
+			return "", false, fmt.Errorf("verify uploaded component on %s: %w", host, verifyErr)
+		}
+		if verified != sum {
+			if scpErr != nil {
+				return "", false, fmt.Errorf("upload remote daemon to %s failed: %w", host, scpErr)
+			}
+			return "", false, fmt.Errorf("uploaded component checksum mismatch on %s", host)
 		}
 	}
-	report(0.6, "installing")
-	installCtx, installCancel := context.WithTimeout(ctx, 2*time.Minute)
-	out, err := r.sshOutputUntil(installCtx, host, cfg, `mkdir -p "$HOME/.codebay"; xz -dc /tmp/codebay-install.xz > "$HOME/.codebay/codebay-go.new" && chmod +x "$HOME/.codebay/codebay-go.new" && mv -f "$HOME/.codebay/codebay-go.new" "$HOME/.codebay/codebay-go" && rm -f /tmp/codebay-install.xz && echo INSTALLED`, "INSTALLED")
+	report(protocol.HostProgressForPhase(0.6, protocol.HostPhaseInstall))
+	installCtx, installCancel := context.WithTimeout(ctx, remoteComponentInstallTimeout)
+	newBin := `"$HOME/.codebay/codebay-go.new.` + generation + `"`
+	install := `mkdir -p "$HOME/.codebay" && xz -dc ` + shellQuote(tmp) + ` > ` + newBin
+	if expected != "" {
+		install += ` && h=$(sha256sum -- ` + newBin + `) && [ "${h%% *}" = ` + shellQuote(expected) + ` ]`
+	}
+	install += ` && chmod +x ` + newBin + ` && mv -f ` + newBin + ` "$HOME/.codebay/codebay-go" && rm -f -- ` + shellQuote(tmp) + ` && echo INSTALLED`
+	out, err := r.sshOutputUntil(installCtx, host, cfg, "if "+install+"; then :; else rm -f -- "+newBin+"; exit 1; fi", "INSTALLED")
 	installCancel()
 	if err != nil || !strings.Contains(out, "INSTALLED") {
 		return "", false, fmt.Errorf("install remote daemon on %s failed: %v (out=%q)", host, err, out)
@@ -571,6 +708,11 @@ func describeStale(desc protocol.DescribeResult, arch string) bool {
 }
 
 func clientRPC(ctx context.Context, c *ipc.Client, method string, params any, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, c.Close)
+	defer stop()
 	req := struct {
 		ID     string `json:"id"`
 		Method string `json:"method"`
@@ -583,6 +725,9 @@ func clientRPC(ctx context.Context, c *ipc.Client, method string, params any, ou
 	frames, err := c.Call(ipc.Frame{Type: ipc.TypeRPC, Payload: body}, func(t ipc.Type) bool {
 		return t == ipc.TypeRPC || t == ipc.TypeError
 	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}
@@ -609,6 +754,45 @@ func clientRPC(ctx context.Context, c *ipc.Client, method string, params any, ou
 	return nil
 }
 
+// A response that identifies a stale daemon is not consent to stop its
+// workloads. Confirm all three live execution surfaces before retiring it.
+func verifyRemoteUpgradeIdle(ctx context.Context, c *ipc.Client) error {
+	checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var agents struct {
+		Sessions *[]json.RawMessage `json:"sessions"`
+	}
+	if err := clientRPC(checkCtx, c, protocol.MethodAgentList, nil, &agents); err != nil || agents.Sessions == nil {
+		return errors.New("cannot verify remote Agent activity")
+	}
+	if len(*agents.Sessions) != 0 {
+		return fmt.Errorf("%d remote Agent sessions still exist", len(*agents.Sessions))
+	}
+	var channels struct {
+		RunningCount *int `json:"running_count"`
+	}
+	if err := clientRPC(checkCtx, c, protocol.MethodChannelsRuntimeSnapshot, nil, &channels); err != nil || channels.RunningCount == nil {
+		return errors.New("cannot verify remote channel activity")
+	}
+	if *channels.RunningCount != 0 {
+		return fmt.Errorf("%d remote channel tasks still running", *channels.RunningCount)
+	}
+	stop := context.AfterFunc(checkCtx, c.Close)
+	frames, err := c.Call(ipc.Frame{Type: ipc.TypeList}, func(t ipc.Type) bool { return t == ipc.TypeList || t == ipc.TypeError })
+	stop()
+	if err != nil || checkCtx.Err() != nil || len(frames) == 0 || frames[len(frames)-1].Type != ipc.TypeList {
+		return errors.New("cannot verify remote terminal activity")
+	}
+	var sessions []json.RawMessage
+	if err = json.Unmarshal(frames[len(frames)-1].Payload, &sessions); err != nil {
+		return fmt.Errorf("cannot verify remote terminal activity: %w", err)
+	}
+	if len(sessions) != 0 {
+		return fmt.Errorf("%d remote terminal sessions still exist", len(sessions))
+	}
+	return nil
+}
+
 // ensureRemoteDaemonRunning makes sure the remote daemon answers over stdio
 // with a compatible build, starting or restarting it when necessary.
 func (r *Router) ensureRemoteDaemonRunning(ctx context.Context, host string, cfg sshConfig, arch string, attempt uint64) error {
@@ -619,7 +803,7 @@ func (r *Router) ensureRemoteDaemonRunning(ctx context.Context, host string, cfg
 		}
 		return ipc.NewClient(conn), nil
 	}
-	try := func() (stale bool, err error) {
+	try := func(checkIdle bool) (stale bool, err error) {
 		c, err := dial()
 		if err != nil {
 			return false, err
@@ -632,31 +816,49 @@ func (r *Router) ensureRemoteDaemonRunning(ctx context.Context, host string, cfg
 		if err := clientRPC(ctx, c, protocol.MethodDaemonDescribe, nil, &desc); err != nil {
 			var pe *protocol.Error
 			if errors.As(err, &pe) && pe.Code == protocol.CodeMethodNotFound {
+				if checkIdle {
+					return false, fmt.Errorf("%w: remote daemon does not expose its ownership/activity state", errRemoteUpgradeBlocked)
+				}
 				return true, nil
 			}
 			return false, err
 		}
-		return describeStale(desc, arch), nil
+		stale = describeStale(desc, arch)
+		if stale && checkIdle {
+			if err := verifyRemoteUpgradeIdle(ctx, c); err != nil {
+				return false, fmt.Errorf("%w: %v", errRemoteUpgradeBlocked, err)
+			}
+		}
+		return stale, nil
 	}
-	stale, err := try()
+	stale, err := try(true)
+	if errors.Is(err, errRemoteUpgradeBlocked) {
+		return err
+	}
 	if err == nil && !stale {
 		return nil
 	}
 	if err == nil && stale {
 		r.appendLog(host, attempt, "restarting outdated remote daemon on %s", host)
-		_, _ = r.sshOutputRetry(ctx, host, cfg, remoteRestartScript())
+		restartCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		out, restartErr := r.sshOutputUntil(restartCtx, host, cfg, remoteRestartScript(), "CODEBAY_RESTART_DONE")
+		cancel()
+		if restartErr != nil || (!strings.Contains(out, "RESTARTED:") && !strings.Contains(out, "CURRENT")) {
+			return fmt.Errorf("%w: existing remote daemon did not retire gracefully on %s", errRemoteUpgradeBlocked, host)
+		}
 	} else {
 		out, startErr := r.sshOutputRetry(ctx, host, cfg, remoteStartScript())
 		if startErr == nil && strings.Contains(out, "RUNNING") {
-			// The daemon process exists but does not answer stdio: restart it.
-			_, _ = r.sshOutputRetry(ctx, host, cfg, remoteRestartScript())
+			// No live RPC means activity cannot be verified. Do not stop
+			// an unresponsive daemon that could own active remote work.
+			return fmt.Errorf("%w: remote daemon on %s is running but its activity cannot be verified", errRemoteUpgradeBlocked, host)
 		}
 	}
 	_, _ = r.sshOutputRetry(ctx, host, cfg, remoteStartScript())
 	deadline := time.Now().Add(10 * time.Second)
 	var lastErr error
 	for {
-		stale, err := try()
+		stale, err := try(false)
 		if err == nil && !stale {
 			return nil
 		}
@@ -684,17 +886,19 @@ func (r *Router) ensureRemoteDaemonRunning(ctx context.Context, host string, cfg
 // connectHost establishes the SSH master, ensures the remote daemon binary and
 // service, and verifies a stdio IPC handshake. The returned dial closure opens
 // additional stdio connections over the same SSH master.
-func (r *Router) connectHost(ctx context.Context, host string, attempt uint64, report func(frac float64, step string)) (func() (*ipc.Client, error), func(), error) {
+func (r *Router) connectHost(ctx context.Context, host string, attempt uint64, report func(protocol.HostProgress)) (func() (*ipc.Client, error), func(), error) {
 	cfg := readSSHConfig(r.opts.Settings)
 	r.askpass.preload(host)
-	report(0.1, "ssh")
+	report(protocol.HostProgressForPhase(0.1, protocol.HostPhaseSSH))
 	r.appendLog(host, attempt, "opening SSH connection to %s", host)
-	if err := r.ensureSSHMaster(ctx, host, cfg); err != nil {
+	authCtx, authCancel := context.WithTimeout(ctx, r.connectTimeout())
+	defer authCancel()
+	if err := r.ensureSSHMaster(authCtx, host, cfg); err != nil {
 		if sshNeedsPassword(err.Error()) {
 			r.askpass.clearPassword(host)
 			if pw := loadKeychainPassword(host); pw != "" {
 				r.askpass.setPassword(host, pw)
-				if retryErr := r.ensureSSHMaster(ctx, host, cfg); retryErr == nil {
+				if retryErr := r.ensureSSHMaster(authCtx, host, cfg); retryErr == nil {
 					err = nil
 				} else {
 					err = retryErr
@@ -709,22 +913,24 @@ func (r *Router) connectHost(ctx context.Context, host string, attempt uint64, r
 			return nil, nil, err
 		}
 	}
-	report(0.15, "ssh")
-	report(0.3, "checking")
+	authCancel()
+	report(protocol.HostProgressForPhase(0.15, protocol.HostPhaseSSH))
 	arch, _, err := r.ensureRemoteDaemonBinary(ctx, host, cfg, attempt, report)
 	if err != nil {
 		return nil, nil, err
 	}
-	if home, herr := r.sshOutputRetry(ctx, host, cfg, `printf '%s\n' "$HOME"`); herr == nil {
+	runtimeCtx, runtimeCancel := context.WithTimeout(ctx, r.connectTimeout())
+	defer runtimeCancel()
+	if home, herr := r.sshOutputRetry(runtimeCtx, host, cfg, `printf '%s\n' "$HOME"`); herr == nil {
 		r.setHostHome(host, strings.TrimSpace(home))
 	} else {
 		r.appendLog(host, attempt, "read home directory: %v", herr)
 	}
-	report(0.7, "starting")
-	if err := r.ensureRemoteDaemonRunning(ctx, host, cfg, arch, attempt); err != nil {
+	report(protocol.HostProgressForPhase(0.7, protocol.HostPhaseStarting))
+	if err := r.ensureRemoteDaemonRunning(runtimeCtx, host, cfg, arch, attempt); err != nil {
 		return nil, nil, err
 	}
-	report(0.85, "connecting")
+	report(protocol.HostProgressForPhase(0.85, protocol.HostPhaseConnecting))
 	dial := func() (*ipc.Client, error) {
 		conn, err := r.newRemoteStdioConn(host, cfg)
 		if err != nil {
@@ -736,7 +942,7 @@ func (r *Router) connectHost(ctx context.Context, host string, attempt uint64, r
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect remote %s over stdio: %w", host, err)
 	}
-	if err := probe.ProbeHello(ctx); err != nil {
+	if err := probe.ProbeHello(runtimeCtx); err != nil {
 		probe.Close()
 		return nil, nil, fmt.Errorf("remote %s stdio handshake failed: %w", host, err)
 	}

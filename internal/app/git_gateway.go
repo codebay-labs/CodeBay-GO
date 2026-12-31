@@ -54,16 +54,19 @@ func (g *gitGateway) hostForDir(dir string) string {
 
 // ensureHost brings up the host link before the local daemon routes an RPC to
 // it. It is a cheap deduplicated call when the link is already up.
-func (g *gitGateway) ensureHost(host string) error {
+func (g *gitGateway) ensureHost(ctx context.Context, host string) error {
 	if host == "" {
 		return nil
 	}
-	if _, err := g.a.ensureRemoteBackend(host); err != nil {
+	if _, err := g.a.ensureRemoteBackendContext(ctx, host); err != nil {
 		var pe *protocol.Error
 		if errors.As(err, &pe) {
 			return err
 		}
-		return protocol.Errorf(protocol.CodeHostUnavailable, "%v", err)
+		if ctx.Err() == context.Canceled {
+			return ctx.Err()
+		}
+		return protocol.Errorf(protocol.CodeHostUnavailable, "SSH %s: %v", host, err)
 	}
 	return nil
 }
@@ -78,8 +81,32 @@ func (g *gitGateway) call(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	host := g.hostForDir(dir)
-	if err := g.ensureHost(host); err != nil {
+	if isBackgroundGit(ctx) {
+		release, err := g.a.gitScanLimits.acquire(ctx, host)
+		if err != nil {
+			return err
+		}
+		defer release()
+		// A single read should not monopolize the daemon's serialized remote RPC link.
+		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		ctx = bounded
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	if !protocol.IsSSHDataGitRead(method) {
+		if err := g.ensureHost(ctx, host); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	params := make(map[string]any, len(extra)+3)
@@ -93,11 +120,7 @@ func (g *gitGateway) call(
 	if host != "" {
 		params["host"] = host
 	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline && budget > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, budget)
-		defer cancel()
-	}
+
 	return g.a.daemonCall(ctx, method, params, out)
 }
 

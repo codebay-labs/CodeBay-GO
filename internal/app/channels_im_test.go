@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
@@ -831,4 +832,43 @@ func withAppState(a *App, fn func()) {
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
 	fn()
+}
+
+func TestChannelSidebarAddButtonWellAndMenu(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			a, _, _ := newWorkspaceCardChannelsApp(tst, dark)
+			tt := renderWorkspaceTester(tst, a)
+			label := t("新建群聊或私聊", "New chat")
+			r, ok := tt.Find(label)
+			if !ok || r.W != 28 || r.H != 28 {
+				tst.Fatalf("missing compact add control: %+v found=%v", r, ok)
+			}
+			pixel := func() style.Color { return homePixel(tt.Image(), int(r.X)+5, int(r.Y+r.H/2)) }
+			if got := pixel(); !homeNear(got, a.palette.DrawerWell) {
+				tst.Fatalf("resting add fill = %v, want %v", got, a.palette.DrawerWell)
+			}
+			if err := tt.Hover(label); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if got := pixel(); !homeNear(got, a.palette.DrawerWellHover) {
+				tst.Fatalf("hover add fill = %v, want %v", got, a.palette.DrawerWellHover)
+			}
+			if err := tt.Click(label); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText(t("发起私聊…", "New direct message…")) || !tt.HasText(t("新建群聊", "New group chat")) {
+				tst.Fatal("add menu missing direct and group chat actions")
+			}
+			if err := tt.Click(t("新建群聊", "New group chat")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if !a.channels.chModalOpen {
+				tst.Fatal("new group action did not open editor")
+			}
+		})
+	}
 }

@@ -3,10 +3,12 @@ package rpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -127,5 +129,22 @@ func TestHandlePassesASmallAnswerThrough(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"id": "1", "method": "small"})
 	if out := reg.Handle(context.Background(), body); len(out) > 4096 {
 		t.Fatalf("answer is %d bytes", len(out))
+	}
+}
+
+func TestRPCEnvelopeDeadlineReachesHandler(t *testing.T) {
+	r := NewRegistry()
+	r.Register("fixture.wait", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+			return nil, errors.New("deadline missing")
+		}
+	})
+	start := time.Now()
+	_ = r.Handle(context.Background(), []byte(`{"id":1,"method":"fixture.wait","timeout_ms":20}`))
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("server deadline not enforced: %v", elapsed)
 	}
 }

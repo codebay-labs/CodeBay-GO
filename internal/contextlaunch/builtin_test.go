@@ -234,3 +234,56 @@ func TestPrepareBuiltinAntigravity(t *testing.T) {
 		t.Fatalf("CLOUD_CODE_URL = %q", em["CLOUD_CODE_URL"])
 	}
 }
+
+func TestPrepareBuiltinOMPAndUnsupportedPreserveNativeEnvironment(t *testing.T) {
+	base, home := t.TempDir(), t.TempDir()
+	argv := []string{"omp", "--session", "mock"}
+	env := []string{"HOME=" + home, "OPENAI_API_KEY=synthetic", "NO_PROXY=fixture.example", "OMP_CONFIG=unchanged"}
+	target := BuiltinTarget{}
+	prep, err := PrepareBuiltinAgent(base, "mock", "omp", home, argv, env, target)
+	if err != nil || !prep.Direct {
+		t.Fatalf("direct: %#v %v", prep, err)
+	}
+	target.MITM = true
+	target.ProxyOrigin = "http://codebay-ctx:fixture@127.0.0.1:9999"
+	target.RootCA = "/fixture/root.pem"
+	target.CombinedCA = "/fixture/combined.pem"
+	prep, err = PrepareBuiltinAgent(base, "mock", "omp", home, argv, env, target)
+	if err != nil || prep.Direct {
+		t.Fatalf("MITM: %#v %v", prep, err)
+	}
+	em, _ := envToMap(prep.Env)
+	if em["OPENAI_API_KEY"] != "synthetic" || em["OMP_CONFIG"] != "unchanged" || em["HTTPS_PROXY"] != target.ProxyOrigin || !strings.Contains(em["NO_PROXY"], "fixture.example") {
+		t.Fatal("OMP auth/settings not preserved")
+	}
+	prep, err = PrepareBuiltinAgent(base, "mock", "unknown", home, argv, env, target)
+	if err != nil || !prep.Direct {
+		t.Fatalf("unsupported engine should remain native: %#v %v", prep, err)
+	}
+}
+
+func TestPrepareBuiltinCodexExplicitHTTPSProviderPreservesAuth(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := "model_provider = \"fixture\"\n[model_providers.fixture]\nbase_url = \"https://model.example/v1\"\n"
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target := BuiltinTarget{MITM: true, ProxyOrigin: "http://codebay-ctx:fixture@127.0.0.1:9999"}
+	var origins []string
+	target.BindURL = func(upstream, protocol string) (string, error) {
+		origins = append(origins, upstream+"|"+protocol)
+		return "http://127.0.0.1/ctx", nil
+	}
+	prep, err := PrepareBuiltinAgent(t.TempDir(), "mock", "codex", cwd, []string{"codex-acp"}, []string{"HOME=" + home, "OPENAI_API_KEY=synthetic"}, target)
+	if err != nil || prep.Direct || len(origins) != 1 || origins[0] != "https://model.example|openai" {
+		t.Fatalf("origin binding: %v %v", origins, err)
+	}
+	em, _ := envToMap(prep.Env)
+	if em["OPENAI_API_KEY"] != "synthetic" || em["OPENAI_BASE_URL"] != "" || em["HTTPS_PROXY"] != target.ProxyOrigin {
+		t.Fatal("provider or auth overwritten")
+	}
+}

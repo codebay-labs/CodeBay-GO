@@ -78,7 +78,7 @@ func TestChannelAutoCompact(t *testing.T) {
 	}
 }
 
-func TestChannelAutoCompactSkippedForBillionContext(t *testing.T) {
+func TestChannelDirectFallbackReportsUnmanagedWithoutForcedCompact(t *testing.T) {
 	sess := &Session{
 		id:             "chan:c:t:managed",
 		project:        "ch:c",
@@ -90,8 +90,8 @@ func TestChannelAutoCompactSkippedForBillionContext(t *testing.T) {
 	sess.finishChannelContextLocked(PromptParams{ChannelTurn: 1, CompactPercent: 50}, true, ContextReading{})
 	snap := sess.turnContext
 	sess.mu.Unlock()
-	if snap == nil || !snap.Managed || snap.Used != 90 || snap.Size != 100 || snap.Compact != "" {
-		t.Fatalf("expected usage snapshot without /compact when billionContext=true, got %+v", snap)
+	if snap == nil || snap.Managed || snap.Used != 90 || snap.Size != 100 || snap.Compact != "" {
+		t.Fatalf("expected unmanaged direct fallback snapshot without forced /compact, got %+v", snap)
 	}
 }
 

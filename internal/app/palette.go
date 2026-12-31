@@ -293,7 +293,7 @@ func (a *App) paletteBasePlan() palettePlan {
 		plan = a.paletteRecentPlan()
 	} else {
 		sessions = a.filterNonChannelSessions(sessions, 0)
-		plan = assemblePalette(a.paletteQuery, a.projectList, sessions)
+		plan = assemblePalette(a.paletteQuery, a.activeProjects(), sessions)
 		files := paletteGroup{title: t("文件", "Files"), hits: make([]paletteHit, 0, len(paths))}
 		for _, path := range paths {
 			detail := filepath.Dir(path)
@@ -305,7 +305,7 @@ func (a *App) paletteBasePlan() palettePlan {
 				id:        "f:" + path,
 				title:     filepath.Base(path),
 				detail:    detail,
-				meta:      projectName(a.projectList, filesProject),
+				meta:      projectName(a.activeProjects(), filesProject),
 				projectID: filesProject,
 				path:      path,
 			})
@@ -380,7 +380,7 @@ func (a *App) paletteRecentPlan() palettePlan {
 	}
 	entries := make([]recentEntry, 0, paletteRecentLimit)
 	seen := make(map[string]struct{})
-	for _, project := range a.projectList {
+	for _, project := range a.activeProjects() {
 		for _, session := range a.sessionsOf(project.ID) {
 			key := session.StableIdentity()
 			if _, dup := seen[key]; dup {
@@ -413,7 +413,7 @@ func (a *App) paletteRecentPlan() palettePlan {
 	}
 	// Projects and commands last, so an empty query still opens something:
 	// a recents-only panel is blank until the rail has loaded a project.
-	rest := assemblePalette("", a.projectList, nil)
+	rest := assemblePalette("", a.activeProjects(), nil)
 	plan.groups = append(plan.groups, rest.groups...)
 	plan.hits = append(plan.hits, rest.hits...)
 	return plan
@@ -1102,7 +1102,7 @@ func (a *App) paletteInlineMeta(hit paletteHit) string {
 	switch hit.kind {
 	case hitSession:
 		parts := make([]string, 0, 2)
-		if name := projectName(a.projectList, hit.session.ProjectID); name != "" {
+		if name := projectName(a.activeProjects(), hit.session.ProjectID); name != "" {
 			parts = append(parts, name)
 		}
 		if agent := strings.TrimSpace(paletteAgentName(hit.session.Agent)); agent != "" {

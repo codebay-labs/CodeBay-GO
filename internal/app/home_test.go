@@ -602,7 +602,7 @@ func TestNewSessionButtonsOpenTheBlankPage(t *testing.T) {
 func TestRemoteInstalledReconnectsBehindWorkspace(t *testing.T) {
 	state := homeTestApp(t)
 	state.projectList[0].Remote = "testhost"
-	daemon := wireTestRPC(t, state)
+	wireTestRPC(t, state)
 	state.remoteStates = map[string]*remoteConnState{"testhost": {connecting: true, step: "建立隧道", frac: 0.85}}
 	// A boot in flight keeps kickRemoteConnect from dialing a real ssh.
 	state.remoteBoots = map[string]*remoteBoot{"testhost": {done: make(chan struct{})}}
@@ -611,7 +611,7 @@ func TestRemoteInstalledReconnectsBehindWorkspace(t *testing.T) {
 	if _, ok := tt.Find("远程项目"); !ok {
 		t.Fatal("a first connect must show the connection page")
 	}
-	daemon.cachePut("boot", "testhost", "1")
+	state.remoteCache.Put("boot", "testhost", "1") // successful bootstrap updates the UI memory mirror
 	tt.Frame()
 	if _, ok := tt.Find("远程项目"); ok {
 		t.Fatal("an installed host must keep the workspace while connecting")

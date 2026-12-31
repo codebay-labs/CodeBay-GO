@@ -79,7 +79,7 @@ func (a *App) filePickDialog() {
 				n++
 			}
 		}
-		return pickKey{st.open, st.project.Path, n, a.panelsFor(st.project.ID).err}
+		return pickKey{st.open, st.project.Path, n, a.panelsFor(st.project.ID).errorDetail()}
 	}, func(pickKey) { a.filePickDialogBody() })
 }
 
@@ -95,7 +95,7 @@ func (a *App) filePickDialogBody() {
 			ui.Text(st.project.Path).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Ellipsis("…"))
 			data := a.panelsFor(st.project.ID)
 			if data.err != "" {
-				ui.Text(data.err).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.Padding(6))
+				ui.Text(data.errorSummary()).Style(s.FontSize(metaFont), s.TextColor(p.Red), s.Padding(6)).Tooltip(data.errorDetail())
 			}
 			ui.ScrollView().TrackScroll(a.scrollState("filepick-list:"+st.project.ID)).Style(s.Grow(1), s.MinHeight(0), panelCardStyle(p), s.Padding(4, 6)).Children(func() {
 				a.ensurePanels(st.project)

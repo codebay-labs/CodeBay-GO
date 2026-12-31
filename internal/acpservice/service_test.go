@@ -649,3 +649,21 @@ func TestTurnDeltaResumed(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestExpectedChannelAttemptCloseIsAtomicAndPreservesOtherOwner(t *testing.T) {
+	service := newFakeService(make(chan emitted, 32))
+	defer service.CloseAll()
+	id := "chan:c:t:m"
+	service.sessions[id] = &Session{id: id, project: "ch:c", channelAttempt: "new-attempt"}
+	if _, err := service.Close(context.Background(), mustJSON(t, map[string]any{"id": id, "expected_channel_attempt": "old-attempt"})); err == nil || service.session(id) == nil {
+		t.Fatal("old attempt could close current session")
+	}
+	service.sessions[id].ownsChannel = true
+	if _, err := service.Close(context.Background(), mustJSON(t, map[string]any{"id": id, "expected_channel_attempt": "new-attempt"})); err == nil || service.session(id) == nil {
+		t.Fatal("remote retirement closed locally owned session")
+	}
+	service.sessions[id].ownsChannel = false
+	if _, err := service.Close(context.Background(), mustJSON(t, map[string]any{"id": id, "expected_channel_attempt": "new-attempt"})); err != nil || service.session(id) != nil {
+		t.Fatalf("owned close failed: %v", err)
+	}
+}

@@ -48,7 +48,7 @@ func (r *Router) launchFlightLocked(host string, reconnect, explicit bool) (*con
 	st.stopped = false
 	st.err = nil
 	st.autoRetryDisabled = false
-	st.progress = protocol.HostProgress{}
+	st.progress = protocol.HostProgress{StartedAtMS: time.Now().UnixMilli()}
 	if explicit {
 		st.retryCount = 0
 		st.nextRetry = time.Time{}
@@ -80,6 +80,10 @@ func (r *Router) ensureLink(ctx context.Context, host string) (*hostLink, error)
 			r.mu.Unlock()
 			return nil, hostUnavailableError("disconnected", "host router is closed")
 		}
+		if r.opts.KnownHosts != nil && !r.isKnownLocked(h) {
+			r.mu.Unlock()
+			return nil, hostUnavailableError("not_configured", fmt.Sprintf("host %q is not configured", h))
+		}
 		if r.disabledHosts[h] {
 			st := r.stateLocked(h)
 			st.state = protocol.HostStateDisabled
@@ -106,7 +110,7 @@ func (r *Router) ensureLink(ctx context.Context, host string) (*hostLink, error)
 			r.mu.Unlock()
 			return nil, hostUnavailableError("disconnected", fmt.Sprintf("remote host %s is disconnected", h))
 		}
-		if st.autoRetryDisabled && st.flight == nil {
+		if st.flight == nil && (st.autoRetryDisabled || (st.state == protocol.HostStateFailed && time.Now().Before(st.nextRetry))) {
 			reason := "connect_failed"
 			message := fmt.Sprintf("remote host %s is unavailable", h)
 			if st.err != nil {
@@ -206,7 +210,13 @@ func (r *Router) runFlight(host string, flight *connectFlight) {
 	if parentCtx == nil {
 		parentCtx = r.ctx
 	}
-	ctx, cancel := context.WithTimeout(parentCtx, r.connectTimeout())
+	budget := r.connectTimeout()
+	// A component upgrade has its own bounded transfer/install budget. It
+	// must not consume the SSH handshake window and start another upload.
+	if r.opts.DialHost == nil {
+		budget += remoteUpgradeAllowance
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, budget)
 	defer cancel()
 
 	var dial func() (*ipc.Client, error)
@@ -215,14 +225,16 @@ func (r *Router) runFlight(host string, flight *connectFlight) {
 	if r.opts.DialHost != nil {
 		dial, cleanup, err = r.opts.DialHost(ctx, host)
 	} else {
-		dial, cleanup, err = r.connectHost(ctx, host, attempt, func(frac float64, step string) {
-			r.reportProgress(host, attempt, frac, step)
+		dial, cleanup, err = r.connectHost(ctx, host, attempt, func(progress protocol.HostProgress) {
+			r.reportHostProgress(host, attempt, progress)
 		})
 	}
 	var link *hostLink
 	if err == nil {
 		r.reportProgress(host, attempt, 0.9, "handshake")
-		link, err = openHostLink(ctx, host, attempt, router, dial, cleanup, r.handleRemoteEvent, r.onLinkDead)
+		helloCtx, helloCancel := context.WithTimeout(ctx, min(r.connectTimeout(), 30*time.Second))
+		link, err = openHostLink(helloCtx, host, attempt, router, dial, cleanup, r.handleRemoteEvent, r.onLinkDead)
+		helloCancel()
 	}
 
 	r.mu.Lock()
@@ -269,7 +281,7 @@ func (r *Router) runFlight(host string, flight *connectFlight) {
 			Message: fmt.Sprintf("ssh password required for %s", host),
 			Reason:  "auth_required",
 		}
-		st.progress = protocol.HostProgress{Frac: 0.1, Step: "ssh"}
+		st.progress = protocol.HostProgressForPhase(0.1, protocol.HostPhaseSSH)
 		st.flight = nil
 		flight.err = ErrPasswordRequired
 		status := r.statusLocked(host, st, true)
@@ -323,7 +335,7 @@ func (r *Router) runFlight(host string, flight *connectFlight) {
 	st.autoRetryDisabled = false
 	st.retryCount = 0
 	st.nextRetry = time.Time{}
-	st.progress = protocol.HostProgress{Frac: 1, Step: "ready"}
+	st.progress = protocol.HostProgressForPhase(1, protocol.HostPhaseReady)
 	st.tunnel = tunnel
 	st.flight = nil
 	flight.link = link
@@ -337,7 +349,7 @@ func (r *Router) runFlight(host string, flight *connectFlight) {
 		r.appendLog(host, attempt, "local tunnel unavailable: %v", tunnelErr)
 	}
 	r.emitHostEvent(protocol.EventHostStatus, status)
-	r.emitHostEvent(protocol.EventHostProgress, hostProgressEvent{Host: host, Attempt: attempt, Frac: 1, Step: "ready"})
+	r.emitHostEvent(protocol.EventHostProgress, hostProgressEventFrom(host, attempt, protocol.HostProgressForPhase(1, protocol.HostPhaseReady)))
 }
 
 // onLinkDead handles a dropped link or a failed liveness probe. It ignores
@@ -502,7 +514,7 @@ func (r *Router) pulseOnce() {
 	var due []launch
 	r.mu.Lock()
 	for h, st := range r.hosts {
-		if r.closed || r.disabledHosts[h] || st.link != nil || st.flight != nil {
+		if r.closed || r.disabledHosts[h] || !r.isKnownLocked(h) || st.link != nil || st.flight != nil {
 			continue
 		}
 		if _, ok := r.knownHosts[h]; !ok {
@@ -557,7 +569,7 @@ func (r *Router) Prewarm(hosts []string) {
 			r.mu.Unlock()
 			return
 		}
-		if r.disabledHosts[h] {
+		if r.disabledHosts[h] || (r.opts.KnownHosts != nil && !r.isKnownLocked(h)) {
 			r.mu.Unlock()
 			continue
 		}
@@ -567,7 +579,7 @@ func (r *Router) Prewarm(hosts []string) {
 			r.mu.Unlock()
 			continue
 		}
-		if st.flight != nil || st.declined || st.auth.Pending || st.stopped || st.autoRetryDisabled {
+		if st.flight != nil || st.declined || st.auth.Pending || st.stopped || st.autoRetryDisabled || time.Now().Before(st.nextRetry) {
 			r.mu.Unlock()
 			continue
 		}
@@ -594,6 +606,10 @@ func (r *Router) Connect(ctx context.Context, host string) (protocol.HostStatus,
 	if r.closed {
 		r.mu.Unlock()
 		return protocol.HostStatus{}, hostUnavailableError("disconnected", "host router is closed")
+	}
+	if !r.isKnownLocked(h) {
+		r.mu.Unlock()
+		return protocol.HostStatus{}, hostUnavailableError("not_configured", fmt.Sprintf("host %q is not configured", h))
 	}
 	st := r.stateLocked(h)
 	r.knownHosts[h] = struct{}{}
@@ -627,7 +643,14 @@ func (r *Router) Connect(ctx context.Context, host string) (protocol.HostStatus,
 
 // Retry is an explicit user retry and behaves like Connect.
 func (r *Router) Retry(ctx context.Context, host string) (protocol.HostStatus, error) {
-	return r.Connect(ctx, host)
+	h, err := r.resolveHost(host)
+	if err != nil {
+		return protocol.HostStatus{}, err
+	}
+	r.mu.Lock()
+	r.revokeDataLocked(h)
+	r.mu.Unlock()
+	return r.Connect(ctx, h)
 }
 
 func (r *Router) waitFlight(ctx context.Context, host string, flight *connectFlight) (protocol.HostStatus, error) {
@@ -653,6 +676,7 @@ func (r *Router) Disconnect(host string) (protocol.HostStatus, error) {
 		return protocol.HostStatus{}, err
 	}
 	r.mu.Lock()
+	r.revokeDataLocked(h)
 	st := r.stateLocked(h)
 	var flight *connectFlight
 	var link *hostLink
@@ -781,9 +805,23 @@ func classifyConnectFailure(err error) string {
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
-	case strings.Contains(msg, "host key verification failed"),
-		strings.Contains(msg, "remote host identification has changed"),
-		strings.Contains(msg, "permission denied"),
+	case errors.Is(err, errRemoteUpgradeBlocked):
+		return "upgrade_blocked"
+	case errors.Is(err, errComponentUploadStalled):
+		return "upload_stalled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case strings.Contains(msg, "host key verification failed"), strings.Contains(msg, "remote host identification has changed"):
+		return "host_key_failed"
+	case strings.Contains(msg, "connection refused"):
+		return "ssh_refused"
+	case strings.Contains(msg, "probe remote architecture"), strings.Contains(msg, "unsupported remote architecture"):
+		return "architecture_failed"
+	case strings.Contains(msg, "check staged remote component"), strings.Contains(msg, "upload remote daemon"), strings.Contains(msg, "uploaded component checksum"), strings.Contains(msg, "verify uploaded component"), strings.Contains(msg, "install remote daemon"), strings.Contains(msg, "missing bundled linux daemon"):
+		return "component_failed"
+	case strings.Contains(msg, "permission denied"),
 		strings.Contains(msg, "too many authentication failures"),
 		strings.Contains(msg, "no supported authentication methods"):
 		return "auth_failed"
@@ -805,4 +843,22 @@ func isPermanentSSHError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "host key verification failed") ||
 		strings.Contains(msg, "remote host identification has changed")
+}
+
+// ConnectAutomatic joins an existing flight or honors the host's retry window.
+// Only the explicit Connect/Retry RPC can clear a failure backoff.
+func (r *Router) ConnectAutomatic(ctx context.Context, host string) (protocol.HostStatus, error) {
+	h, err := r.resolveHost(host)
+	if err != nil {
+		return protocol.HostStatus{}, err
+	}
+	_, err = r.ensureLink(ctx, h)
+	status, statusErr := r.StatusOf(h)
+	if statusErr != nil {
+		return protocol.HostStatus{}, statusErr
+	}
+	if status.Auth.Pending || status.Disabled || status.Auth.Declined || status.State == protocol.HostStateFailed || status.State == protocol.HostStateReconnecting {
+		return status, nil
+	}
+	return status, err
 }

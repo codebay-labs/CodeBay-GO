@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -740,5 +741,52 @@ func TestHostsPasswordRPCsAndCancel(t *testing.T) {
 	joined := strings.Join(logResult.Lines, "\n")
 	if !strings.Contains(joined, "cancelbox") {
 		t.Fatalf("hosts.log lines do not mention host: %q", joined)
+	}
+}
+
+func TestHostsRPCDeletedProfileReferenceDoesNotPrewarm(t *testing.T) {
+	env := newHostsE2EEnv(t)
+	local := localRPCContext()
+	env.setMachineHosts(t, "valid")
+	store := env.h.channels.Store()
+	profile, err := store.CreateMemberProfile(channels.MemberProfile{Name: "fixture", AgentKind: "codex", Remote: "retired", WorkDir: "/tmp/fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := store.FindOrCreateDMByProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.Members) != 1 || ch.Members[0].Remote != "retired" {
+		t.Fatal("fixture did not retain historical profile host")
+	}
+	env.h.channels.PrewarmRemotes()
+	env.fake.mu.Lock()
+	dials := env.fake.dialCount
+	env.fake.mu.Unlock()
+	if dials != 0 {
+		t.Fatalf("orphan launched %d SSH dials", dials)
+	}
+	var listed protocol.HostsListResult
+	mustCallTestRPC(t, env.h, local, protocol.MethodHostsList, map[string]any{}, &listed)
+	if len(listed.Hosts) != 1 || listed.Hosts[0].Host != "valid" {
+		t.Fatalf("unexpected registered inventory: %+v", listed)
+	}
+	env.setMachineHosts(t, "valid", "retired")
+	var status protocol.HostStatus
+	mustCallTestRPC(t, env.h, local, protocol.MethodHostsConnect, map[string]any{"host": "retired"}, &status)
+	if !status.Connected {
+		t.Fatalf("explicit registration failed: %+v", status)
+	}
+	env.setMachineHosts(t, "valid")
+	env.h.channels.PrewarmRemotes()
+	mustCallTestRPC(t, env.h, local, protocol.MethodHostsList, map[string]any{}, &listed)
+	if len(listed.Hosts) != 1 || listed.Hosts[0].Host != "valid" {
+		t.Fatalf("removed machine remained: %+v", listed)
+	}
+	wantProtocolError(t, callTestRPC(t, env.h, local, protocol.MethodHostsConnect, map[string]any{"host": "retired"}), protocol.CodeHostUnavailable)
+	kept, err := store.GetChannel(ch.ID)
+	if err != nil || len(kept.Members) != 1 || kept.Members[0].Remote != "retired" {
+		t.Fatal("historical member/profile was altered")
 	}
 }

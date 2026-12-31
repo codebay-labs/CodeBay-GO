@@ -643,6 +643,10 @@ func (a *App) commitProjectSettings() bool {
 			a.remoteCache.Delete("files_list", id)
 		}
 		if hostChanged {
+			if err := a.registerProjectMachine(host); err != nil {
+				a.err = err.Error()
+				return
+			}
 			sharedHost := false
 			for _, other := range a.projectList {
 				if other.ID != id && other.Remote == p.Remote {
@@ -740,9 +744,7 @@ func (a *App) removeProject(id string) {
 		a.reload()
 		if _, ok := a.project(a.activeProject); !ok {
 			a.activeProject = ""
-			if len(a.projectList) > 0 {
-				a.activeProject = a.projectList[0].ID
-			}
+			a.reconcileActiveProject()
 		}
 	})
 }
@@ -815,6 +817,9 @@ func (a *App) addProjectPath(path string) {
 
 // addProjectRPC creates a project through the daemon.
 func (a *App) addProjectRPC(project projects.Project) error {
+	if err := a.registerProjectMachine(project.Remote); err != nil {
+		return err
+	}
 	params := map[string]any{
 		"id":        project.ID,
 		"name":      project.Name,
@@ -883,4 +888,21 @@ func (a *App) applyProjectsList(list []projects.Project) {
 	if a.quota != nil {
 		a.refreshQuotaCaches()
 	}
+}
+
+// Only explicit project creation/host edits register a new SSH target.
+// Reading historical projects or channel profiles never registers a host.
+func (a *App) registerProjectMachine(host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil
+	}
+	if _, explicit := a.settingsValues[machineHostsKey]; !explicit {
+		return nil
+	}
+	hosts := slices.Clone(settingsStringList(a.settingsValues, machineHostsKey))
+	if slices.Contains(hosts, host) {
+		return nil
+	}
+	return a.saveSetting([]string{machineHostsKey}, stringListValue(append(hosts, host)))
 }

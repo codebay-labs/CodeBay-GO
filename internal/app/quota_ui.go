@@ -112,7 +112,7 @@ func (a *App) quotaScopeHosts() []string {
 			hosts = append(hosts, h)
 		}
 	}
-	for _, p := range a.projectList {
+	for _, p := range a.activeProjects() {
 		add(p.Remote)
 	}
 	if st := a.quota; st != nil {

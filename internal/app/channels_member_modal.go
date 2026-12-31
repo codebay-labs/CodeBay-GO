@@ -854,7 +854,7 @@ func (a *App) profileModalActions(st *channelsState, closeModal func()) {
 
 func (a *App) memberModalWorkspace(st *channelsState) {
 	c := ui.Current()
-	if len(a.projectList) == 0 {
+	if len(a.activeProjects()) == 0 {
 		return
 	}
 	p := a.palette
@@ -864,7 +864,7 @@ func (a *App) memberModalWorkspace(st *channelsState) {
 			strings.EqualFold(strings.TrimSpace(st.memModalRemote), strings.TrimSpace(pr.Remote))
 	}
 	label := t("选择工作区", "Choose workspace")
-	for _, pr := range a.projectList {
+	for _, pr := range a.activeProjects() {
 		if selected(pr) {
 			label = pr.Name
 			break
@@ -886,7 +886,7 @@ func (a *App) memberModalWorkspace(st *channelsState) {
 		w := c.Size().Peek().Width
 		ui.Column().Style(s.Width(min(float32(360), max(260, w-56))), s.Padding(8), s.Gap(2)).Children(func() {
 			ui.ScrollView().TrackScroll(a.scrollState("mem-workspace-list")).Style(s.MaxHeight(260)).Children(func() {
-				for _, pr := range a.projectList {
+				for _, pr := range a.activeProjects() {
 					item := ui.Column().Key("mem-ws:"+pr.ID).Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(3), s.Radius(panelRowRadius)).Label(pr.Name).Tooltip(pr.Path)
 					if selected(pr) {
 						item.Style(s.Background(pp.SelectedRow))

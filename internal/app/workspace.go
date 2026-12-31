@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -146,6 +147,9 @@ func (a *App) ensureCodeFiles() {
 func (a *App) switchProject(id string) {
 	defer a.refreshModel()
 	if id == "" || id == a.activeProject {
+		return
+	}
+	if p, ok := a.project(id); ok && a.machineUnavailable(p.Remote) {
 		return
 	}
 	old := a.activeProject
@@ -349,20 +353,20 @@ func (a *App) restoreReaders(id string) {
 // saveWorkspaces writes the whole set: identifiers only, so the next launch
 // reopens files by path and never from a serialised buffer.
 func (a *App) saveWorkspaces() {
-	if a.workspaces == nil {
+	if a.workspaces == nil || a.win == nil {
 		return
 	}
-	// The headless harness and the tests have no window: they write nothing.
-	if a.win == nil {
-		return
-	}
-	if !a.daemonAvailable() {
+	call := a.rpcFunc()
+	if call == nil {
 		a.err = t("保存工作区失败：", "Could not save the workspace: ") + errLocalDaemonUnavailable.Error()
 		return
 	}
-	if err := a.daemonCallNow(protocol.MethodWorkspaceSave, map[string]any{"workspace": a.workspaces}, nil); err != nil {
-		a.err = t("保存工作区失败：", "Could not save the workspace: ") + err.Error()
+	snapshot := make(workspace.States, len(a.workspaces))
+	for id, state := range a.workspaces {
+		state.Open = append([]string(nil), state.Open...)
+		snapshot[id] = state
 	}
+	a.workspaceWriter.enqueue(a, call, snapshot)
 }
 
 // restoreStartupWorkspace applies the active project's saved layout, once the
@@ -809,13 +813,13 @@ func (a *App) remoteConnectionView(host, root string) {
 			if failure == "" || connecting {
 				ui.Textf(t("正在连接 %s…", "Connecting to %s…"), host).
 					Style(s.FontSize(13), s.TextColor(p.Muted), s.Padding(0, 8, 0, 0))
-				ui.Text(t("首次连接会自动安装远程服务，可能需要一分钟。", "The first connect installs the remote service and can take a minute.")).
+				ui.Text(t("首次连接会自动安装远程服务，耗时取决于网络速度。", "The first connection installs the remote service; duration depends on network speed.")).
 					Style(s.FontSize(11), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(520))
 			} else {
 				ui.Text(t("连接失败", "Connection failed")).Style(panelSection(p.Ink), s.Padding(0, 8, 0, 0))
 				ui.Text(t("远程内容已隐藏，请检查网络或 SSH 配置后重试。", "Remote content is hidden; check the network or SSH config, then retry.")).
 					Style(s.FontSize(11), s.TextColor(p.Muted), s.TextAlign(s.Center), s.MaxWidth(520))
-				ui.Text(failure).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(680), s.MaxLines(10))
+				ui.Text(failure).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(680), s.MaxLines(10)).Tooltip(a.remoteFailureDetail(host))
 				ui.Row().Style(s.Gap(8), s.Padding(0, 8, 0, 0)).Children(func() {
 					panelPrimaryButton(t("重试", "Retry")).Style(s.FontSize(11)).OnClick(func() {
 						a.retryRemoteConnect(host)
@@ -1213,4 +1217,82 @@ func (a *App) refreshWorkspaceFromDaemon() error {
 	}
 	a.workspaces = states
 	return nil
+}
+
+type workspaceSaveJob struct {
+	call     localRPCFunc
+	states   workspace.States
+	revision uint64
+}
+type workspaceSaveQueue struct {
+	mu       sync.Mutex
+	revision uint64
+	pending  *workspaceSaveJob
+	done     chan struct{}
+}
+
+func (q *workspaceSaveQueue) version() (uint64, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.revision, q.done != nil
+}
+func (q *workspaceSaveQueue) current(rev uint64) bool {
+	current, busy := q.version()
+	return current == rev && !busy
+}
+func (q *workspaceSaveQueue) enqueue(a *App, call localRPCFunc, states workspace.States) {
+	q.mu.Lock()
+	q.revision++
+	q.pending = &workspaceSaveJob{call: call, states: states, revision: q.revision}
+	if q.done != nil {
+		q.mu.Unlock()
+		return
+	}
+	q.done = make(chan struct{})
+	q.mu.Unlock()
+	go q.drain(a)
+}
+func (q *workspaceSaveQueue) drain(a *App) {
+	for {
+		q.mu.Lock()
+		job := q.pending
+		q.pending = nil
+		q.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
+		err := job.call(ctx, protocol.MethodWorkspaceSave, map[string]any{"workspace": job.states}, nil)
+		cancel()
+		q.mu.Lock()
+		more := q.pending != nil
+		if !more {
+			close(q.done)
+			q.done = nil
+		}
+		q.mu.Unlock()
+		if !more && err != nil {
+			a.post(func() {
+				if q.current(job.revision) {
+					a.err = t("保存工作区失败：", "Could not save the workspace: ") + err.Error()
+				}
+			})
+		}
+		if !more {
+			return
+		}
+	}
+}
+func (q *workspaceSaveQueue) wait(timeout time.Duration) bool {
+	q.mu.Lock()
+	done := q.done
+	q.mu.Unlock()
+	if done == nil {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
 }

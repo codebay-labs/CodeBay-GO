@@ -456,8 +456,8 @@ func (a *App) projectSwitchRow() {
 				// Local projects form one group and each SSH host another, so a
 				// long list reads by where the files live. A lone group needs
 				// no heading.
-				remotes := make([]string, len(a.projectList))
-				for i, item := range a.projectList {
+				remotes := make([]string, len(a.activeProjects()))
+				for i, item := range a.activeProjects() {
 					remotes[i] = item.Remote
 				}
 				hosts := hostOrder(remotes)
@@ -468,7 +468,7 @@ func (a *App) projectSwitchRow() {
 						}
 						ui.Text(hostLabel(host)).Style(style.FontSize(metaFont), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(2, 6, 2, 6), style.MaxLines(1), style.Ellipsis("…"))
 					}
-					for _, item := range a.projectList {
+					for _, item := range a.activeProjects() {
 						if item.Remote != host {
 							continue
 						}
@@ -483,16 +483,20 @@ func (a *App) projectSwitchRow() {
 }
 
 func (a *App) drawerAddButton(label string, run func()) {
+	a.drawerAddControl(label, label).OnClick(run)
+}
+
+func (a *App) drawerAddControl(label, tooltip string) ui.Element {
 	p := a.palette
 	addBtn := ui.ButtonBase().Style(style.Width(28), style.Height(28), style.Radius(8), style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center), style.Background(p.DrawerWell), style.BorderWidth(1), style.BorderColor(p.DrawerWellEdge)).
-		Label(label).Tooltip(label)
-	addBtn.Style(style.Hover(style.Background(p.DrawerWellHover)))
+		Label(label).Tooltip(tooltip)
+	addBtn.Style(style.Hover(style.Background(p.DrawerWellHover)), style.Pressed(style.Background(p.DrawerWellHover), style.BorderColor(p.DrawerMuted)))
 	addBtn.Children(func() {
 		if svg := Chrome("plus"); svg != nil {
 			ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted))
 		}
 	})
-	addBtn.OnClick(run)
+	return addBtn
 }
 
 func (a *App) collectionHeader(mode workspace.Mode, caption, pill, label string, run func()) {
@@ -1011,9 +1015,9 @@ func (a *App) railGroups() []railGroup {
 		group railGroup
 		self  *projects.Project
 	}
-	order := make([]string, 0, len(a.projectList))
+	order := make([]string, 0, len(a.activeProjects()))
 	byKey := map[string]*acc{}
-	for _, project := range a.projectList {
+	for _, project := range a.activeProjects() {
 		if project.GroupPath == nil || strings.TrimSpace(*project.GroupPath) == "" {
 			continue
 		}
@@ -1025,8 +1029,7 @@ func (a *App) railGroups() []railGroup {
 		}
 		byKey[key].group.projects = append(byKey[key].group.projects, project)
 	}
-	for i := range a.projectList {
-		project := a.projectList[i]
+	for _, project := range a.activeProjects() {
 		if project.GroupPath != nil && strings.TrimSpace(*project.GroupPath) != "" {
 			continue
 		}

@@ -60,10 +60,10 @@ func ValidateHost(host string) (string, error) {
 	return trimmed, nil
 }
 
-// KnownHostSet builds the sorted known and disabled host lists from settings,
-// projects and channels. Invalid entries are ignored so a malformed setting can
-// never reach the SSH transport. Disabled hosts are always part of known so
-// hosts.list can report their state.
+// KnownHostSet uses explicitly registered project machines as authority.
+// An older installation without this setting retains its project-based inventory;
+// member/profile references are never registrations. Disabled orphan entries
+// are ignored once an explicit inventory exists.
 func KnownHostSet(src HostSources) (known, disabled []string) {
 	knownSet := map[string]bool{}
 	disabledSet := map[string]bool{}
@@ -77,19 +77,21 @@ func KnownHostSet(src HostSources) (known, disabled []string) {
 	for _, h := range settingHostList(src.Settings, SettingMachineHosts) {
 		add(knownSet, h)
 	}
-	for _, h := range src.ProjectRemotes {
-		add(knownSet, h)
-	}
-	for _, h := range src.ChannelRemotes {
-		add(knownSet, h)
+	_, explicit := src.Settings[SettingMachineHosts]
+	if !explicit {
+		for _, h := range src.ProjectRemotes {
+			add(knownSet, h)
+		}
 	}
 	for _, h := range settingHostList(src.Settings, SettingDisabledMachineHosts) {
 		h, err := ValidateHost(h)
 		if err != nil {
 			continue
 		}
-		disabledSet[h] = true
-		knownSet[h] = true
+		if !explicit || knownSet[h] {
+			disabledSet[h] = true
+			knownSet[h] = true
+		}
 	}
 	return sortedKeys(knownSet), sortedKeys(disabledSet)
 }

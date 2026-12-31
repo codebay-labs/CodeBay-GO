@@ -86,7 +86,7 @@ func botDirOverrideSummary(ov map[string]bool) string {
 		case "compact_percent":
 			return t("压缩", "compact")
 		case "billion_context":
-			return "billion-context"
+			return t("内置上下文引擎", "Built-in context engine")
 		case "skills", "skill_mode":
 			return t("技能", "skills")
 		default:
@@ -448,7 +448,7 @@ func (a *App) botDirDetailPane(active *botDirectoryEntry, errMsg, dmErr string) 
 	}
 	ctxText := t("关闭自动压缩", "Compaction off")
 	if e.billionContext {
-		ctxText = "billion-context"
+		ctxText = t("内置上下文引擎", "Built-in context engine")
 	} else if e.compactPercent > 0 {
 		ctxText = fmt.Sprintf(t("自动压缩 %d%%", "Auto-compact %d%%"), e.compactPercent)
 	}

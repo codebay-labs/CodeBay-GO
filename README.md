@@ -173,6 +173,12 @@ go test ./internal/channels/ -count=1   # 示例：按改动选择对应包
 make build
 ```
 
+## 上下文压缩
+
+在成员设置中开启上下文压缩后，执行该成员的本机或远端 daemon 使用内置引擎。压缩功能无需单独安装组件。Agent 自身需要的运行环境仍需保留。
+
+升级后，使用旧外置引擎的频道成员会在下次发言时新建会话。频道和话题中的消息仍然保留。开启聊天记录共享后，成员可通过 `channel_messages` 和 `channel_search` 查阅当前话题内有权限访问的历史。旧引擎的压缩引用、未发布的工具输出和内部对话不会导入新会话。
+
 ## 更多文档
 
 - [架构与开发说明](docs/architecture.md)
@@ -182,7 +188,7 @@ make build
 
 ## 致谢
 
-CodeBay Go 的超长上下文增量折叠能力使用了开源项目 [billion-context](https://github.com/ranxianglei/billion-context)（MIT License + 产品出处署名附加条款）：`https://github.com/ranxianglei/billion-context`。
+早期版本的超长上下文增量折叠功能曾使用开源项目 [billion-context](https://github.com/ranxianglei/billion-context)（MIT License + 产品出处署名附加条款）：`https://github.com/ranxianglei/billion-context`。
 
 ---
 

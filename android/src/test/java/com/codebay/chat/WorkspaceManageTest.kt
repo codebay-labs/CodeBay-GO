@@ -207,7 +207,7 @@ class WorkspaceManageTest {
                 "topic_clear" -> Json.parse("""{"ok":true,"archive_id":"arc-1","archive_title":"Backup"}""")
                 "profiles" -> Json.parse("""{"profiles":[{"id":"p1","handle":"bot-1","name":"Builder","agent_kind":"claudeCode","work_dir":"/workspace/my-app","kind":"exec"}]}""")
                 "members" -> Json.parse("""{"members":[]}""")
-                "member_options" -> Json.parse("""{"workspaces":[],"hosts":[],"engines":[],"bili":{},"models":[],"thoughts":[],"modes":[],"skills":[]}""")
+                "member_options" -> Json.parse("""{"workspaces":[],"hosts":[],"engines":[],"models":[],"thoughts":[],"modes":[],"skills":[]}""")
                 "messages" -> Json.parse("""{"messages":[],"has_more":false}""")
                 else -> Json.parse("""{"ok":true}""")
             }

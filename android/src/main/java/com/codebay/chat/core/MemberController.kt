@@ -341,19 +341,6 @@ class MemberController(private val vm: ChatViewModel) {
             updateMgmt { it.copy(editor = draft.copy(tab = MemberEditorTab.Environment, error = Loc.t("请选择执行引擎", "Select an agent engine"))) }
             return
         }
-        val opts = mgmt.options
-        val biliUnchanged = draft.originalBillionContext && draft.originalRemote.trim() == draft.remote.trim()
-        if (draft.billionContext && !biliUnchanged && opts != null && opts.remote.trim() == draft.remote.trim() && !opts.bili.unknown && !opts.bili.effectiveReady) {
-            updateMgmt {
-                it.copy(
-                    editor = draft.copy(
-                        tab = MemberEditorTab.Environment,
-                        error = Loc.t("请先在电脑机器设置中选择内置引擎或安装 billion-context", "Select built-in engine or install billion-context on desktop first"),
-                    ),
-                )
-            }
-            return
-        }
         val gen = vm.currentMemberGeneration()
         updateMgmt { it.copy(editor = draft.copy(saving = true, error = "")) }
         vm.launchMember {

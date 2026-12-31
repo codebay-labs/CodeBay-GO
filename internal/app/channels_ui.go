@@ -1843,7 +1843,7 @@ func (a *App) channelContextLabel(usage acp.TurnContext) {
 	tip := fmt.Sprintf(t("上下文 %.0f%%（%s / %s tokens）", "Context %.0f%% (%s / %s tokens)"), pct, formatTokenCount(usage.WindowUsed()), formatTokenCount(usage.Size))
 	prefix := ""
 	if usage.ProxyInput > 0 {
-		prefix = t("Bili ", "Bili ")
+		prefix = t("实测 ", "Measured ")
 		tip += fmt.Sprintf(t("\n代理实际输入 %d，输出 %d。客户端记录 %d tokens。", "\nProxy input %d, output %d. Client history %d tokens."), usage.ProxyInput, usage.ProxyOutput, usage.Used)
 	} else if usage.Managed {
 		prefix = t("ACP ", "ACP ")

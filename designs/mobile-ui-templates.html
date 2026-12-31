@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeBay Mobile · 4 套高质感 UI 模板对比</title>
+<style>
+:root{
+  --ui-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Noto Sans SC", sans-serif;
+  --ui-serif: "New York", "Songti SC", Georgia, "Noto Serif SC", serif;
+  --ui-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, ui-monospace, monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;font-family:var(--ui-sans);-webkit-font-smoothing:antialiased;}
+button{font-family:inherit;color:inherit;cursor:pointer;border:none;background:none;}
+
+/* ===== Shell Layout ===== */
+body{background:#0E1015;color:#ECEEF2;display:flex;flex-direction:column;overflow:hidden;}
+.topbar{
+  height:58px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:0 22px;border-bottom:1px solid rgba(255,255,255,.08);background:#12141B;
+}
+.brand{display:flex;align-items:center;gap:10px;}
+.brand-badge{
+  width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#6366F1,#3B82F6);
+  display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;color:#fff;
+}
+.brand h1{font-size:15px;font-weight:650;letter-spacing:-.2px;}
+.brand span{font-size:12px;color:#8B92A2;margin-left:4px;}
+.controls{display:flex;align-items:center;gap:10px;}
+.pill-group{
+  display:flex;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);
+  border-radius:10px;padding:3px;gap:2px;
+}
+.pill-btn{
+  height:28px;padding:0 12px;border-radius:7px;font-size:12.5px;font-weight:500;color:#9CA3B4;
+  transition:all .15s ease;
+}
+.pill-btn:hover{color:#fff;}
+.pill-btn.active{background:#fff;color:#111318;font-weight:600;}
+
+.workspace{flex:1;min-height:0;display:flex;overflow:hidden;}
+
+/* Left Template Selector */
+.sidebar{
+  width:300px;flex:none;border-right:1px solid rgba(255,255,255,.08);background:#12141B;
+  padding:18px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;
+}
+.sec-label{font-size:11px;font-weight:700;letter-spacing:1.1px;color:#6E7585;text-transform:uppercase;padding:0 4px;}
+.tpl-card{
+  text-align:left;padding:13px 14px;border-radius:13px;border:1px solid rgba(255,255,255,.08);
+  background:rgba(255,255,255,.025);transition:all .16s ease;display:flex;flex-direction:column;gap:6px;
+}
+.tpl-card:hover{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.16);}
+.tpl-card.active{background:rgba(99,102,241,.14);border-color:rgba(129,140,248,.6);}
+.tpl-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.tpl-name{font-size:13.5px;font-weight:650;color:#F3F4F6;}
+.tpl-tag{font-size:10.5px;padding:2px 7px;border-radius:999px;background:rgba(255,255,255,.08);color:#CBD5E1;font-family:var(--ui-mono);}
+.tpl-desc{font-size:12px;line-height:1.5;color:#9CA3B4;}
+.tpl-swatches{display:flex;gap:5px;margin-top:2px;}
+.tpl-swatches i{width:14px;height:14px;border-radius:4px;border:1px solid rgba(255,255,255,.18);display:block;}
+
+.info-box{
+  margin-top:auto;padding:12px 13px;border-radius:12px;background:rgba(255,255,255,.03);
+  border:1px solid rgba(255,255,255,.07);font-size:12px;line-height:1.6;color:#9CA3B4;
+}
+.info-box strong{display:block;color:#E5E7EB;margin-bottom:4px;font-size:12px;}
+
+/* Right Stage */
+.stage{
+  flex:1;min-width:0;overflow:auto;padding:26px 30px;
+  background:radial-gradient(circle at 50% 0%, #191D28 0%, #0E1015 65%);
+}
+.stage-grid{
+  display:flex;flex-wrap:wrap;justify-content:center;gap:28px;align-items:flex-start;
+}
+.phone-wrap{display:flex;flex-direction:column;align-items:center;gap:10px;}
+.phone-cap{font-size:12px;color:#9CA3B4;font-weight:500;display:flex;align-items:center;gap:6px;}
+.phone-cap b{color:#E5E7EB;font-weight:600;}
+
+/* Device Frame */
+.device{
+  width:376px;height:780px;padding:10px;border-radius:48px;background:#09090B;
+  box-shadow:0 30px 60px -15px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.12);
+  position:relative;flex:none;
+}
+.screen{
+  width:100%;height:100%;border-radius:39px;overflow:hidden;position:relative;
+  display:flex;flex-direction:column;background:var(--bg);color:var(--text);
+}
+.statusbar{
+  height:42px;flex:none;padding:0 24px;display:flex;align-items:center;justify-content:space-between;
+  font-size:13px;font-weight:650;color:var(--text);position:relative;z-index:5;
+}
+.home-bar{
+  position:absolute;bottom:7px;left:50%;transform:translateX(-50%);
+  width:120px;height:4px;border-radius:99px;background:var(--text);opacity:.22;z-index:20;pointer-events:none;
+}
+
+/* ============================================================
+   TEMPLATE A: LINEAR / TITANIUM MINIMAL
+   ============================================================ */
+.tpl-linear.mode-light{
+  --bg:#FBFBFC; --bg2:#F3F4F6; --card:#FFFFFF; --text:#111318; --text2:#525866; --text3:#8B92A2;
+  --border:#E6E8EC; --accent:#5E6AD2; --accent-soft:rgba(94,106,210,.10); --accent-text:#5E6AD2;
+  --ok:#16A34A; --ok-soft:rgba(22,163,74,.10); --warn:#D97706; --err:#DC2626; --err-soft:rgba(220,38,38,.10);
+  --bubble-me:#181A20; --bubble-me-t:#FFFFFF; --bubble-ai:#FFFFFF;
+  --radius-card:12px; --radius-av:9px; --shadow:0 1px 2px rgba(16,24,40,.04);
+}
+.tpl-linear.mode-dark{
+  --bg:#0E0F12; --bg2:#16181D; --card:#14161B; --text:#F2F3F5; --text2:#A1A7B5; --text3:#6B7280;
+  --border:#23262F; --accent:#7C86E8; --accent-soft:rgba(124,134,232,.15); --accent-text:#A5AEFF;
+  --ok:#4ADE80; --ok-soft:rgba(74,222,128,.14); --warn:#FBBF24; --err:#F87171; --err-soft:rgba(248,113,113,.14);
+  --bubble-me:#262A36; --bubble-me-t:#F2F3F5; --bubble-ai:#14161B;
+  --radius-card:12px; --radius-av:9px; --shadow:none;
+}
+
+/* ============================================================
+   TEMPLATE B: CLAUDE / WARM EDITORIAL PAPER
+   ============================================================ */
+.tpl-paper.mode-light{
+  --bg:#FAF8F4; --bg2:#F1EDE5; --card:#FFFFFF; --text:#1D1B18; --text2:#5C564E; --text3:#8E877D;
+  --border:#E6E0D6; --accent:#C96442; --accent-soft:rgba(201,100,66,.12); --accent-text:#B55232;
+  --ok:#2E7D5B; --ok-soft:rgba(46,125,91,.11); --warn:#B45309; --err:#C43E3B; --err-soft:rgba(196,62,59,.10);
+  --bubble-me:#EFEAE0; --bubble-me-t:#1D1B18; --bubble-ai:transparent;
+  --radius-card:16px; --radius-av:999px; --shadow:0 1px 3px rgba(60,45,25,.04);
+}
+.tpl-paper.mode-dark{
+  --bg:#181715; --bg2:#23211E; --card:#211F1C; --text:#EFECE6; --text2:#B5AEA3; --text3:#7E776E;
+  --border:#2E2B27; --accent:#DF7B57; --accent-soft:rgba(223,123,87,.16); --accent-text:#F09A7B;
+  --ok:#52B788; --ok-soft:rgba(82,183,136,.15); --warn:#E9A84C; --err:#E56B6F; --err-soft:rgba(229,107,111,.15);
+  --bubble-me:#2C2924; --bubble-me-t:#EFECE6; --bubble-ai:transparent;
+  --radius-card:16px; --radius-av:999px; --shadow:none;
+}
+
+/* ============================================================
+   TEMPLATE C: LIQUID GLASS / TACTILE FROSTED
+   ============================================================ */
+.tpl-glass.mode-light{
+  --bg:#EEF2F9; --bg2:rgba(255,255,255,.68); --card:rgba(255,255,255,.82); --text:#0F172A; --text2:#475569; --text3:#7B8AA0;
+  --border:rgba(255,255,255,.9); --accent:#2563EB; --accent-soft:rgba(37,99,235,.12); --accent-text:#2563EB;
+  --ok:#10B981; --ok-soft:rgba(16,185,129,.12); --warn:#F59E0B; --err:#EF4444; --err-soft:rgba(239,68,68,.12);
+  --bubble-me:linear-gradient(135deg,#3B82F6,#2563EB); --bubble-me-t:#FFFFFF; --bubble-ai:rgba(255,255,255,.88);
+  --radius-card:20px; --radius-av:14px; --shadow:0 8px 24px -6px rgba(30,58,138,.09);
+}
+.tpl-glass.mode-dark{
+  --bg:#0C111D; --bg2:rgba(255,255,255,.07); --card:rgba(255,255,255,.06); --text:#F8FAFC; --text2:#94A3B8; --text3:#64748B;
+  --border:rgba(255,255,255,.11); --accent:#60A5FA; --accent-soft:rgba(96,165,250,.18); --accent-text:#93C5FD;
+  --ok:#34D399; --ok-soft:rgba(52,211,153,.16); --warn:#FBBF24; --err:#FB7185; --err-soft:rgba(251,113,133,.16);
+  --bubble-me:linear-gradient(135deg,#3B82F6,#1D4ED8); --bubble-me-t:#FFFFFF; --bubble-ai:rgba(255,255,255,.07);
+  --radius-card:20px; --radius-av:14px; --shadow:0 10px 28px -8px rgba(0,0,0,.45);
+}
+.tpl-glass .screen::before{
+  content:"";position:absolute;inset:-40px;pointer-events:none;z-index:0;
+  background:radial-gradient(circle at 18% 12%, rgba(99,102,241,.22), transparent 45%),
+             radial-gradient(circle at 86% 24%, rgba(56,189,248,.18), transparent 42%),
+             radial-gradient(circle at 50% 92%, rgba(168,85,247,.12), transparent 48%);
+}
+.tpl-glass .screen > *{position:relative;z-index:2;}
+
+/* ============================================================
+   TEMPLATE D: VERCEL / OBSIDIAN TERMINAL CRAFT
+   ============================================================ */
+.tpl-terminal.mode-light{
+  --bg:#FFFFFF; --bg2:#F4F4F5; --card:#FFFFFF; --text:#09090B; --text2:#52525B; --text3:#71717A;
+  --border:#E4E4E7; --accent:#09090B; --accent-soft:#F4F4F5; --accent-text:#09090B;
+  --ok:#059669; --ok-soft:rgba(5,150,105,.10); --warn:#D97706; --err:#E11D48; --err-soft:rgba(225,29,72,.10);
+  --bubble-me:#09090B; --bubble-me-t:#FAFAFA; --bubble-ai:#FAFAFA;
+  --radius-card:8px; --radius-av:6px; --shadow:none;
+}
+.tpl-terminal.mode-dark{
+  --bg:#060608; --bg2:#111114; --card:#0C0C0F; --text:#FAFAFA; --text2:#A1A1AA; --text3:#71717A;
+  --border:#222226; --accent:#10B981; --accent-soft:rgba(16,185,129,.14); --accent-text:#34D399;
+  --ok:#10B981; --ok-soft:rgba(16,185,129,.14); --warn:#F59E0B; --err:#F43F5E; --err-soft:rgba(244,63,94,.14);
+  --bubble-me:#18181B; --bubble-me-t:#FAFAFA; --bubble-ai:#0C0C0F;
+  --radius-card:8px; --radius-av:6px; --shadow:none;
+}
+
+/* ===== Shared Mobile UI Components ===== */
+.app-head{padding:4px 18px 10px;flex:none;}
+.head-row{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.head-title{font-size:24px;font-weight:750;letter-spacing:-.5px;display:flex;align-items:center;gap:8px;}
+.tpl-paper .head-title{font-family:var(--ui-serif);font-size:26px;font-weight:600;letter-spacing:-.3px;}
+.tpl-terminal .head-title{font-family:var(--ui-mono);font-size:20px;letter-spacing:-.4px;}
+
+.node-pill{
+  display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;
+  background:var(--bg2);border:1px solid var(--border);font-size:11px;font-family:var(--ui-mono);color:var(--text2);
+}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block;}
+.icon-act{
+  width:32px;height:32px;border-radius:999px;background:var(--bg2);border:1px solid var(--border);
+  display:flex;align-items:center;justify-content:center;font-size:16px;color:var(--text2);
+}
+.search-bar{
+  margin-top:10px;height:36px;border-radius:11px;background:var(--bg2);border:1px solid var(--border);
+  padding:0 12px;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text3);
+}
+.tpl-terminal .search-bar{border-radius:7px;font-family:var(--ui-mono);font-size:12px;}
+.tpl-glass .search-bar{border-radius:14px;backdrop-filter:blur(16px);}
+
+.chips{display:flex;gap:6px;margin-top:10px;overflow:hidden;}
+.chip{
+  height:27px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;
+  color:var(--text2);background:transparent;border:1px solid transparent;display:inline-flex;align-items:center;
+}
+.chip.active{background:var(--accent-soft);color:var(--accent-text);font-weight:600;}
+.tpl-terminal .chip{border-radius:6px;font-family:var(--ui-mono);font-size:11px;}
+.tpl-terminal .chip.active{border-color:var(--border);}
+
+.scroll{flex:1;min-height:0;overflow-y:auto;padding:4px 14px 86px;scrollbar-width:none;}
+.scroll::-webkit-scrollbar{display:none;}
+
+/* Conversation list */
+.conv-group{display:flex;flex-direction:column;gap:8px;}
+.tpl-linear .conv-group,.tpl-terminal .conv-group{gap:0;border-top:1px solid var(--border);}
+.conv-row{
+  display:flex;align-items:center;gap:11px;padding:11px 12px;border-radius:var(--radius-card);
+  background:var(--card);border:1px solid var(--border);box-shadow:var(--shadow);
+}
+.tpl-linear .conv-row,.tpl-terminal .conv-row{
+  border-radius:0;border:none;border-bottom:1px solid var(--border);background:transparent;box-shadow:none;padding:12px 4px;
+}
+.tpl-glass .conv-row{backdrop-filter:blur(18px);}
+.av{
+  width:40px;height:40px;border-radius:var(--radius-av);flex:none;
+  display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;color:#fff;
+}
+.av.sm{width:28px;height:28px;font-size:11px;}
+.av-g1{background:linear-gradient(135deg,#6366F1,#4338CA);}
+.av-g2{background:linear-gradient(135deg,#0EA5E9,#0369A1);}
+.av-dev{background:linear-gradient(135deg,#F97316,#C2410C);}
+.av-bug{background:linear-gradient(135deg,#8B5CF6,#6D28D9);}
+.av-topic{background:var(--accent-soft);color:var(--accent-text);border:1px solid var(--border);}
+.tpl-terminal .av{background:var(--bg2);color:var(--text);border:1px solid var(--border);font-family:var(--ui-mono);font-size:12px;}
+.tpl-paper .av-g1{background:#2F3E46;}
+.tpl-paper .av-dev{background:#C96442;}
+.tpl-paper .av-bug{background:#5F6F52;}
+
+.c-main{flex:1;min-width:0;}
+.c-top{display:flex;align-items:center;justify-content:space-between;gap:6px;}
+.c-name{font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px;}
+.c-time{font-size:11px;color:var(--text3);font-family:var(--ui-mono);flex:none;}
+.c-prev{font-size:12.5px;color:var(--text2);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.mini-tag{
+  font-size:10px;font-family:var(--ui-mono);padding:1px 5px;border-radius:4px;
+  background:var(--bg2);color:var(--text2);border:1px solid var(--border);font-weight:500;
+}
+.badge-pass{background:var(--ok-soft);color:var(--ok);border-color:transparent;font-weight:650;}
+.badge-err{background:var(--err-soft);color:var(--err);border-color:transparent;font-weight:650;}
+.unread{
+  min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--accent);color:#fff;
+  font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;
+}
+.tpl-terminal.mode-dark .unread{color:#060608;}
+
+/* Chat Screen */
+.chat-nav{
+  height:48px;flex:none;padding:0 14px;display:flex;align-items:center;justify-content:space-between;
+  border-bottom:1px solid var(--border);background:var(--card);
+}
+.tpl-glass .chat-nav{backdrop-filter:blur(18px);}
+.chat-nav-mid{text-align:center;min-width:0;flex:1;padding:0 8px;}
+.chat-nav-mid .t{font-size:14.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.chat-nav-mid .s{font-size:11px;color:var(--text3);font-family:var(--ui-mono);}
+
+.chat-feed{flex:1;min-height:0;overflow-y:auto;padding:14px 14px 16px;display:flex;flex-direction:column;gap:14px;scrollbar-width:none;}
+.chat-feed::-webkit-scrollbar{display:none;}
+.msg-me{align-self:flex-end;max-width:82%;}
+.bubble-me{
+  padding:9px 13px;border-radius:16px 4px 16px 16px;background:var(--bubble-me);color:var(--bubble-me-t);
+  font-size:13.5px;line-height:1.5;
+}
+.tpl-terminal .bubble-me{border-radius:8px;border:1px solid var(--border);}
+.tpl-paper .bubble-me{border-radius:16px;}
+
+.msg-ai{display:flex;align-items:flex-start;gap:9px;max-width:94%;}
+.tpl-paper .msg-ai{flex-direction:column;gap:6px;max-width:100%;}
+.ai-head{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text2);font-weight:600;}
+.ai-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;}
+.bubble-ai{
+  padding:10px 12px;border-radius:4px 15px 15px 15px;background:var(--bubble-ai);
+  border:1px solid var(--border);font-size:13.5px;line-height:1.58;box-shadow:var(--shadow);
+}
+.tpl-paper .bubble-ai{
+  padding:2px 0;border:none;box-shadow:none;font-size:14px;line-height:1.68;
+}
+.tpl-terminal .bubble-ai{border-radius:8px;}
+.bubble-ai code{
+  font-family:var(--ui-mono);font-size:11.5px;padding:1px 5px;border-radius:4px;
+  background:var(--bg2);color:var(--accent-text);
+}
+
+/* Tool Call Card */
+.tool-card{
+  border-radius:10px;border:1px solid var(--border);background:var(--bg2);
+  padding:8px 10px;font-family:var(--ui-mono);font-size:11px;color:var(--text2);
+  display:flex;flex-direction:column;gap:4px;
+}
+.tpl-terminal .tool-card{border-left:2px solid var(--ok);border-radius:6px;}
+.tool-top{display:flex;align-items:center;justify-content:space-between;color:var(--text);font-weight:600;}
+.tool-meta{color:var(--text3);font-size:10.5px;}
+
+/* Thread Pill */
+.thread-pill{
+  align-self:flex-start;display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:8px;
+  background:var(--accent-soft);color:var(--accent-text);font-size:11.5px;font-weight:600;
+}
+
+/* Composer */
+.composer{
+  flex:none;padding:8px 12px 24px;border-top:1px solid var(--border);background:var(--card);
+  display:flex;flex-direction:column;gap:7px;
+}
+.tpl-glass .composer{backdrop-filter:blur(20px);}
+.mention-strip{display:flex;gap:6px;overflow:hidden;}
+.m-chip{
+  font-size:11px;padding:3px 8px;border-radius:999px;background:var(--bg2);border:1px solid var(--border);color:var(--text2);
+}
+.comp-row{display:flex;align-items:center;gap:8px;}
+.comp-input{
+  flex:1;height:36px;border-radius:18px;background:var(--bg2);border:1px solid var(--border);
+  padding:0 13px;display:flex;align-items:center;font-size:13px;color:var(--text3);
+}
+.tpl-terminal .comp-input{border-radius:8px;font-family:var(--ui-mono);font-size:12px;}
+.send-circle{
+  width:32px;height:32px;border-radius:999px;background:var(--accent);color:#fff;
+  display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;
+}
+.tpl-terminal.mode-dark .send-circle{color:#060608;}
+
+/* Me & Quota Screen */
+.stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;}
+.stat-card{
+  padding:12px;border-radius:var(--radius-card);background:var(--card);border:1px solid var(--border);box-shadow:var(--shadow);
+}
+.stat-k{font-size:11px;color:var(--text3);font-weight:600;}
+.stat-v{font-size:20px;font-weight:750;margin-top:4px;font-family:var(--ui-mono);letter-spacing:-.5px;}
+.stat-bar{height:5px;border-radius:99px;background:var(--bg2);margin-top:8px;overflow:hidden;}
+.stat-fill{height:100%;border-radius:99px;background:var(--accent);}
+.setting-card{
+  border-radius:var(--radius-card);background:var(--card);border:1px solid var(--border);overflow:hidden;box-shadow:var(--shadow);margin-bottom:12px;
+}
+.setting-row{
+  display:flex;align-items:center;justify-content:space-between;padding:12px 14px;font-size:13.5px;
+  border-bottom:1px solid var(--border);
+}
+.setting-row:last-child{border-bottom:none;}
+.setting-val{font-size:12px;color:var(--text3);font-family:var(--ui-mono);}
+
+/* Bottom Tabbar Variants */
+.tabbar{
+  position:absolute;left:0;right:0;bottom:0;height:66px;padding:6px 12px 16px;
+  background:var(--card);border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-around;z-index:10;
+}
+.tpl-glass .tabbar{
+  left:18px;right:18px;bottom:18px;height:56px;padding:0 10px;border-radius:999px;
+  border:1px solid var(--border);backdrop-filter:blur(24px);box-shadow:0 12px 32px rgba(0,0,0,.18);
+}
+.tab-btn{
+  display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;color:var(--text3);font-weight:500;
+}
+.tab-btn.active{color:var(--accent-text);font-weight:650;}
+.tab-ic{font-size:16px;line-height:1.1;}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-badge">CB</div>
+    <h1>CodeBay Mobile · UI 模板实验室</h1>
+    <span>4 套风格 × 真实业务页面实时对比</span>
+  </div>
+  <div class="controls">
+    <div class="pill-group" id="mode-switch">
+      <button class="pill-btn active" data-mode="dark">深色 Dark</button>
+      <button class="pill-btn" data-mode="light">浅色 Light</button>
+    </div>
+    <div class="pill-group" id="layout-switch">
+      <button class="pill-btn active" data-layout="trio">三屏总览</button>
+      <button class="pill-btn" data-layout="compare">四模板同屏对比</button>
+    </div>
+  </div>
+</header>
+
+<div class="workspace">
+  <aside class="sidebar">
+    <div class="sec-label">选择一套设计模板</div>
+    <div id="tpl-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+    <div class="info-box" id="tpl-notes"></div>
+  </aside>
+
+  <main class="stage">
+    <div class="stage-grid" id="stage-grid"></div>
+  </main>
+</div>
+
+<script>
+const TEMPLATES = [
+  {
+    id:'linear',
+    name:'A · Linear 钛金秩序',
+    tag:'与桌面端一致',
+    desc:'去飞书蓝，改用极简黑白/钛灰 + 1px 发丝线 + 靛蓝微点缀，高信息密度且克制。',
+    swatches:['#0E0F12','#14161B','#5E6AD2','#4ADE80'],
+    notes:'<strong>适合场景：</strong>希望手机端与桌面端 CodeBay 的 Linear/Raycast 风格保持高度统一；列表无多余卡片阴影，靠字重、间距与等宽微标签拉开层级。'
+  },
+  {
+    id:'paper',
+    name:'B · Claude 暖纸编辑风',
+    tag:'阅读体验最佳',
+    desc:'暖米白纸感 + 陶土橙主色 + 去气泡化文档流，Markdown 代码块与长回复不再拥挤。',
+    swatches:['#FAF8F4','#C96442','#2E7D5B','#181715'],
+    notes:'<strong>适合场景：</strong>Agent 回复经常带长篇 Markdown、代码块、工具输出与 Diff；去气泡后横向空间多出 22%，阅读质感像一份精致的技术简报。'
+  },
+  {
+    id:'glass',
+    name:'C · Liquid Glass 通透胶囊',
+    tag:'消费级精致感',
+    desc:'环境微光背景 + 半透毛玻璃卡片 + 底部悬浮胶囊导航栏，摆脱“工具软件”的生硬感。',
+    swatches:['#EEF2F9','#2563EB','#10B981','#0C111D'],
+    notes:'<strong>适合场景：</strong>想要一眼惊艳的现代移动端“高级感”与轻盈呼吸感，在 Jetpack Compose 中可用半透明 Surface + 细高光描边 + 悬浮 Pill TabBar 落地。'
+  },
+  {
+    id:'terminal',
+    name:'D · Vercel 极客终端风',
+    tag:'开发者辨识度',
+    desc:'纯黑画布 + 利落 8px 圆角 + 翠绿在线指示 + 等宽工具卡片，天生像一台随身开发者控制台。',
+    swatches:['#060608','#111114','#10B981','#FAFAFA'],
+    notes:'<strong>适合场景：</strong>强强调「多节点 Agent 集群 / 配额 / 验收 / 快照 Diff」的硬核开发者气质，视觉上与微信/飞书彻底区隔开。'
+  }
+];
+
+let curTpl = 'linear';
+let curMode = 'dark';
+let curLayout = 'trio';
+
+function statusBar(){
+  return '<div class="statusbar"><span>9:41</span><span style="font-size:11px;opacity:.75;font-family:var(--ui-mono)">5G · 94%</span></div>';
+}
+
+function tabBar(active){
+  const items = [
+    ['home','消息','◉'],
+    ['contacts','成员','◎'],
+    ['me','控制台','⌘']
+  ];
+  return '<div class="tabbar">' + items.map(it =>
+    '<div class="tab-btn'+(active===it[0]?' active':'')+'"><span class="tab-ic">'+it[2]+'</span><span>'+it[1]+'</span></div>'
+  ).join('') + '</div>';
+}
+
+function screenHome(){
+  return `
+    ${statusBar()}
+    <div class="app-head">
+      <div class="head-row">
+        <div class="head-title">消息 <span class="node-pill"><i class="dot"></i>LAN · Mac</span></div>
+        <div style="display:flex;gap:6px"><button class="icon-act">↻</button><button class="icon-act">+</button></div>
+      </div>
+      <div class="search-bar"><span>⌕</span><span>搜索群聊、话题、Agent 或节点…</span></div>
+      <div class="chips">
+        <span class="chip active">全部</span>
+        <span class="chip">群聊</span>
+        <span class="chip">话题</span>
+        <span class="chip">私聊</span>
+      </div>
+    </div>
+    <div class="scroll">
+      <div class="conv-group">
+        <div class="conv-row">
+          <div class="av av-g1">CB</div>
+          <div class="c-main">
+            <div class="c-top"><span class="c-name">CodeBay 核心研发</span><span class="c-time">20:31</span></div>
+            <div class="c-prev">开发主力：chatbridge /v1 白名单扩展已就绪</div>
+          </div>
+          <span class="unread">2</span>
+        </div>
+        <div class="conv-row">
+          <div class="av av-topic">#</div>
+          <div class="c-main">
+            <div class="c-top"><span class="c-name">移动端断网回补与 401</span><span class="c-time">20:28</span></div>
+            <div class="c-prev">Mac：app_test.go 全部 18 个用例通过</div>
+          </div>
+          <span class="mini-tag badge-pass">PASS</span>
+        </div>
+        <div class="conv-row">
+          <div class="av av-dev">开</div>
+          <div class="c-main">
+            <div class="c-top"><span class="c-name">开发主力 <span class="mini-tag">vm121</span></span><span class="c-time">11:31</span></div>
+            <div class="c-prev">Claude Code · 桌面端 ChannelDM 已对齐</div>
+          </div>
+        </div>
+        <div class="conv-row">
+          <div class="av av-bug">排</div>
+          <div class="c-main">
+            <div class="c-top"><span class="c-name">BUG排查 <span class="mini-tag">orb</span></span><span class="c-time">昨天</span></div>
+            <div class="c-prev">DeepSeek · fetchLatestWithCatchUp 边界已复核</div>
+          </div>
+        </div>
+        <div class="conv-row">
+          <div class="av av-topic">#</div>
+          <div class="c-main">
+            <div class="c-top"><span class="c-name">Cron 巡检飞书同步去重</span><span class="c-time">昨天</span></div>
+            <div class="c-prev">发现并发触发窗口，待加互斥锁</div>
+          </div>
+          <span class="mini-tag badge-err">FAIL</span>
+        </div>
+      </div>
+    </div>
+    ${tabBar('home')}
+    <div class="home-bar"></div>
+  `;
+}
+
+function screenChat(){
+  return `
+    ${statusBar()}
+    <div class="chat-nav">
+      <span style="font-size:18px;color:var(--text2)">‹</span>
+      <div class="chat-nav-mid">
+        <div class="t">CodeBay 核心研发</div>
+        <div class="s">4 成员 · vm121 / orb / local</div>
+      </div>
+      <span style="font-size:16px;color:var(--text2)">⋯</span>
+    </div>
+    <div class="chat-feed">
+      <div class="msg-me">
+        <div class="bubble-me">@BUG排查 核一下断网重连后空洞回补有没有重复拉取？</div>
+      </div>
+      <div class="msg-ai">
+        <div class="av sm av-bug">排</div>
+        <div class="ai-body">
+          <div class="ai-head"><span>BUG排查</span><span class="mini-tag">orb</span><span style="margin-left:auto;font-family:var(--ui-mono);font-size:10px;color:var(--text3)">#42 · 41% ctx</span></div>
+          <div class="tool-card">
+            <div class="tool-top"><span>▸ 已调用 2 项工具 · 1.2s</span><span class="mini-tag badge-pass">OK</span></div>
+            <div class="tool-meta">read_file · internal/mobilechat/sync.go</div>
+            <div class="tool-meta">grep · fetchLatestWithCatchUp</div>
+          </div>
+          <div class="bubble-ai">
+            核过 <code>fetchLatestWithCatchUp</code> 游标边界：当 <code>cursor &lt;= boundary</code> 时立刻终止回补，不会重复覆盖已落库消息。
+          </div>
+          <div class="thread-pill">↳ 4 条话题回复 · 开发主力, Mac ›</div>
+        </div>
+      </div>
+      <div class="msg-ai">
+        <div class="av sm av-dev">开</div>
+        <div class="ai-body">
+          <div class="ai-head"><span>开发主力</span><span class="mini-tag">vm121</span></div>
+          <div class="bubble-ai">
+            我把 <code>/v1/inbox</code> 的白名单字段也理好了，零敏感字段暴露，等会儿发 Diff 给你验收。
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="composer">
+      <div class="mention-strip">
+        <span class="m-chip">@开发主力</span>
+        <span class="m-chip">@BUG排查</span>
+        <span class="m-chip">@Mac</span>
+      </div>
+      <div class="comp-row">
+        <button class="icon-act" style="width:32px;height:32px">+</button>
+        <div class="comp-input">发消息或 @Agent…</div>
+        <button class="send-circle">↑</button>
+      </div>
+    </div>
+    <div class="home-bar"></div>
+  `;
+}
+
+function screenMe(){
+  return `
+    ${statusBar()}
+    <div class="app-head">
+      <div class="head-row">
+        <div class="head-title">控制台</div>
+        <span class="node-pill"><i class="dot"></i>TLS 1.3</span>
+      </div>
+    </div>
+    <div class="scroll">
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="stat-k">CLAUDE 配额</div>
+          <div class="stat-v">68%</div>
+          <div class="stat-bar"><div class="stat-fill" style="width:68%"></div></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-k">当前延迟</div>
+          <div class="stat-v">14ms</div>
+          <div class="stat-bar"><div class="stat-fill" style="width:24%;background:var(--ok)"></div></div>
+        </div>
+      </div>
+      <div class="setting-card">
+        <div class="setting-row"><span>当前线路</span><span class="setting-val">局域网直连 ›</span></div>
+        <div class="setting-row"><span>配对主机</span><span class="setting-val">MacBook-Pro.local</span></div>
+        <div class="setting-row"><span>工作区快照</span><span class="setting-val">12 个回合 ›</span></div>
+      </div>
+      <div class="setting-card">
+        <div class="setting-row"><span>外观主题</span><span class="setting-val">跟随系统 ›</span></div>
+        <div class="setting-row"><span>应用更新</span><span class="setting-val">v0.9.4 · 最新</span></div>
+        <div class="setting-row" style="color:var(--err);font-weight:600"><span>取消配对</span><span>›</span></div>
+      </div>
+    </div>
+    ${tabBar('me')}
+    <div class="home-bar"></div>
+  `;
+}
+
+function phoneBlock(tplId, title, sub, innerHTML){
+  return `
+    <div class="phone-wrap tpl-${tplId} mode-${curMode}">
+      <div class="phone-cap"><b>${title}</b><span>· ${sub}</span></div>
+      <div class="device"><div class="screen">${innerHTML}</div></div>
+    </div>
+  `;
+}
+
+function renderSidebar(){
+  document.getElementById('tpl-list').innerHTML = TEMPLATES.map(t => `
+    <button class="tpl-card ${t.id===curTpl?'active':''}" data-tpl="${t.id}">
+      <div class="tpl-head">
+        <span class="tpl-name">${t.name}</span>
+        <span class="tpl-tag">${t.tag}</span>
+      </div>
+      <div class="tpl-desc">${t.desc}</div>
+      <div class="tpl-swatches">${t.swatches.map(c=>`<i style="background:${c}"></i>`).join('')}</div>
+    </button>
+  `).join('');
+  const active = TEMPLATES.find(t=>t.id===curTpl);
+  document.getElementById('tpl-notes').innerHTML = active ? active.notes : '';
+}
+
+function renderStage(){
+  const grid = document.getElementById('stage-grid');
+  if(curLayout === 'trio'){
+    const t = TEMPLATES.find(x=>x.id===curTpl);
+    grid.innerHTML =
+      phoneBlock(curTpl, '01 消息首页', t.name, screenHome()) +
+      phoneBlock(curTpl, '02 群聊与工具调用', 'Markdown / 锚定话题', screenChat()) +
+      phoneBlock(curTpl, '03 我的与控制台', '配额 / 线路 / 快照', screenMe());
+  } else {
+    grid.innerHTML = TEMPLATES.map(t =>
+      phoneBlock(t.id, t.name, '群聊对话对比', screenChat())
+    ).join('');
+  }
+}
+
+document.getElementById('tpl-list').addEventListener('click', e => {
+  const btn = e.target.closest('[data-tpl]');
+  if(!btn) return;
+  curTpl = btn.dataset.tpl;
+  curLayout = 'trio';
+  document.querySelectorAll('#layout-switch .pill-btn').forEach(b=>b.classList.toggle('active', b.dataset.layout===curLayout));
+  renderSidebar(); renderStage();
+});
+document.getElementById('mode-switch').addEventListener('click', e => {
+  const btn = e.target.closest('[data-mode]');
+  if(!btn) return;
+  curMode = btn.dataset.mode;
+  document.querySelectorAll('#mode-switch .pill-btn').forEach(b=>b.classList.toggle('active', b.dataset.mode===curMode));
+  renderStage();
+});
+document.getElementById('layout-switch').addEventListener('click', e => {
+  const btn = e.target.closest('[data-layout]');
+  if(!btn) return;
+  curLayout = btn.dataset.layout;
+  document.querySelectorAll('#layout-switch .pill-btn').forEach(b=>b.classList.toggle('active', b.dataset.layout===curLayout));
+  renderStage();
+});
+
+renderSidebar();
+renderStage();
+</script>
+</body>
+</html>

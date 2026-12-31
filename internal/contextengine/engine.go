@@ -508,9 +508,7 @@ func loadModelWindows(extra map[string]int) map[string]int {
 	for k, v := range defaultModelWindows {
 		out[strings.ToLower(k)] = v
 	}
-	for _, env := range []string{"CODEBAY_CONTEXT_MODEL_WINDOWS", "BILI_LAUNCHER_MODEL_WINDOWS"} {
-		mergeModelWindows(out, os.Getenv(env))
-	}
+	mergeModelWindows(out, os.Getenv("CODEBAY_CONTEXT_MODEL_WINDOWS"))
 	for k, v := range extra {
 		if v > 0 && strings.TrimSpace(k) != "" {
 			out[strings.ToLower(strings.TrimSpace(k))] = v

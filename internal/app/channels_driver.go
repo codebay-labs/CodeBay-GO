@@ -147,7 +147,6 @@ type channelsState struct {
 	parentMsgs           map[int64]channels.Message
 	parentFetching       map[int64]bool
 	parentMissing        map[int64]bool
-	biliHistory          map[int64]biliHistoryItem
 	messages             map[string][]channels.Message // topicID -> messages
 	collapsedProjects    map[string]bool
 	collapsedChannels    map[string]bool
@@ -1613,7 +1612,6 @@ func (a *App) refreshTopicMessages(targetTopic string) {
 		st.revision++
 		a.notifyChannelsUI()
 	}
-	a.resolveBiliHistory(targetTopic, msgs)
 }
 
 func (a *App) activeChannelID() string {
@@ -2325,9 +2323,9 @@ func (a *App) channelSetMemberCompactPercent(chID string, m channels.Member, per
 	a.refreshChannelsCache(chID, st.activeTopicID)
 }
 
-// channelSetMemberBillionContext toggles managed billion-context routing for a
+// channelSetMemberBillionContext toggles built-in context folding for a
 // member, records a profile override when linked to a profile, and resets
-// active member sessions so the next turn launches with the updated proxy mode.
+// active member sessions so the next turn launches with the updated setting.
 func (a *App) channelSetMemberBillionContext(chID string, m channels.Member, enabled bool) {
 	st := a.channels
 	if !a.channelStoreReady() {
@@ -2336,16 +2334,6 @@ func (a *App) channelSetMemberBillionContext(chID string, m channels.Member, ena
 	cur := m
 	if fresh, err := a.channelGW().GetMember(m.ID); err == nil {
 		cur = fresh
-	}
-	if enabled {
-		if err := a.ensureContextEngineDefault(cur.Remote); err != nil {
-			a.err = err.Error()
-			return
-		}
-	}
-	if enabled && !a.biliHostReady(cur.Remote) {
-		a.err = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
-		return
 	}
 	if cur.BillionContext == enabled {
 		return
@@ -2365,12 +2353,6 @@ func (a *App) channelSetMemberEnabled(chID string, m channels.Member, enabled bo
 	st := a.channels
 	if st == nil || !a.channelStoreReady() || m.Enabled == enabled {
 		return
-	}
-	if enabled && m.BillionContext {
-		if err := a.ensureContextEngineDefault(m.Remote); err != nil {
-			a.err = err.Error()
-			return
-		}
 	}
 	if err := a.channelSetMemberEnabledWrite(chID, m.ID, enabled); err != nil {
 		a.err = err.Error()

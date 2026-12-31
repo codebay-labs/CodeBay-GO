@@ -1,4 +1,4 @@
-package bilicontext
+package contextlaunch
 
 import (
 	"fmt"
@@ -23,7 +23,7 @@ type BuiltinTarget struct {
 }
 
 // PrepareBuiltinAgent rewrites an agent launch to use the in-daemon context
-// engine instead of an external billion-context proxy. It preserves the
+// engine. It preserves the
 // Claude settings precedence and loopback NO_PROXY rules, and keeps each
 // agent's native compaction as a fallback. When the agent cannot be routed
 // through the engine (for example an HTTPS-only client without a MITM-capable
@@ -37,13 +37,13 @@ func PrepareBuiltinAgent(
 	baseEnv []string,
 	target BuiltinTarget,
 ) (PreparedAgent, error) {
-	m := &Manager{baseDir: baseDir}
+	m := &launchConfig{baseDir: baseDir}
 	env := baseEnvOrProcess(baseEnv)
 	envMap, order := envToMap(env)
 	if home := strings.TrimSpace(envMap["HOME"]); home != "" {
-		m.homeDirFn = func() (string, error) { return home, nil }
+		m.home = home
 	} else if profile := strings.TrimSpace(envMap["USERPROFILE"]); profile != "" {
-		m.homeDirFn = func() (string, error) { return profile, nil }
+		m.home = profile
 	}
 	outArgv := append([]string(nil), argv...)
 	direct := func() (PreparedAgent, error) {
@@ -53,7 +53,7 @@ func PrepareBuiltinAgent(
 		if target.BindURL == nil {
 			return "", fmt.Errorf("context engine route is not bound")
 		}
-		return target.BindURL(unwrapBiliUpstream(strings.TrimSpace(upstream)), protocol)
+		return target.BindURL(strings.TrimSpace(upstream), protocol)
 	}
 	applyMITM := func() {
 		if !target.MITM || target.ProxyOrigin == "" {
@@ -109,8 +109,7 @@ func PrepareBuiltinAgent(
 				envMap["ANTHROPIC_VERTEX_BASE_URL"] = vertexWrapped
 			}
 		}
-		// Keep native compaction enabled as a fallback; do not copy the legacy
-		// DISABLE_AUTO_COMPACT / BILI_NATIVE_CLAUDE flags.
+		// Keep native compaction enabled as a fallback.
 		mergeLoopbackNoProxy(envMap)
 		envChanged = true
 
@@ -135,7 +134,7 @@ func PrepareBuiltinAgent(
 	case launch.OpenCode:
 		overlayPath, rewritten, err := m.writeOpenCodeOverlayWith(sessionID, func(upstream string) (string, error) {
 			return wrap(upstream, "")
-		}, false)
+		})
 		if err != nil {
 			return PreparedAgent{}, fmt.Errorf("prepare opencode overlay: %w", err)
 		}
@@ -221,7 +220,7 @@ func PrepareBuiltinAgent(
 	}, nil
 }
 
-func (m *Manager) writeDSHBuiltinPatch(sessionID string, entry *yaml.Node) (string, error) {
+func (m *launchConfig) writeDSHBuiltinPatch(sessionID string, entry *yaml.Node) (string, error) {
 	if err := os.MkdirAll(m.overlaysDir(), 0o755); err != nil {
 		return "", err
 	}

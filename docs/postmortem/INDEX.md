@@ -33,3 +33,4 @@
 | [027](027-context-retrieval-loop.md) | 长编码任务重复检索与会话切换后旧内容可见 | `acp-lifecycle` | `internal/contextengine` | 仅检索当前计划及候选，切换提供方时失效旧状态；按任务去重和限制恢复量，保留代码位置与修订顺序 |
 | [028](028-mobile-duplex-rpc.md) | 移动端长连接阻塞与 TLS 并发写入风险 | `chatbridge`、`android`、`daemon` | `v2.go`、`RelayE2ee.kt`、`RpcSocket.kt` | 业务调用有界并发，数据帧单写，TLS 记录生成与发送串行，换线保留逻辑写入键 |
 | [029](029-member-editor-background-remount.md) | 后台刷新关闭成员头像与权限菜单 | `mygo-ui`、`channels-hub`、`ci-flaky` | `internal/app` | 通知序号仅唤醒而不作为成员编辑器结构身份，局部字段按真实变化更新；测试夹具补齐 daemon Agent RPC |
+| [030](030-daemon-data-owner-upgrade.md) | 跨版本 Daemon 重复打开同一数据目录 | `daemon-core`、`sqlite`、`mygo-ui`、`upgrade` | `internal/app`、`internal/daemoncmd`、`internal/lock` | 锁绑定数据目录而非 socket，兼容历史锁；旧服务忙或身份未知时安全阻塞，不自动创建第二 writer 或停旧任务 |

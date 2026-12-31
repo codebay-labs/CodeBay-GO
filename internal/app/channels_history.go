@@ -65,7 +65,6 @@ func (a *App) pageChannelHistory(topic string, anchor int64, forward bool) {
 		return
 	}
 	st.history = channelHistory{topic: topic, page: page, older: older, newer: newer}
-	a.resolveBiliHistory(topic, page)
 	st.highlightMsgID = 0
 	target := page[len(page)-1].ID
 	if forward {
@@ -111,7 +110,6 @@ func (a *App) jumpToChannelMessage(topic string, id int64) bool {
 				return false
 			}
 			st.history = channelHistory{topic: topic, page: page, older: older, newer: newer}
-			a.resolveBiliHistory(topic, page)
 		}
 	}
 	st.highlightMsgID = id

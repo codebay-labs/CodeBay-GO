@@ -27,9 +27,6 @@ type HostOption = agentopts.HostOption
 // EngineOption describes one built-in agent engine and whether it is detected.
 type EngineOption = agentopts.EngineOption
 
-// BiliOptionStatus reports context-engine readiness for the requested host.
-type BiliOptionStatus = agentopts.BiliOptionStatus
-
 // ChoiceOption is one model, thinking-level, or permission-mode choice.
 type ChoiceOption = agentopts.ChoiceOption
 

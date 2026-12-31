@@ -232,7 +232,7 @@ fun ContextBadge(ctx: TurnContextDto) {
         else -> palette.text3
     }
     var prefix = ""
-    if (ctx.proxyInput > 0L) prefix = "Bili "
+    if (ctx.proxyInput > 0L) prefix = Loc.t("实测 ", "Measured ")
     else if (ctx.managed) {
         prefix = "ACP "
         ink = palette.text3

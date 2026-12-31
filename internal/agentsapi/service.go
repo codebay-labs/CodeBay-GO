@@ -12,11 +12,9 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/agentadapters"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/launch"
-	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
@@ -213,8 +211,7 @@ func (s *Service) Kinds(ctx context.Context, raw json.RawMessage) (any, error) {
 		}
 	}
 
-	bili := bilicontext.NewManager(filepath.Join(paths.DataDir(), "bili")).Status(ctx)
-	return map[string]any{"kinds": kinds, "count": len(kinds), "installed": installed, "bili": bili}, nil
+	return map[string]any{"kinds": kinds, "count": len(kinds), "installed": installed}, nil
 }
 
 // trim is the one normalization this package applies to ids: a stray newline

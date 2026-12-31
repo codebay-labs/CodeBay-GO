@@ -346,7 +346,7 @@ func (a *App) channelDMDock(ch channels.Channel, top channels.Topic) {
 					}
 					compact := t("关闭", "Off")
 					if m.BillionContext {
-						compact = "billion-context"
+						compact = t("内置上下文引擎", "Built-in context engine")
 					} else if m.CompactPercent > 0 {
 						compact = fmt.Sprintf("%d%%", m.CompactPercent)
 					}

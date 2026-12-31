@@ -13,7 +13,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -522,7 +521,7 @@ func profileSyncFieldLabel(key string) string {
 	case "compact_percent":
 		return t("自动压缩", "auto-compact")
 	case "billion_context":
-		return t("超长上下文", "billion-context")
+		return t("超长上下文", "Long context")
 	default:
 		return key
 	}
@@ -1101,7 +1100,6 @@ func (a *App) ensureMemberAgentList(st *channelsState) {
 			return
 		}
 		st.memModalAgentInstalls = installs
-		a.ensureBiliStatus("", false)
 		a.syncMemberAgentSelection(st)
 		return
 	}
@@ -1127,8 +1125,7 @@ func (a *App) fetchRemoteMemberAgents(st *channelsState, remote, key string, seq
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		var out struct {
-			Installed map[string]string   `json:"installed"`
-			Bili      *bilicontext.Status `json:"bili,omitempty"`
+			Installed map[string]string `json:"installed"`
 		}
 		err := func() error {
 			b, err := a.ensureRemoteBackend(remote)
@@ -1150,9 +1147,6 @@ func (a *App) fetchRemoteMemberAgents(st *channelsState, remote, key string, seq
 				st.memModalAgentInstalls = map[string]string{}
 			} else {
 				st.memModalAgentInstalls = out.Installed
-			}
-			if out.Bili != nil {
-				a.setBiliHostStatus(remote, *out.Bili)
 			}
 			a.cacheRemoteMemberAgents(key, st.memModalAgentInstalls)
 			a.syncMemberAgentSelection(st)

@@ -1381,25 +1381,10 @@ private fun AdvancedOptionsSheet(
     } else {
         MemberConstants.compactPercentLabel(draft.compactPercent)
     }
-    val bili = options?.bili
-    val biliSub = when {
-        bili?.unknown == true -> Loc.t(
-            "远端机器上下文引擎状态未知，可在电脑端机器设置查看",
-            "Remote context-engine status is unknown; check on desktop",
-        )
-        bili?.contextEngine == "builtin" -> Loc.t(
-            "使用内置引擎折叠历史，容量不足时可用 /compact 兜底",
-            "Uses built-in folding with /compact fallback",
-        )
-        bili?.effectiveReady == true -> Loc.t(
-            "使用已安装的 billion-context 代理增量折叠历史",
-            "Uses billion-context proxy for incremental folding",
-        )
-        else -> Loc.t(
-            "请在电脑机器设置中选择内置引擎，或安装 billion-context",
-            "Select built-in engine or install billion-context on desktop",
-        )
-    }
+    val contextHint = Loc.t(
+        "使用内置引擎折叠历史，容量不足时可用 /compact 兜底",
+        "Uses built-in folding with /compact fallback",
+    )
     val statusText = when {
         optionsLoading -> Loc.t("检测中…", "Checking…")
         optionsRefreshing -> Loc.t("刷新中…", "Refreshing…")
@@ -1446,7 +1431,7 @@ private fun AdvancedOptionsSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AppText(
-                        Loc.t("超长上下文 (billion-context)", "Long context"),
+                        Loc.t("超长上下文", "Long context"),
                         color = palette.text,
                         size = 15.sp,
                         weight = FontWeight.Medium,
@@ -1460,12 +1445,8 @@ private fun AdvancedOptionsSheet(
                     )
                 }
                 AppText(
-                    biliSub,
-                    color = if (draft.billionContext && bili?.unknown == false && !bili.effectiveReady) {
-                        palette.warning
-                    } else {
-                        palette.text3
-                    },
+                    contextHint,
+                    color = palette.text3,
                     size = 12.sp,
                     lineHeight = 17.sp,
                 )

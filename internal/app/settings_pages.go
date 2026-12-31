@@ -175,17 +175,6 @@ func (a *App) settingsGeneralPage(writeErr *string) {
 			})
 		}
 	})
-
-	a.settingsSection(t("关于与致谢", "About & Acknowledgements"), "", func() {
-		a.settingsRow("billion-context",
-			t("CodeBay Go 使用了开源项目 billion-context 提供超长上下文增量折叠能力（MIT + 产品出处署名条款）",
-				"CodeBay Go uses billion-context for incremental long-context folding (MIT + Attribution)"),
-			func() {
-				a.settingsSmallButton(t("访问仓库 ↗", "Repository ↗"), "plain").Tooltip(biliRepoURL).OnClick(func() {
-					a.openExternal(biliRepoURL)
-				})
-			})
-	})
 }
 
 func (a *App) settingsTerminalPage(writeErr *string) {
@@ -499,7 +488,7 @@ func (a *App) settingsAgentsPage(writeErr *string) {
 		return a.editorInstalls()
 	})
 	root.Children(func() {
-		a.settingsBiliCard(writeErr)
+		a.settingsPackageMirrorCard(writeErr)
 		a.settingsAgentFilters()
 		watchUI(func() string {
 			var b strings.Builder
@@ -537,7 +526,6 @@ func (a *App) settingsAgentsHeader() {
 			a.settingsPill(fmt.Sprintf("%d / %d %s", enabled, len(launch.BuiltinKinds()), t("已启用", "enabled")), "accent")
 			a.settingsSmallButton(t("重新检测", "Rescan"), "plain").OnClick(func() {
 				if a.agentEditor.host != "" {
-					a.ensureBiliStatus(a.agentEditor.host, true)
 					a.selectAgentMachine(a.agentEditor.host)
 					return
 				}
@@ -545,7 +533,6 @@ func (a *App) settingsAgentsHeader() {
 					agentVersionCache.Delete(key)
 					return true
 				})
-				a.ensureBiliStatus("", true)
 				a.agentInstallGen++
 				if a.settingsWin != nil {
 					a.settingsWin.Invalidate()

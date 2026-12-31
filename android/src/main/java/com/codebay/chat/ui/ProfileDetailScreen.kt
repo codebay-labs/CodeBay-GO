@@ -80,7 +80,7 @@ fun ProfileDetailScreen(state: ChatUiState, vm: ChatViewModel) {
                     if (th.isNotEmpty()) append(" · ").append(th)
                 }
                 val ctxText = when {
-                    profile.billionContext -> "billion-context"
+                    profile.billionContext -> Loc.t("内置上下文引擎", "Built-in context engine")
                     profile.compactPercent > 0 -> Loc.t("自动压缩 ${profile.compactPercent}%", "Auto-compact ${profile.compactPercent}%")
                     else -> Loc.t("关闭自动压缩", "Compaction off")
                 }

@@ -80,13 +80,11 @@ class MemberManagementTest {
         assertTrue(profiles[0].billionContext)
 
         val optionsJson = Json.parse(
-            """{"remote":"","agent_kind":"claudeCode","work_dir":"/workspace/my-app","workspaces":[{"id":"w1","name":"api","path":"/workspace/api","remote":""}],"hosts":[{"host":"dev-server","connected":true}],"engines":[{"kind":"claudeCode","name":"Claude Code","installed":true}],"bili":{"context_engine":"builtin","effective_ready":true},"models":[{"value":"\"sonnet\"","name":"Sonnet"}],"thoughts":[{"value":"\"high\"","name":"High"}],"model_thoughts":{"\"opus\"":[{"value":"\"xhigh\"","name":"XHigh"}]},"modes":[{"value":"plan","name":"Plan"}],"current_mode":"plan","skills":[{"name":"go-test","description":"Run Go tests","scope":"user"}],"refreshed":true}""",
+            """{"remote":"","agent_kind":"claudeCode","work_dir":"/workspace/my-app","workspaces":[{"id":"w1","name":"api","path":"/workspace/api","remote":""}],"hosts":[{"host":"dev-server","connected":true}],"engines":[{"kind":"claudeCode","name":"Claude Code","installed":true}],"models":[{"value":"\"sonnet\"","name":"Sonnet"}],"thoughts":[{"value":"\"high\"","name":"High"}],"model_thoughts":{"\"opus\"":[{"value":"\"xhigh\"","name":"XHigh"}]},"modes":[{"value":"plan","name":"Plan"}],"current_mode":"plan","skills":[{"name":"go-test","description":"Run Go tests","scope":"user"}],"refreshed":true}""",
         )
         val options = MemberApiParsing.parseMemberOptions(optionsJson)
         assertEquals(1, options.workspaces.size)
         assertTrue(options.hosts[0].connected)
-        assertTrue(options.bili.effectiveReady)
-        assertEquals("builtin", options.bili.contextEngine)
         assertEquals(1, options.modelThoughts["\"opus\""]?.size)
         assertEquals("go-test", options.skills[0].name)
         assertTrue(options.refreshed)
@@ -250,7 +248,7 @@ class MemberManagementTest {
                     """{"members":[{"id":"m1","group_id":"g1","group_name":"Team","profile_id":"p1","profile_overrides":{"model":true},"handle":"bot-111","name":"Builder","agent_kind":"claudeCode","model":"opus","work_dir":"/workspace/app","enabled":true}]}""",
                 )
                 "member_options" -> Json.parse(
-                    """{"workspaces":[],"hosts":[],"engines":[{"kind":"claudeCode","name":"Claude Code","installed":true}],"bili":{"effective_ready":true},"models":[],"thoughts":[],"modes":[],"skills":[]}""",
+                    """{"workspaces":[],"hosts":[],"engines":[{"kind":"claudeCode","name":"Claude Code","installed":true}],"models":[],"thoughts":[],"modes":[],"skills":[]}""",
                 )
                 "profile_duplicate" -> Json.parse(
                     """{"id":"p2","handle":"bot-222","name":"Builder (Copy)","agent_kind":"claudeCode","work_dir":"/workspace/app","kind":"exec"}""",

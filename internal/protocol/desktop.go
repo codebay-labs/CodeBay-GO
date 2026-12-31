@@ -34,6 +34,5 @@ const FileChunkSize = 1 << 20
 
 const (
 	MethodSessionLocked = "sessions.locked"
-	MethodBiliTurns     = "bili.turns"
 	MethodAgentVersion  = "agent.version"
 )

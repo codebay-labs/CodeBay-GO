@@ -1225,9 +1225,9 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 					source := ""
 					if mem.BillionContext {
 						source = t("ACP ", "ACP ")
-						if last := latestBiliContext(a.channels.messages[top.ID], mem.ID); last != nil {
+						if last := latestMeasuredContext(a.channels.messages[top.ID], mem.ID); last != nil {
 							snap.UsageUsed, snap.UsageSize = last.WindowUsed(), last.Size
-							source = t("上轮 Bili ", "Last Bili ")
+							source = t("上轮实测 ", "Last measured ")
 						}
 					}
 					var pct float64

@@ -80,7 +80,7 @@ func TestChannelAutoCompact(t *testing.T) {
 
 func TestChannelAutoCompactSkippedForBillionContext(t *testing.T) {
 	sess := &Session{
-		id:             "chan:c:t:bili",
+		id:             "chan:c:t:managed",
 		project:        "ch:c",
 		billionContext: true,
 		usage:          &acp.Usage{Used: 90, Size: 100},

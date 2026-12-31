@@ -3,7 +3,6 @@ package hostrouter
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -183,6 +182,9 @@ func missingRemoteSession(err error) bool {
 
 // SendTurn dispatches a channel member turn over the remote daemon SSH link.
 func (r *Router) SendTurn(ctx context.Context, req channels.TurnRequest) error {
+	if req.Member.BillionContext && !req.ResetSession && req.ResumeSessionID != "" && req.ResumeContextEngine != acpservice.ContextEngineBuiltin {
+		return fmt.Errorf("invalid context engine %q recorded for session %s", req.ResumeContextEngine, req.ResumeSessionID)
+	}
 	host := strings.TrimSpace(req.Member.Remote)
 	link, err := r.ensureLink(ctx, host)
 	if err != nil {
@@ -202,7 +204,7 @@ func (r *Router) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	}
 	sess := r.ensureSessionLocked(req.SessionKey, host, req.Topic.ID)
 	cwdChanged := sess.cwd != "" && path.Clean(sess.cwd) != path.Clean(effectiveCwd)
-	biliChanged := sess.started && sess.billionContext != req.Member.BillionContext
+	contextChanged := sess.started && sess.billionContext != req.Member.BillionContext
 	if sess.attempt != req.Attempt {
 		sess.requests = nil
 		sess.elicitations = nil
@@ -211,36 +213,13 @@ func (r *Router) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	r.bindSessionMCP(link, host, req.SessionKey)
 	r.mu.Unlock()
 
-	resetSession := req.ResetSession || cwdChanged || biliChanged
+	resetSession := req.ResetSession || cwdChanged || contextChanged
 	effectiveResume := req.ResumeSessionID
 	if resetSession {
 		effectiveResume = ""
 	}
-	contextEngine := ""
-	if req.Member.BillionContext {
-		if effectiveResume != "" {
-			if req.ResumeContextEngine != "" && !acpservice.ValidContextEngine(req.ResumeContextEngine) {
-				return fmt.Errorf("invalid context engine %q recorded for session %s; reset the session and retry", req.ResumeContextEngine, effectiveResume)
-			}
-			contextEngine = acpservice.ResolveChannelContextEngine(true, effectiveResume, req.ResumeContextEngine, "")
-		} else {
-			var settingsDoc struct {
-				Settings map[string]any `json:"settings"`
-			}
-			if err := link.callRPC(protocol.MethodSettingsGet, nil, &settingsDoc); err != nil {
-				var pe *protocol.Error
-				if errors.As(err, &pe) && pe.Code == protocol.CodeMethodNotFound {
-					return fmt.Errorf("remote daemon on %s is too old to report its context engine setting; upgrade it first: %w", host, err)
-				}
-				return fmt.Errorf("read executor settings on %s for context engine: %w", host, err)
-			}
-			if settingsDoc.Settings == nil {
-				return fmt.Errorf("executor settings on %s are empty; cannot determine the context engine", host)
-			}
-			contextEngine = acpservice.ResolveChannelContextEngine(true, "", "", acpservice.ContextEngineFromValues(settingsDoc.Settings))
-		}
-	}
 
+	contextEngine := acpservice.ResolveChannelContextEngine(req.Member.BillionContext)
 	atts := make([]acpservice.Attachment, 0, len(req.Images))
 	for _, img := range req.Images {
 		atts = append(atts, acpservice.Attachment{MimeType: img.MimeType, Data: img.Data})

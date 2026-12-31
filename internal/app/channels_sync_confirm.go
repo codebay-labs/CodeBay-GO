@@ -53,9 +53,6 @@ func (a *App) memberModalProfileDraft(st *channelsState) (channels.MemberProfile
 	}
 	remote := strings.TrimSpace(st.memModalRemote)
 	old, _ := a.channelGW().RenderProfile(st.memModalProfileID)
-	if st.memModalBillionContext && !a.biliHostReady(remote) && (!old.BillionContext || strings.TrimSpace(old.Remote) != remote) {
-		return channels.MemberProfile{}, errors.New(t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first"))
-	}
 	return channels.MemberProfile{
 		ID:             st.memModalProfileID,
 		Handle:         old.Handle,

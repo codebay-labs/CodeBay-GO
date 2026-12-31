@@ -375,6 +375,12 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 		}
 
 		targetSocket, fresh, err := a.restartLocalDaemonProcess(oldSocket, startOnly)
+		var recoverSocket string
+		if err != nil {
+			if selected, running, probeErr := a.chooseLocalDaemon(); probeErr == nil && running {
+				recoverSocket = selected
+			}
+		}
 		a.post(func() {
 			st.restarting = false
 			if fresh.Probed {
@@ -382,12 +388,9 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 			}
 			a.daemonStarting = false
 			if err != nil {
-				if fresh.Running {
-					a.daemonSocket = targetSocket
-					a.agentDisconnected = false
-					a.useDaemon()
-				} else if old := probeDaemon(oldSocket); old.running {
-					a.daemonSocket = oldSocket
+				// Reconnect only to the single verified compatible owner.
+				if recoverSocket != "" {
+					a.daemonSocket = recoverSocket
 					a.agentDisconnected = false
 					a.useDaemon()
 				} else {
@@ -399,7 +402,6 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 			a.daemonSocket = targetSocket
 			a.agentDisconnected = false
 			a.useDaemon()
-			go a.cleanupBuildDaemons()
 			if startOnly {
 				st.statusMsg = t("后台服务已启动", "Daemon started")
 			} else {
@@ -410,7 +412,23 @@ func (a *App) executeDaemonRestart(startOnly bool) {
 }
 
 func (a *App) restartLocalDaemonProcess(oldSocket string, startOnly bool) (string, daemonSnapshot, error) {
-	if !startOnly {
+	selected, running, err := a.chooseLocalDaemon()
+	if err != nil {
+		return selected, daemonSnapshot{}, err
+	}
+	if startOnly && running {
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		defer cancel()
+		fresh := a.probeLocalDaemonSnapshot(ctx, selected)
+		if !fresh.Running || fresh.Err != "" {
+			return selected, fresh, errors.New(t("后台服务未准备就绪，请稍后重试", "Daemon is not ready; retry shortly"))
+		}
+		return selected, fresh, nil
+	}
+	if running && selected != oldSocket {
+		return selected, daemonSnapshot{}, errors.New(t("后台服务已变化，请重试", "Daemon owner changed; retry"))
+	}
+	if !startOnly && running {
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		client, err := dialDaemon(ctx, oldSocket)
 		cancel()
@@ -422,6 +440,10 @@ func (a *App) restartLocalDaemonProcess(oldSocket string, startOnly bool) (strin
 			if descErr != nil {
 				client.Close()
 				return oldSocket, daemonSnapshot{}, fmt.Errorf(t("读取 Daemon 信息失败：%v", "Failed to describe daemon: %v"), descErr)
+			}
+			if !hasAllMethods(desc.Methods, localRequiredMethods) || legacyFeishuDaemon(desc.Methods) || staleChannelsDaemon(desc.Methods) {
+				client.Close()
+				return oldSocket, daemonSnapshot{}, errors.New(t("旧版后台服务无法安全接管，请保留正在执行的任务", "Cannot safely adopt the older daemon; preserve its running tasks"))
 			}
 			canStop := false
 			for _, m := range desc.Methods {
@@ -456,16 +478,15 @@ func (a *App) restartLocalDaemonProcess(oldSocket string, startOnly bool) (strin
 			if !stopped {
 				return oldSocket, daemonSnapshot{}, errors.New(t("等待旧 Daemon 退出超时", "Timed out waiting for old daemon to exit"))
 			}
-			_ = os.Remove(oldSocket)
 		}
 	}
 
-	targetSocket := paths.DaemonSocket()
-	if oldSocket != targetSocket {
-		stopIdleDaemon(targetSocket)
-		if probeDaemon(targetSocket).running {
-			targetSocket = oldSocket
-		}
+	targetSocket, running, err := a.chooseLocalDaemon()
+	if err != nil {
+		return targetSocket, daemonSnapshot{}, err
+	}
+	if running {
+		return targetSocket, daemonSnapshot{}, errors.New(t("旧后台服务尚未退出，请稍后重试", "The previous daemon has not exited; retry shortly"))
 	}
 
 	binary, args := daemonCommand(targetSocket)
@@ -494,8 +515,14 @@ func (a *App) restartLocalDaemonProcess(oldSocket string, startOnly bool) (strin
 			client.Close()
 			pingCancel()
 			if descErr == nil {
-				ready = true
-				break
+				selected, running, err := a.chooseLocalDaemon()
+				if err != nil {
+					return selected, daemonSnapshot{}, err
+				}
+				if running && selected == targetSocket {
+					ready = true
+					break
+				}
 			}
 			continue
 		}

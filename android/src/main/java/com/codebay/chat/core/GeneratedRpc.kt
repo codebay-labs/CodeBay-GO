@@ -205,31 +205,6 @@ internal data class WireMobileBalanceInfo(
     }
 }
 
-internal data class WireMobileBiliOptionStatus(
-    val `context_engine`: String?,
-    val `node_installed`: Boolean?,
-    val `bili_installed`: Boolean?,
-    val `ready`: Boolean?,
-    val `running`: Boolean?,
-    val `effective_ready`: Boolean?,
-    val `unknown`: Boolean?,
-) {
-    companion object {
-        fun decode(value: JValue): WireMobileBiliOptionStatus {
-            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileBiliOptionStatus")
-            return WireMobileBiliOptionStatus(
-                (obj.get("context_engine") as? JValue.Str)?.value,
-                (obj.get("node_installed") as? JValue.Bool)?.value,
-                (obj.get("bili_installed") as? JValue.Bool)?.value,
-                (obj.get("ready") as? JValue.Bool)?.value,
-                (obj.get("running") as? JValue.Bool)?.value,
-                (obj.get("effective_ready") as? JValue.Bool)?.value,
-                (obj.get("unknown") as? JValue.Bool)?.value,
-            )
-        }
-    }
-}
-
 internal data class WireMobileChoiceOption(
     val `value`: String?,
     val `name`: String?,
@@ -788,7 +763,6 @@ internal data class WireMobileOptionsResponse(
     val `hosts`: List<WireMobileHostOption>?,
     val `engines`: List<WireMobileEngineOption>?,
     val `engines_cached`: Boolean?,
-    val `bili`: WireMobileBiliOptionStatus?,
     val `models`: List<WireMobileChoiceOption>?,
     val `thoughts`: List<WireMobileChoiceOption>?,
     val `model_thoughts`: Map<String, List<WireMobileChoiceOption>>?,
@@ -811,7 +785,6 @@ internal data class WireMobileOptionsResponse(
                 (obj.get("hosts") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileHostOption.decode(it) } },
                 (obj.get("engines") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileEngineOption.decode(it) } },
                 (obj.get("engines_cached") as? JValue.Bool)?.value,
-                (obj.get("bili") as? JValue.Obj)?.let { WireMobileBiliOptionStatus.decode(it) },
                 (obj.get("models") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileChoiceOption.decode(it) } },
                 (obj.get("thoughts") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileChoiceOption.decode(it) } },
                 (obj.get("model_thoughts") as? JValue.Obj)?.fields?.mapNotNull { (key, item) -> (item as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileChoiceOption.decode(it) } }?.let { key to it } }?.toMap(),
@@ -1807,7 +1780,7 @@ internal object GeneratedRpc {
         "mobile.profiles.promote" to listOf(setOf("member", "profile")),
         "mobile.profiles.sync" to listOf(setOf("count", "profile")),
         "mobile.profiles.unlink" to listOf(setOf("count")),
-        "mobile.member_options" to listOf(setOf("bili", "engines", "hosts", "models", "modes", "skills", "thoughts", "workspaces")),
+        "mobile.member_options" to listOf(setOf("engines", "hosts", "models", "modes", "skills", "thoughts", "workspaces")),
         "mobile.groups.detail" to listOf(setOf("collab_mode", "hidden_in_all", "id", "isolation_mode", "kind", "max_auto_hops", "name", "pinned")),
         "mobile.groups.create" to listOf(setOf("collab_mode", "hidden_in_all", "id", "isolation_mode", "kind", "max_auto_hops", "name", "pinned")),
         "mobile.groups.update" to listOf(setOf("collab_mode", "hidden_in_all", "id", "isolation_mode", "kind", "max_auto_hops", "name", "pinned")),

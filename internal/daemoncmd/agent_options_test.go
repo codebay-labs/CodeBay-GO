@@ -16,7 +16,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentopts"
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -843,11 +842,6 @@ func TestAgentOptionsLocalAggregation(t *testing.T) {
 		}
 	}
 
-	// Settings: builtin context engine.
-	if _, err := h.settingsStore.Patch(map[string]any{"contextEngine": acpservice.ContextEngineBuiltin}); err != nil {
-		t.Fatalf("patch settings: %v", err)
-	}
-
 	// Cached catalog backs models/thoughts/modes, so the live-session fallback must stay idle.
 	now := time.Now().Unix()
 	memberCat := agentopts.Catalog{
@@ -930,13 +924,6 @@ func TestAgentOptionsLocalAggregation(t *testing.T) {
 	}
 	if codex := engineOption(t, resp.Engines, "codex"); !codex.Installed {
 		t.Fatalf("codex engine = %+v, want installed via PATH", codex)
-	}
-	// Context engine readiness for the builtin engine is effective without bili.
-	if resp.Bili.ContextEngine != acpservice.ContextEngineBuiltin {
-		t.Fatalf("bili context engine = %q, want builtin", resp.Bili.ContextEngine)
-	}
-	if !resp.Bili.EffectiveReady || resp.Bili.Unknown {
-		t.Fatalf("builtin bili status = %+v, want effective_ready true and known", resp.Bili)
 	}
 
 	// Catalog from cache.
@@ -1061,74 +1048,6 @@ func itoaTest(n int) string {
 	return string(digits)
 }
 
-func TestAgentOptionsBiliReadiness(t *testing.T) {
-	prepareIsolatedHost := func(t *testing.T) {
-		t.Helper()
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
-		t.Setenv("PATH", t.TempDir())
-	}
-
-	t.Run("builtin vs billion-context with agent api", func(t *testing.T) {
-		prepareIsolatedHost(t)
-		h := newMetaTestHandler(t)
-		if _, err := h.settingsStore.Patch(map[string]any{"contextEngine": acpservice.ContextEngineBuiltin}); err != nil {
-			t.Fatalf("patch builtin: %v", err)
-		}
-		builtin := callOptionsRPC(t, h, localRPCContext(), agentopts.OptionsRequest{})
-		if builtin.Bili.ContextEngine != acpservice.ContextEngineBuiltin || !builtin.Bili.EffectiveReady || builtin.Bili.Unknown {
-			t.Fatalf("builtin status = %+v, want effective_ready true", builtin.Bili)
-		}
-		if builtin.Bili.Ready {
-			t.Fatalf("builtin status Ready = true without bili installed in temp data dir: %+v", builtin.Bili)
-		}
-
-		h2 := newMetaTestHandler(t)
-		if _, err := h2.settingsStore.Patch(map[string]any{"contextEngine": acpservice.ContextEngineBillion}); err != nil {
-			t.Fatalf("patch billion: %v", err)
-		}
-		billion := callOptionsRPC(t, h2, localRPCContext(), agentopts.OptionsRequest{})
-		if billion.Bili.ContextEngine != acpservice.ContextEngineBillion || billion.Bili.EffectiveReady || billion.Bili.Unknown {
-			t.Fatalf("billion status = %+v, want effective_ready false, known", billion.Bili)
-		}
-	})
-
-	t.Run("fallback probes and unknown", func(t *testing.T) {
-		prepareIsolatedHost(t)
-		h := newMetaTestHandler(t)
-		if _, err := h.settingsStore.Patch(map[string]any{"contextEngine": acpservice.ContextEngineBillion}); err != nil {
-			t.Fatalf("patch billion: %v", err)
-		}
-		// Force the fallback path: no agents API, direct manager status seam.
-		h.agentsAPI = nil
-		h.optionsBiliStatusFn = func(context.Context) (bilicontext.Status, bool) {
-			return bilicontext.Status{NodeInstalled: true, BiliInstalled: false, Ready: false}, true
-		}
-		probed := callOptionsRPC(t, h, localRPCContext(), agentopts.OptionsRequest{})
-		if !probed.Bili.NodeInstalled || probed.Bili.Ready || probed.Bili.EffectiveReady || probed.Bili.Unknown {
-			t.Fatalf("fallback probed status = %+v, want node installed, not ready, known", probed.Bili)
-		}
-
-		// Even the direct probe unavailable: report implied readiness only.
-		h.optionsBiliStatusFn = func(context.Context) (bilicontext.Status, bool) {
-			return bilicontext.Status{}, false
-		}
-		unknown := callOptionsRPC(t, h, localRPCContext(), agentopts.OptionsRequest{})
-		if !unknown.Bili.Unknown || unknown.Bili.EffectiveReady {
-			t.Fatalf("unknown billion status = %+v, want unknown true effective_ready false", unknown.Bili)
-		}
-
-		if _, err := h.settingsStore.Patch(map[string]any{"contextEngine": acpservice.ContextEngineBuiltin}); err != nil {
-			t.Fatalf("patch builtin: %v", err)
-		}
-		unknownBuiltin := callOptionsRPC(t, h, localRPCContext(), agentopts.OptionsRequest{})
-		if unknownBuiltin.Bili.Unknown || !unknownBuiltin.Bili.EffectiveReady {
-			t.Fatalf("unknown builtin status = %+v, want unknown false effective_ready true", unknownBuiltin.Bili)
-		}
-	})
-}
-
 func TestAgentOptionsLiveSessionFallback(t *testing.T) {
 	isolateHostEnv(t)
 	h := newMetaTestHandler(t)
@@ -1222,9 +1141,6 @@ func TestAgentOptionsRemoteIsolation(t *testing.T) {
 		t.Fatalf("mkdir workdir: %v", err)
 	}
 	writeTestSkill(t, filepath.Join(workDir, ".claude", "skills"), "local-only", "Local skill that must not leak")
-	if _, err := h.settingsStore.Patch(map[string]any{"contextEngine": acpservice.ContextEngineBuiltin}); err != nil {
-		t.Fatalf("patch settings: %v", err)
-	}
 
 	// Cached channel-agents inventory for the remote host.
 	installs, err := json.Marshal(map[string]string{
@@ -1254,7 +1170,7 @@ func TestAgentOptionsRemoteIsolation(t *testing.T) {
 		return []optionsSession{{Agent: "claudeCode", CWD: workDir, Config: []acp.ConfigOption{modelOption("leak", "leak")}}}, nil
 	}
 
-	// Sanity check: the same handler does aggregate local engines, bili and skills.
+	// Sanity check: the same handler does aggregate local engines and skills.
 	local := callOptionsRPC(t, h, localRPCContext(), agentopts.OptionsRequest{AgentKind: "claudeCode", WorkDir: workDir})
 	if local.Skills == nil || len(local.Skills) != 1 || local.Skills[0].Name != "local-only" {
 		t.Fatalf("local skills = %+v, want local-only sentinel", local.Skills)
@@ -1265,9 +1181,6 @@ func TestAgentOptionsRemoteIsolation(t *testing.T) {
 	if openCode := engineOption(t, local.Engines, "openCode"); !openCode.Installed {
 		t.Fatalf("local openCode engine = %+v, want installed", openCode)
 	}
-	if local.Bili.ContextEngine != acpservice.ContextEngineBuiltin || !local.Bili.EffectiveReady {
-		t.Fatalf("local bili = %+v, want builtin ready", local.Bili)
-	}
 	if fallbackCalls != 1 {
 		t.Fatalf("local fallback calls = %d, want 1", fallbackCalls)
 	}
@@ -1276,7 +1189,7 @@ func TestAgentOptionsRemoteIsolation(t *testing.T) {
 		t.Fatalf("local models = %+v, want local-model", local.Models)
 	}
 
-	// Remote response: cache-backed engines/bili only, no local probes or skills.
+	// Remote response: cache-backed engines only, no local probes or skills.
 	remote := callOptionsRPC(t, h, localRPCContext(), agentopts.OptionsRequest{
 		Remote:    " dev-server ",
 		AgentKind: "claudeCode",
@@ -1299,9 +1212,6 @@ func TestAgentOptionsRemoteIsolation(t *testing.T) {
 	}
 	if deepSeek := engineOption(t, remote.Engines, "deepSeek"); deepSeek.Installed {
 		t.Fatalf("remote deepSeek = %+v, want uninstalled", deepSeek)
-	}
-	if !remote.Bili.Unknown || remote.Bili.ContextEngine != "" || remote.Bili.EffectiveReady {
-		t.Fatalf("remote bili = %+v, want unknown true and no local context engine", remote.Bili)
 	}
 	if len(remote.Skills) != 0 {
 		t.Fatalf("remote skills = %+v, want none (local skills must not leak)", remote.Skills)
@@ -1327,8 +1237,8 @@ func TestAgentOptionsRemoteIsolation(t *testing.T) {
 			t.Fatalf("unknown-host engine %q installed, want all uninstalled: %+v", engine.Kind, uncached.Engines)
 		}
 	}
-	if !uncached.Bili.Unknown || len(uncached.Skills) != 0 {
-		t.Fatalf("unknown-host bili=%+v skills=%v, want unknown and no skills", uncached.Bili, uncached.Skills)
+	if len(uncached.Skills) != 0 {
+		t.Fatalf("unknown-host skills=%v, want no skills", uncached.Skills)
 	}
 
 	// Malformed cached inventory degrades to builtins uninstalled without error.

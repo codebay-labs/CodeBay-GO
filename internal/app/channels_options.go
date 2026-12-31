@@ -345,10 +345,10 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				curCompact := channels.NormalizeCompactPercent(st.memModalCompactPercent)
 				displayLabel := channelCompactPercentLabel(curCompact)
 				if st.memModalBillionContext {
-					displayLabel = t("由上下文引擎接管", "Managed by context engine")
+					displayLabel = t("由内置上下文引擎接管", "Managed by built-in context engine")
 					ui.Row().
 						Label(compactTitle).
-						Tooltip(t("已开启超长上下文，自动压缩由上下文引擎接管，无法修改阈值", "Long context is enabled; auto-compaction is managed by the context engine and cannot be changed")).
+						Tooltip(t("已开启超长上下文，自动压缩由内置上下文引擎接管，无法修改阈值", "Long context is enabled; auto-compaction is managed by the context engine and cannot be changed")).
 						Style(style.Height(30), style.Width(style.Fill), style.Padding(0, 9), style.Radius(7), style.Background(p.Raised), style.BorderWidth(1), style.BorderColor(p.Hairline), style.Align(style.Center)).
 						Children(func() {
 							ui.Text(displayLabel).Style(style.FontSize(11.5), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
@@ -365,49 +365,19 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 				}
 			})
 		})
-		biliHost := strings.TrimSpace(st.memModalRemote)
-		a.ensureBiliStatus(biliHost, false)
-		watchUI(func() string {
-			return fmt.Sprintf("%d|%s|%t|%s", a.biliGen, strings.TrimSpace(st.memModalRemote), st.memModalBillionContext, a.biliEngineForHost(st.memModalRemote))
-		}, func(string) {
-			curHost := strings.TrimSpace(st.memModalRemote)
-			biliReady := a.biliHostReady(curHost)
-			biliEnabled := st.memModalBillionContext
-			ui.Row().Key("member-opt-bili-context").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(t("超长上下文", "Long Context")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
-						a.memberOverrideChip(st, "billion_context")
-					})
-					subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史（启用后自动停用 /compact）", "Uses billion-context installed on this machine for incremental folding (disables /compact)")
-					if a.biliBuiltinSelected(curHost) {
-						subtitle = t("使用内置引擎折叠历史，容量不足时可使用 /compact 兜底", "Uses built-in folding with /compact fallback under pressure")
-					}
-					subColor := p.Muted
-					if !biliReady {
-						subtitle = t("请在机器设置中选择内置引擎，或安装 billion-context", "Choose the built-in engine or install billion-context in machine settings")
-						if st.memModalBillionContext {
-							subColor = p.Amber
-						}
-					}
-					ui.Text(subtitle).Style(style.FontSize(10.5), style.TextColor(subColor), style.Width(style.Fill))
+		longContextEnabled := st.memModalBillionContext
+		ui.Row().Key("member-opt-long-context").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text(t("超长上下文", "Long Context")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
+					a.memberOverrideChip(st, "billion_context")
 				})
-				if biliReady || st.memModalBillionContext {
-					a.switchControl(&biliEnabled).Label(t("切换超长上下文", "Toggle Billion Context")).OnChange(func() {
-						if !st.memModalBillionContext {
-							if err := a.ensureContextEngineDefault(curHost); err != nil {
-								st.memModalErr = err.Error()
-								return
-							}
-							if !a.biliHostReady(curHost) {
-								return
-							}
-						}
-						st.memModalErr = ""
-						st.memModalBillionContext = !st.memModalBillionContext
-					})
-				}
-				a.settingsSmallButton(t("引擎设置", "Engine settings"), "plain").OnClick(func() { a.openAgentSettingsFor(curHost) })
+				subtitle := t("使用内置引擎折叠历史，容量不足时可使用 /compact 兜底", "Uses built-in folding with /compact fallback under pressure")
+				ui.Text(subtitle).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.Width(style.Fill))
+			})
+			a.switchControl(&longContextEnabled).Label(t("切换超长上下文", "Toggle Long Context")).OnChange(func() {
+				st.memModalErr = ""
+				st.memModalBillionContext = !st.memModalBillionContext
 			})
 		})
 		hint := t("保存后更新成员配置，运行中的权限变更在下轮生效。", "Save to apply. Permission changes during a turn take effect next turn.")

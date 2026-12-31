@@ -7,6 +7,8 @@ const (
 	MethodVersion = "version"
 	// MethodDaemonDescribe negotiates protocol/schema versions and granted scopes.
 	MethodDaemonDescribe = "daemon.describe"
+	// MethodDaemonSingleWriter marks a daemon that enforces one data owner across sockets.
+	MethodDaemonSingleWriter = "daemon.singleWriter"
 
 	MethodProjectsList     = "projects.list"
 	MethodProjectsAdd      = "projects.add"
@@ -75,10 +77,6 @@ const (
 	MethodAgentsList    = "agents.list"
 	MethodAgentsScan    = "agents.scan"
 	MethodAgentsResolve = "agents.resolve"
-	// MethodBiliStatus reports Node.js (>= 22) and billion-context installation state on this machine.
-	MethodBiliStatus = "bili.status"
-	// MethodBiliInstall installs Node.js (>= 22) and billion-context into this machine's managed directory.
-	MethodBiliInstall = "bili.install"
 	// MethodSkillsList discovers the skills an agent can invoke on this machine.
 	MethodSkillsList = "skills.list"
 

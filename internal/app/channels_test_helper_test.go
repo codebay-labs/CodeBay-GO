@@ -128,7 +128,6 @@ func mountChannelsDaemon(t *testing.T, app *App, driver channels.Driver) *channe
 	h.reg = reg
 	svc.Register(reg)
 	registerTestFilesAndGitRPCs(reg)
-	registerTestBili(reg)
 	// Agent discovery is a daemon call; keep channel fixtures independent of
 	// locally installed binaries and model background refreshes deterministically.
 	reg.RegisterWithMeta(protocol.MethodAgentsList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead),

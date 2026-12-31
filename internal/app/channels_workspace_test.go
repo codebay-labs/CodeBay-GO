@@ -11,7 +11,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
@@ -435,15 +434,6 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
 	h := daemonFor(tst, a)
 	store := h.store
-	// The fixture runs with legacy billion-context explicitly configured so
-	// enabling the member does not fail closed on unloaded settings.
-	a.settingsValues = map[string]any{acpservice.ContextEngineSettingKey: acpservice.ContextEngineBillion}
-	// Seed the local billion-context probe before the member dock mounts so
-	// ensureBiliStatus never launches a real background scan that can overwrite
-	// the synthetic status below and remount the dock mid-interaction.
-	a.biliHosts = map[string]*biliHostState{
-		"": {loaded: true, status: bilicontext.Status{Ready: false}},
-	}
 	top := ch.Topics[0]
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
@@ -499,42 +489,20 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	// Member edit modal must reflect and persist CompactPercent as well.
 	a.openEditMemberModal(saved)
 	a.channels.memModalCompactPercent = 75
-	if !a.commitMemberModal() {
-		tst.Fatalf("commitMemberModal failed: %s", a.channels.memModalErr)
+	tt.Frame()
+	click(t("保存更新", "Save changes"))
+	if a.channels.memModalOpen {
+		tst.Fatalf("member editor stayed open after saving: %s", a.channels.memModalErr)
 	}
 	if saved, err = store.GetMember(mac.ID); err != nil || saved.CompactPercent != 75 {
 		tst.Fatalf("edit modal did not save CompactPercent=75: %+v err=%v", saved, err)
 	}
-	// Gate BillionContext when not yet installed on the member's machine.
-	a.biliHosts = map[string]*biliHostState{
-		"": {loaded: true, status: bilicontext.Status{Ready: false}},
-	}
-	a.biliGen++
 	tt.Frame()
-	if !tt.HasText(t("引擎设置", "Engine settings")) {
-		tst.Fatalf("expected engine settings before installation; texts = %v", tt.Texts())
-	}
-	a.channelSetMemberBillionContext(ch.ID, saved, true)
-	if saved, err = store.GetMember(mac.ID); err != nil || saved.BillionContext {
-		tst.Fatalf("should refuse enabling BillionContext when machine is not ready: %+v err=%v", saved, err)
-	}
-	a.openEditMemberModal(saved)
-	a.channels.memModalBillionContext = true
-	if a.commitMemberModal() {
-		tst.Fatal("commitMemberModal should reject enabling BillionContext when machine is not ready")
-	}
-	a.channels.memModalOpen = false
-	// Once installed on the machine, toggle BillionContext in member dock and edit modal.
-	a.setBiliHostStatus("", bilicontext.Status{Ready: true, NodeInstalled: true, NodeVersion: "v22.14.0", BiliInstalled: true, BiliVersion: "0.1.219"})
-	tt.Frame()
-	if !tt.HasText(t("引擎设置", "Engine settings")) {
-		tst.Fatal("expected engine settings after installation")
-	}
-	click(t("切换超长上下文", "Toggle Billion Context"))
+	click(t("切换超长上下文", "Toggle Long Context"))
 	if saved, err = store.GetMember(mac.ID); err != nil || !saved.BillionContext {
 		tst.Fatalf("dock toggle did not enable BillionContext: %+v err=%v", saved, err)
 	}
-	if !tt.HasText(t("由 billion-context 接管", "Managed by billion-context")) {
+	if !tt.HasText(t("由内置上下文引擎接管", "Managed by built-in context engine")) {
 		tst.Fatalf("expected auto-compact row to show managed label when BillionContext is enabled; texts = %v", tt.Texts())
 	}
 	// Clicking the disabled auto-compact pill must not open the dropdown menu.
@@ -552,7 +520,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	if !a.channels.memModalBillionContext {
 		tst.Fatal("edit modal did not load BillionContext=true")
 	}
-	if !tt.HasText(t("由 billion-context 接管", "Managed by billion-context")) {
+	if !tt.HasText(t("由内置上下文引擎接管", "Managed by built-in context engine")) {
 		tst.Fatalf("edit modal should show managed label when BillionContext is enabled; texts = %v", tt.Texts())
 	}
 	click(t("自动压缩上下文", "Auto-compact context"))
@@ -560,8 +528,10 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 		tst.Fatalf("edit modal auto-compact menu should not open when BillionContext is enabled; texts = %v", tt.Texts())
 	}
 	a.channels.memModalBillionContext = false
-	if !a.commitMemberModal() {
-		tst.Fatalf("commitMemberModal failed: %s", a.channels.memModalErr)
+	tt.Frame()
+	click(t("保存更新", "Save changes"))
+	if a.channels.memModalOpen {
+		tst.Fatalf("member editor stayed open after saving: %s", a.channels.memModalErr)
 	}
 	if saved, err = store.GetMember(mac.ID); err != nil || saved.BillionContext {
 		tst.Fatalf("edit modal did not save BillionContext=false: %+v err=%v", saved, err)

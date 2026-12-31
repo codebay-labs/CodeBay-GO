@@ -93,16 +93,6 @@ data class EngineOptionDto(
     val installed: Boolean = false,
 )
 
-data class BiliOptionStatusDto(
-    val contextEngine: String = "",
-    val nodeInstalled: Boolean = false,
-    val biliInstalled: Boolean = false,
-    val ready: Boolean = false,
-    val running: Boolean = false,
-    val effectiveReady: Boolean = false,
-    val unknown: Boolean = false,
-)
-
 data class ChoiceOptionDto(
     val value: String,
     val name: String,
@@ -124,7 +114,6 @@ data class MemberOptionsDto(
     val hosts: List<HostOptionDto> = emptyList(),
     val engines: List<EngineOptionDto> = emptyList(),
     val enginesCached: Boolean = false,
-    val bili: BiliOptionStatusDto = BiliOptionStatusDto(),
     val models: List<ChoiceOptionDto> = emptyList(),
     val thoughts: List<ChoiceOptionDto> = emptyList(),
     val modelThoughts: Map<String, List<ChoiceOptionDto>> = emptyMap(),
@@ -182,8 +171,6 @@ data class MemberDraft(
     val memberId: String = "",
     val profileId: String = "",
     val originalHandle: String = "",
-    val originalRemote: String = "",
-    val originalBillionContext: Boolean = false,
     val isDmMember: Boolean = false,
     val name: String = "",
     val avatar: String = "",
@@ -220,8 +207,6 @@ data class MemberDraft(
                 returnScreen = returnScreen,
                 profileId = profile.id,
                 originalHandle = profile.handle,
-                originalRemote = profile.remote,
-                originalBillionContext = profile.billionContext,
                 name = profile.name,
                 avatar = profile.avatar,
                 agentKind = profile.agentKind.ifEmpty { "claudeCode" },
@@ -251,8 +236,6 @@ data class MemberDraft(
                 memberId = member.id,
                 profileId = member.profileId,
                 originalHandle = member.handle,
-                originalRemote = member.remote,
-                originalBillionContext = member.billionContext,
                 isDmMember = member.isDm(),
                 name = member.name,
                 avatar = member.avatar,
@@ -282,8 +265,6 @@ data class MemberDraft(
                 returnScreen = returnScreen,
                 groupId = groupId,
                 profileId = profile.id,
-                originalRemote = profile.remote,
-                originalBillionContext = profile.billionContext,
                 name = profile.name,
                 avatar = profile.avatar,
                 agentKind = profile.agentKind.ifEmpty { "claudeCode" },
@@ -317,8 +298,6 @@ data class MemberDraft(
                 profileId = "",
                 overrides = emptySet(),
                 originalHandle = "",
-                originalRemote = source.remote,
-                originalBillionContext = source.billionContext,
                 name = source.name,
                 avatar = source.avatar,
                 agentKind = source.agentKind.ifEmpty { "claudeCode" },
@@ -544,7 +523,7 @@ object MemberConstants {
         "skills" -> Loc.t("技能", "skills")
         "auto_approve" -> Loc.t("自动放行审批", "auto-approve")
         "compact_percent" -> Loc.t("自动压缩", "auto-compact")
-        "billion_context" -> Loc.t("超长上下文", "billion-context")
+        "billion_context" -> Loc.t("超长上下文", "Long context")
         else -> key
     }
 
@@ -946,17 +925,6 @@ object MemberApiParsing {
                 )
             }
         } ?: emptyList()
-        val bili = o.bili?.let { row ->
-            BiliOptionStatusDto(
-                contextEngine = row.context_engine ?: "",
-                nodeInstalled = (row.node_installed ?: false),
-                biliInstalled = (row.bili_installed ?: false),
-                ready = (row.ready ?: false),
-                running = (row.running ?: false),
-                effectiveReady = (row.effective_ready ?: false),
-                unknown = (row.unknown ?: false),
-            )
-        } ?: BiliOptionStatusDto()
         val modelThoughts = LinkedHashMap<String, List<ChoiceOptionDto>>()
         o.model_thoughts?.forEach { (k, raw) ->
             modelThoughts[k] = raw.map(::parseChoice)
@@ -979,7 +947,6 @@ object MemberApiParsing {
             hosts = hosts,
             engines = engines,
             enginesCached = (o.engines_cached ?: false),
-            bili = bili,
             models = o.models.orEmpty().map(::parseChoice),
             thoughts = o.thoughts.orEmpty().map(::parseChoice),
             modelThoughts = modelThoughts,

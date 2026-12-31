@@ -1,4 +1,4 @@
-package bilicontext
+package contextlaunch
 
 import (
 	"os"
@@ -44,7 +44,7 @@ func TestPrepareBuiltinClaudeKeepsNativeCompaction(t *testing.T) {
 	if !strings.Contains(env["NO_PROXY"], "127.0.0.1") || !strings.Contains(env["NO_PROXY"], "corp.local") {
 		t.Fatalf("NO_PROXY = %q", env["NO_PROXY"])
 	}
-	for _, banned := range []string{"DISABLE_AUTO_COMPACT", "BILI_NATIVE_CLAUDE", "CLAUDE_CODE_GATEWAY_HINT_HEADERS"} {
+	for _, banned := range []string{"DISABLE_AUTO_COMPACT", "CLAUDE_CODE_GATEWAY_HINT_HEADERS"} {
 		if _, ok := env[banned]; ok {
 			t.Fatalf("builtin path must not set legacy %s", banned)
 		}
@@ -65,7 +65,7 @@ func TestPrepareBuiltinClaudeKeepsNativeCompaction(t *testing.T) {
 	if metaEnv["ANTHROPIC_VERTEX_BASE_URL"] == "" {
 		t.Fatal("missing vertex wrapped url")
 	}
-	for _, banned := range []string{"DISABLE_AUTO_COMPACT", "BILI_NATIVE_CLAUDE"} {
+	for _, banned := range []string{"DISABLE_AUTO_COMPACT"} {
 		if _, ok := metaEnv[banned]; ok {
 			t.Fatalf("meta env leaked %s", banned)
 		}
@@ -112,9 +112,6 @@ func TestPrepareBuiltinOpenCodeKeepsCompactionAndDirectWhenNoLoopback(t *testing
 	}
 	if !strings.Contains(string(raw), "http://127.0.0.1:7777/ctx/tok/http://127.0.0.1:3425/v1") {
 		t.Fatalf("loopback provider not rewritten: %s", raw)
-	}
-	if strings.Contains(string(raw), "bili-native") || strings.Contains(string(raw), "BILI_NATIVE") {
-		t.Fatalf("legacy plugin injected: %s", raw)
 	}
 	if prep.SessionMeta != nil {
 		t.Fatal("unexpected session meta")
@@ -181,9 +178,6 @@ func TestPrepareBuiltinDeepSeekRewritesLoopbackWithoutNativePlugin(t *testing.T)
 	}
 	if !strings.Contains(out, "apiKey: k") || !strings.Contains(out, "https://api.example.com/v1") {
 		t.Fatalf("patch lost provider config: %s", out)
-	}
-	if strings.Contains(out, "bili-native") || strings.Contains(out, "gate.js") {
-		t.Fatalf("legacy plugin injected: %s", out)
 	}
 	_ = base
 }

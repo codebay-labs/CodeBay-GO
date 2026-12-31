@@ -61,13 +61,12 @@ func (a *App) channelsDock() {
 	}
 	type dockKey struct {
 		rev                             uint64
-		biliGen                         int
 		member                          string
 		sorting, compact, knowledgeOpen bool
 	}
 	readDockKey := func() dockKey {
 		d := &st.dock
-		return dockKey{st.revision, a.biliGen, d.memberID, d.sorting, a.resolvedDockWidth() < 300, d.knowledgeOpen}
+		return dockKey{st.revision, d.memberID, d.sorting, a.resolvedDockWidth() < 300, d.knowledgeOpen}
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
 		watchUI(func() dockShellKey {
@@ -1453,48 +1452,29 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 			a.channelSetMemberEnabled(ch.ID, m, !m.Enabled)
 		})
 	})
-	a.ensureBiliStatus(m.Remote, false)
-	biliReady := a.biliHostReady(m.Remote)
-	biliEnabled := m.BillionContext
-	ui.Row().Key("ch-mem-detail-bili:"+m.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+	longContextEnabled := m.BillionContext
+	ui.Row().Key("ch-mem-detail-long-context:"+m.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(t("超长上下文", "Long Context")).Style(s.FontSize(actionFont), s.FontWeight(500), s.TextColor(p.Ink))
-			subtitle := t("使用该机器已安装的 billion-context 代理增量折叠历史", "Uses billion-context installed on this machine for incremental folding")
-			if a.biliBuiltinSelected(m.Remote) {
-				subtitle = t("使用内置上下文引擎增量折叠历史", "Uses the built-in context engine for incremental folding")
-			}
+			subtitle := t("使用内置上下文引擎增量折叠历史", "Uses the built-in context engine for incremental folding")
 			subColor := p.Muted
 			if !m.BillionContext && m.ProfileOverrides["billion_context"] {
-				subtitle = t("此群已单独关闭超长上下文，未跟随机器人档案", "This group overrides the profile and disables Billion Context")
+				subtitle = t("此群已单独关闭超长上下文，未跟随机器人档案", "This group overrides the profile and disables Long Context")
 				subColor = p.Amber
-			}
-			if !biliReady {
-				subtitle = t("请在机器设置中选择内置引擎，或安装 billion-context", "Choose the built-in engine or install billion-context in machine settings")
-				if m.BillionContext {
-					subColor = p.Amber
-				}
 			}
 			ui.Text(subtitle).Style(s.FontSize(metaFont), s.TextColor(subColor), s.Width(s.Fill))
 		})
-		if biliReady || m.BillionContext {
-			a.switchControl(&biliEnabled).Label(t("切换超长上下文", "Toggle Billion Context")).OnChange(func() {
-				a.channelSetMemberBillionContext(ch.ID, m, !m.BillionContext)
-			})
-		}
-		a.settingsSmallButton(t("引擎设置", "Engine settings"), "plain").OnClick(func() { a.openAgentSettingsFor(m.Remote) })
+		a.switchControl(&longContextEnabled).Label(t("切换超长上下文", "Toggle Long Context")).OnChange(func() {
+			a.channelSetMemberBillionContext(ch.ID, m, !m.BillionContext)
+		})
 	})
 	compactTitle := t("自动压缩上下文", "Auto-compact context")
 	curCompact := channels.NormalizeCompactPercent(m.CompactPercent)
 	compactDisplay := channelCompactPercentLabel(curCompact)
 	compactSubtitle := t("超过阈值后自动执行 /compact", "Auto-run /compact above threshold")
 	if m.BillionContext {
-		if a.biliBuiltinSelected(m.Remote) {
-			compactDisplay = t("由内置上下文引擎接管", "Managed by built-in context engine")
-			compactSubtitle = t("内置引擎折叠历史，容量不足时可使用 /compact 兜底", "Built-in folding with /compact fallback under pressure")
-		} else {
-			compactDisplay = t("由 billion-context 接管", "Managed by billion-context")
-			compactSubtitle = t("已由 billion-context 接管，自动停用 /compact", "Managed by billion-context; /compact is disabled")
-		}
+		compactDisplay = t("由内置上下文引擎接管", "Managed by built-in context engine")
+		compactSubtitle = t("内置引擎折叠历史，容量不足时可使用 /compact 兜底", "Built-in folding with /compact fallback under pressure")
 	}
 	ui.Row().Key("ch-mem-detail-compact:"+m.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {

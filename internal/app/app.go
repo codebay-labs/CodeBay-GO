@@ -24,7 +24,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/completion"
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/launch"
@@ -291,10 +290,6 @@ type App struct {
 	settingsThemeDark bool
 	agentInstallGen   int
 	agentEditor       agentEditorState
-	biliGen           int
-	biliHosts         map[string]*biliHostState
-	biliLocalCheck    func(context.Context) bilicontext.Status
-	biliLocalInst     func(context.Context, []string, bilicontext.ProgressFn) (bilicontext.Status, error)
 
 	// pick is the remote file picker dialog; nil until first asked for.
 	pick *filePickState
@@ -710,28 +705,22 @@ func (a *App) daemonKeepsSessions() bool { return a.daemon != nil }
 // never falls back to editing local data files itself.
 func (a *App) initDaemon() {
 	a.daemonStarting = true
-	socket := paths.DaemonSocket()
-	probe := a.probeDaemonFor(socket)
-	if probe.legacyFeishu || probe.staleChannels {
-		stopIdleDaemon(socket)
-	} else if probe.running && !probe.acp {
-		// The default socket belongs to an older daemon that lacks methods
-		// this build requires. Retire it if idle so this build can own the
-		// default socket; if it still holds active sessions, isolate onto a
-		// build-specific socket instead of interrupting them.
-		stopIdleDaemon(socket)
-		if a.probeDaemonFor(socket).running {
-			socket = paths.BuildDaemonSocket()
-		}
-	}
+	socket, running, err := a.chooseLocalDaemon()
 	a.daemonSocket = socket
-	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
-	client, err := a.dialDaemonFor(ctx, socket)
-	cancel()
-	if err == nil {
+	if err != nil {
+		a.daemonLaunchFailed(err)
+		return
+	}
+	if running {
+		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		client, err := a.dialDaemonFor(ctx, socket)
+		cancel()
+		if err != nil {
+			a.daemonLaunchFailed(err)
+			return
+		}
 		client.Close()
 		a.useDaemon()
-		go a.cleanupBuildDaemons()
 		return
 	}
 	go a.launchDaemon()
@@ -878,10 +867,19 @@ func (a *App) launchDaemon() {
 			continue
 		}
 		client.Close()
-		a.post(func() {
-			a.useDaemon()
-			go a.cleanupBuildDaemons()
-		})
+		// A concurrent older executable may have won the runtime lock.
+		// Never attach to an unverified or second daemon after launch.
+		if a.daemonProbeHook == nil {
+			selected, running, err := a.chooseLocalDaemon()
+			if err != nil {
+				a.daemonLaunchFailed(err)
+				return
+			}
+			if !running || selected != a.socket() {
+				continue
+			}
+		}
+		a.post(func() { a.useDaemon() })
 		return
 	}
 	a.daemonLaunchFailed(errors.New(t("等待本地 Daemon 启动超时", "Timed out waiting for the local daemon to start")))

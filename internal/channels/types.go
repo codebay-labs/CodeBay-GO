@@ -437,7 +437,7 @@ type Member struct {
 	ProfileOverrides map[string]bool   `json:"profile_overrides,omitempty"`
 	AutoApprove      bool              `json:"auto_approve,omitempty"`
 	CompactPercent   int               `json:"compact_percent,omitempty"` // Zero disables automatic compaction.
-	BillionContext   bool              `json:"billion_context,omitempty"` // Manages context via billion-context proxy.
+	BillionContext   bool              `json:"billion_context,omitempty"` // Enables built-in context management.
 	Enabled          bool              `json:"enabled"`
 	SessionID        string            `json:"session_id,omitempty"`
 	ConfigVersion    int               `json:"config_version"`

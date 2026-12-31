@@ -8,11 +8,9 @@ import (
 	"path/filepath"
 )
 
-// BuildDaemonSocket is a daemon socket named for this executable build. An
-// upgraded app must not adopt the previous build's daemon: that process speaks
-// the old method set, and the app has no way to make it learn new ones. The
-// default socket stays for older builds to find their own daemon; a daemon for
-// this build lives beside it under a name that changes when the binary does.
+// BuildDaemonSocket names the historical per-build address. It is retained
+// for migration diagnostics; new desktop startup must use one data owner and
+// never create a second daemon merely because the executable changed.
 func BuildDaemonSocket() string {
 	exe, err := os.Executable()
 	if err != nil {

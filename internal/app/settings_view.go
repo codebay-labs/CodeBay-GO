@@ -211,12 +211,12 @@ func (a *App) settingsWindowView() {
 		skin, detail, language, err string
 		install, versions           string
 		json                        bool
-		draft, installs, bili, rev  int
+		draft, installs, rev        int
 	}
 	revision := 0
 	read := func() layout {
 		install := fmt.Sprintf("%p|%t|%t|%s", a.lspInstallSpec, a.lspInstallBusy, a.lspInstallFailed, a.lspInstallStatus)
-		return layout{a.settingsSkin(), a.agentDetail, a.lspSelected, *writeErr, install, a.agentVersionsKey(), a.settingsJSONOpen, a.lspDraftGen, a.agentInstallGen, a.biliGen, revision}
+		return layout{a.settingsSkin(), a.agentDetail, a.lspSelected, *writeErr, install, a.agentVersionsKey(), a.settingsJSONOpen, a.lspDraftGen, a.agentInstallGen, revision}
 	}
 	state := ui.NewSignal(read())
 	refresh := settingsLocal(a, "settings-refresh", func() func() { return nil })
@@ -281,6 +281,12 @@ func (a *App) settingsLoadOnce() {
 	if a.settingsValues != nil {
 		return
 	}
+	// The tray and the hidden settings window are created while cold startup
+	// is still waiting for the daemon. Leave settings uninitialized until a
+	// real snapshot is available; this is expected, not a system error.
+	if (a.daemonStarting || a.daemonUnavailable) && !a.daemonAvailable() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), localRPCTimeout)
 	defer cancel()
 	values, err := a.loadSettingsValues(ctx)
@@ -311,7 +317,7 @@ func (a *App) refreshSettings() {
 // Keep the active text editor mounted while it is composing or typing.
 func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	host := ""
-	if settingsPages[a.settingsPage].key == "agents" && (patch["agents"] != nil || patch["defaultSessionAgent"] != nil || patch["packageMirror"] != nil || patch["contextEngine"] != nil) {
+	if settingsPages[a.settingsPage].key == "agents" && (patch["agents"] != nil || patch["defaultSessionAgent"] != nil || patch["packageMirror"] != nil) {
 		host = a.agentEditor.host
 	}
 	if host != "" {

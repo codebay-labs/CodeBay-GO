@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +34,8 @@ var channelSideMethods = []string{
 // running daemon missing any of them belongs to an older build and must not be
 // adopted blindly (otherwise calls fail with method_not_found).
 var localRequiredMethods = []string{
+	// Require the actual owner-lock implementation, not merely the same business RPCs.
+	protocol.MethodDaemonSingleWriter,
 	protocol.MethodAgentStart,
 	protocol.MethodAgentQueue,
 	protocol.MethodAgentSteer,
@@ -51,6 +56,12 @@ var localRequiredMethods = []string{
 	protocol.MethodDiffnotesAdd,
 	protocol.MethodDiffnotesDelete,
 	protocol.MethodDiffnotesClear,
+	protocol.MethodAgentsList,
+	protocol.MethodHostsList,
+	protocol.MethodGitStatus,
+	protocol.MethodFilesList,
+	protocol.MethodLSPStatus,
+	protocol.MethodVFSStatus,
 }
 
 func hasAllMethods(methods, required []string) bool {
@@ -71,9 +82,21 @@ func hasAllMethods(methods, required []string) bool {
 func probeDaemon(socket string) daemonProbe {
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
-	client, err := dialDaemon(ctx, socket)
+	// A live socket that speaks an unknown protocol is still an owner. The
+	// handshake may fail, but launching a second writer is never a fallback.
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			if _, statErr := os.Stat(socket); statErr == nil {
+				return daemonProbe{running: true}
+			}
+		}
 		return daemonProbe{}
+	}
+	client, err := newDaemonClient(ctx, conn)
+	if err != nil {
+		return daemonProbe{running: true}
 	}
 	defer client.Close()
 	var describe protocol.DescribeResult
@@ -92,72 +115,43 @@ func probeDaemon(socket string) daemonProbe {
 	return daemonProbe{running: true, sessions: len(sessions)}
 }
 
-// cleanupBuildDaemons stops the daemons of earlier builds that are idle. They
-// were left behind by the build-socket fallback, and each one still holds a
-// process, a lock and its socket.
-func (a *App) cleanupBuildDaemons() {
-	own := a.socket()
-	entries, err := os.ReadDir(paths.RuntimeDir())
-	if err != nil {
-		return
+// chooseLocalDaemon never starts a second business daemon or retires an
+// unknown legacy process. A single compatible historical socket can be used,
+// but incompatible or multiple live owners leave the window safely offline.
+func chooseLocalDaemon(runtimeDir string, probe func(string) daemonProbe) (string, bool, error) {
+	defaultSocket := filepath.Join(runtimeDir, "daemon.sock")
+	candidates := []string{defaultSocket}
+	entries, err := os.ReadDir(runtimeDir)
+	if err != nil && !os.IsNotExist(err) {
+		return defaultSocket, false, fmt.Errorf(t("无法检查后台服务：%v", "Cannot inspect daemon services: %v"), err)
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, "daemon-") || !strings.HasSuffix(name, ".sock") {
-			continue
+		if strings.HasPrefix(name, "daemon-") && strings.HasSuffix(name, ".sock") {
+			candidates = append(candidates, filepath.Join(runtimeDir, name))
 		}
-		socket := filepath.Join(paths.RuntimeDir(), name)
-		if socket == own {
-			continue
-		}
-		stopIdleDaemon(socket)
 	}
+	var selected string
+	var result daemonProbe
+	for _, candidate := range candidates {
+		if p := probe(candidate); p.running {
+			if selected != "" {
+				return defaultSocket, false, errors.New(t("检测到多个本地 Daemon 正在运行。为保护共享数据和正在执行的任务，已暂停连接。请安全结束旧任务、仅保留一个兼容的后台服务后重试。", "Multiple local daemons are running. To protect shared data and ongoing tasks, connection is paused. Finish old tasks safely, leave only one compatible service running, and retry."))
+			}
+			selected, result = candidate, p
+		}
+	}
+	if selected == "" {
+		return defaultSocket, false, nil
+	}
+	if !result.acp || result.legacyFeishu || result.staleChannels {
+		return selected, false, errors.New(t("旧版 Daemon 仍在运行，无法安全接管。请先等待并保存旧任务，通过旧版本正常停止后台服务，再重试启动。不会自动停止旧服务或打开第二个数据写入进程。", "An older daemon is still running and cannot be safely adopted. Finish and save its tasks, stop the old service normally, then retry. CodeBay will not terminate it or start a second data writer automatically."))
+	}
+	return selected, true, nil
 }
 
-// stopIdleDaemon ends one earlier build's daemon when it holds no session. A
-// daemon with a session is left alone: the user's work outranks the cleanup.
-func stopIdleDaemon(socket string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
-	defer cancel()
-	client, err := dialDaemon(ctx, socket)
-	if err != nil {
-		// A socket file nobody listens on is a crash leftover.
-		_ = os.Remove(socket)
-		return
-	}
-	defer client.Close()
-	var describe protocol.DescribeResult
-	if err := client.rpc(ctx, "describe", nil, &describe); err != nil {
-		return
-	}
-	canStop := false
-	for _, method := range describe.Methods {
-		if method == "daemon.shutdown" {
-			canStop = true
-			break
-		}
-	}
-	if !canStop {
-		return
-	}
-	sessions, err := client.List(ctx)
-	if err != nil || len(sessions) > 0 {
-		return
-	}
-	var agents struct {
-		Sessions []any `json:"sessions"`
-	}
-	if err := client.rpc(ctx, "agent.list", nil, &agents); err != nil || len(agents.Sessions) > 0 {
-		return
-	}
-	_ = client.rpc(ctx, "daemon.shutdown", nil, nil)
-	for range 20 {
-		time.Sleep(50 * time.Millisecond)
-		if _, err := os.Stat(socket); os.IsNotExist(err) {
-			return
-		}
-	}
-	_ = os.Remove(socket)
+func (a *App) chooseLocalDaemon() (string, bool, error) {
+	return chooseLocalDaemon(paths.RuntimeDir(), a.probeDaemonFor)
 }
 
 // Never start two Feishu consumers for one account to upgrade an active daemon.
@@ -175,8 +169,7 @@ func legacyFeishuDaemon(methods []string) bool {
 }
 
 // staleChannelsDaemon reports a daemon that already hosts channels.* RPCs but
-// predates the channels.side.* methods, so an idle daemon should be retired on
-// startup while an active daemon is kept alive and served via local fallback.
+// predates the channels.side.* methods, so it cannot be adopted by this build.
 func staleChannelsDaemon(methods []string) bool {
 	if !hasAllMethods(methods, []string{protocol.MethodChannelsList}) {
 		return false

@@ -52,6 +52,8 @@ var archGuardBannedImports = map[string]string{
 	"internal/filesapi":      "file transfer handlers belong to the daemon",
 	"internal/gitapi":        "git read handlers belong to the daemon",
 	"internal/gitwriteapi":   "git write handlers belong to the daemon",
+	"internal/bilicontext":   "removed context runtime",
+	"internal/contextlaunch": "context launch belongs to the daemon",
 	"internal/contextengine": "context engine belongs to the daemon",
 	"internal/settings":      "settings storage must stay behind the daemon RPC boundary",
 	"internal/tabs":          "terminal tab storage must stay behind the daemon RPC boundary",
@@ -66,19 +68,18 @@ var archGuardBannedImports = map[string]string{
 // workspace.State) stay legal until the remaining UI code migrates, but the
 // desktop must always reach durable state through daemon RPCs.
 var archGuardBannedStoreCalls = map[string][]string{
-	"internal/lsp":         {"Start", "StartCommand", "Install", "Installed", "Find", "RootFor", "ResolveSpec", "InstallPlan"},
-	"internal/projects":    {"Open"},
-	"internal/workspace":   {"Open"},
-	"internal/settings":    {"Open"},
-	"internal/tabs":        {"Open"},
-	"internal/indexdb":     {"Open"},
-	"internal/agentsapi":   {"New"},
-	"internal/quota":       {"NewService", "NewStore", "StoreIn"},
-	"internal/bilicontext": {"NewManager"},
-	"internal/ai":          {"NewKeyStore", "KeyStoreIn", "NewClient"},
-	"internal/completion":  {"NewClient"},
-	"internal/channels":    {"Open", "NewHub"},
-	"internal/sidequery":   {"New", "NewWithSettings"},
+	"internal/lsp":        {"Start", "StartCommand", "Install", "Installed", "Find", "RootFor", "ResolveSpec", "InstallPlan"},
+	"internal/projects":   {"Open"},
+	"internal/workspace":  {"Open"},
+	"internal/settings":   {"Open"},
+	"internal/tabs":       {"Open"},
+	"internal/indexdb":    {"Open"},
+	"internal/agentsapi":  {"New"},
+	"internal/quota":      {"NewService", "NewStore", "StoreIn"},
+	"internal/ai":         {"NewKeyStore", "KeyStoreIn", "NewClient"},
+	"internal/completion": {"NewClient"},
+	"internal/channels":   {"Open", "NewHub"},
+	"internal/sidequery":  {"New", "NewWithSettings"},
 }
 
 // archGuardBannedLiterals are durable-storage table names or file names that
@@ -113,10 +114,9 @@ var archGuardAllowedImports = map[string]bool{
 // counts down; any new file or unregistered package fails the guard.
 var archGuardLegacyImportCaps = map[string]int{
 	"internal/acp":          17,
-	"internal/acpservice":   16,
+	"internal/acpservice":   15,
 	"internal/agentsession": 13,
 	"internal/ai":           3,
-	"internal/bilicontext":  5,
 	"internal/channels":     31,
 	"internal/chatbridge":   1,
 	"internal/completion":   4,

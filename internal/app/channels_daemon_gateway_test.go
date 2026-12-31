@@ -282,11 +282,8 @@ func TestChannelsDaemonGatewayZeroLocalStore(t *testing.T) {
 	if members.ID == "" {
 		t.Fatal("added member has empty id")
 	}
-	if has, err := a.hostHasEnabledBiliMember("devbox"); err != nil || !has {
-		t.Fatalf("hostHasEnabledBiliMember = %v err=%v, want true", has, err)
-	}
 	gotMember, err := a.channelGW().GetMember(members.ID)
-	if err != nil || gotMember.Handle != "dev" {
+	if err != nil || gotMember.Handle != "dev" || !gotMember.BillionContext {
 		t.Fatalf("get member = %+v err=%v", gotMember, err)
 	}
 	gotMember.DisplayName = "Dev Renamed"
@@ -299,9 +296,6 @@ func TestChannelsDaemonGatewayZeroLocalStore(t *testing.T) {
 	}
 	if got, err := a.channelGW().GetMember(members.ID); err != nil || got.Enabled {
 		t.Fatalf("member should be disabled: %+v err=%v", got, err)
-	}
-	if has, err := a.hostHasEnabledBiliMember("devbox"); err != nil || has {
-		t.Fatalf("hostHasEnabledBiliMember after disable = %v err=%v, want false", has, err)
 	}
 	if err := a.channelGW().SetMemberEnabled(ch.ID, members.ID, true); err != nil {
 		t.Fatalf("re-enable member: %v", err)

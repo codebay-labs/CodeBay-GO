@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
@@ -46,31 +47,82 @@ func TestHubResumeCarriesRecordedContextEngineAcrossRestart(t *testing.T) {
 	}
 }
 
-func TestHubResumeLeavesPretrackingSessionForLegacyFallback(t *testing.T) {
-	h, d, c, top, a, _ := team(t)
-	ctx := context.Background()
-	a.BillionContext = true
-	var err error
-	a, _, err = h.store.UpdateMember(a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "first"); err != nil {
-		t.Fatal(err)
-	}
-	d.pop()
-	h.OnSessionID(c.ID, top.ID, a.ID, "sess-pretracking")
-	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
-	h = NewHub(h.store, d, nil)
-	if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "continue"); err != nil {
-		t.Fatal(err)
-	}
-	next, ok := d.pop()
-	if !ok {
-		t.Fatal("missing resumed turn")
-	}
-	if next.ResumeContextEngine != "" {
-		t.Fatalf("pre-tracking session should stay unrecorded for legacy fallback, got %q", next.ResumeContextEngine)
+func TestHubContextEngineResumePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		managed bool
+		engine  string
+		reset   bool
+		private bool
+	}{
+		{"ordinary", false, "", false, false},
+		{"pretracking", true, "", true, false},
+		{"external", true, "billion-context", true, false},
+		{"private", true, "billion-context", true, true},
+		{"builtin", true, acpservice.ContextEngineBuiltin, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, d, c, top, a, _ := team(t)
+			ctx := context.Background()
+			if tc.private {
+				c.Collaboration.DisableSharedChat = true
+				if _, err := h.store.UpdateChannel(c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.BillionContext = tc.managed
+			if _, _, err := h.store.UpdateMember(a); err != nil {
+				t.Fatal(err)
+			}
+			h.SetMemberMCPAttached(c.ID, top.ID, a.ID, true)
+			if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "earlier-request"); err != nil {
+				t.Fatal(err)
+			}
+			d.pop()
+			if err := h.OnSessionIDWithEngine(c.ID, top.ID, a.ID, "old-session", tc.engine); err != nil {
+				t.Fatal(err)
+			}
+			h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "earlier-response")
+			if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "continue"); err != nil {
+				t.Fatal(err)
+			}
+			next, ok := d.pop()
+			if !ok || next.ResetSession != tc.reset {
+				t.Fatalf("missing turn or unexpected reset: ok=%v reset=%v", ok, next.ResetSession)
+			}
+			if !tc.reset {
+				if next.ResumeSessionID != "old-session" || next.ResumeContextEngine != tc.engine {
+					t.Fatalf("lost binding: %q %q", next.ResumeSessionID, next.ResumeContextEngine)
+				}
+				return
+			}
+			if next.ResumeSessionID != "" || next.ResumeContextEngine != "" {
+				t.Fatal("incompatible session forwarded")
+			}
+			if !strings.Contains(next.Prompt, PromptContextHeader) || !strings.Contains(next.Prompt, "member_list") {
+				t.Fatalf("missing roster or MCP instructions in %s", next.Prompt)
+			}
+			for _, want := range []string{"earlier-request", "earlier-response", "channel_messages/channel_search"} {
+				if strings.Contains(next.Prompt, want) == tc.private {
+					t.Fatalf("incorrect visibility for %q in %s", want, next.Prompt)
+				}
+			}
+			if err := h.OnSessionIDWithEngine(c.ID, top.ID, a.ID, "replacement", acpservice.ContextEngineBuiltin); err != nil {
+				t.Fatal(err)
+			}
+			h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
+			// Restricted sharing already forces a fresh session on a cold hub.
+			if !tc.private {
+				h = NewHub(h.store, d, nil)
+			}
+			if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "continue again"); err != nil {
+				t.Fatal(err)
+			}
+			next, ok = d.pop()
+			if !ok || next.ResetSession || next.ResumeSessionID != "replacement" {
+				t.Fatal("replacement should resume")
+			}
+		})
 	}
 }
 

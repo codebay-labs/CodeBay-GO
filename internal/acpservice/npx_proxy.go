@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
+	"github.com/codebay-labs/codebay-go/internal/contextlaunch"
 )
 
 // The model CONNECT proxy rejects registry hosts. Override npm's own
@@ -64,7 +64,7 @@ func builtinNPXEnv(env, original []string, modelProxy string) []string {
 		}
 		out = append(out, kv)
 	}
-	for _, raw := range []string{bilicontext.DefaultOfficialNPMReg, bilicontext.DefaultChinaNPMReg, get(env, "npm_config_registry")} {
+	for _, raw := range []string{contextlaunch.DefaultOfficialNPMReg, contextlaunch.DefaultChinaNPMReg, get(env, "npm_config_registry")} {
 		u, err := url.Parse(raw)
 		if err == nil && (u.Scheme == "https" || u.Scheme == "http") && !strings.ContainsAny(u.Hostname(), ",*") {
 			add(strings.ToLower(u.Hostname()))

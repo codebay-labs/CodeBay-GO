@@ -2,13 +2,7 @@ package acpservice
 
 import "context"
 
-// Context engine names accepted in StartParams.ContextEngine. An empty value
-// keeps the legacy billion-context behavior so older callers and executors
-// stay compatible; new callers choose explicitly.
-const (
-	ContextEngineBuiltin = "builtin"
-	ContextEngineBillion = "billion-context"
-)
+const ContextEngineBuiltin = "builtin"
 
 // ContextRouteOptions configures one live session route on the built-in
 // context engine.
@@ -82,41 +76,10 @@ type ContextEngine interface {
 	Close() error
 }
 
-// ContextEngineSettingKey is the host settings key selecting the engine used
-// for members with long-context enabled. Empty means legacy for old callers.
-const ContextEngineSettingKey = "contextEngine"
-
-// ContextEngineFromValues extracts a validated engine selection from settings.
-func ContextEngineFromValues(values map[string]any) string {
-	v, _ := values[ContextEngineSettingKey].(string)
-	switch v {
-	case ContextEngineBuiltin, ContextEngineBillion:
-		return v
-	}
-	return ""
-}
-
-// ValidContextEngine reports whether engine is one of the named engines.
-func ValidContextEngine(engine string) bool {
-	return engine == ContextEngineBuiltin || engine == ContextEngineBillion
-}
-
-// ResolveChannelContextEngine picks the engine for a member turn. Resumes keep
-// the engine recorded for their provider session; pre-tracking sessions used
-// the legacy billion-context path. Fresh sessions follow the host setting and
-// default to the legacy engine when the host never chose one.
-func ResolveChannelContextEngine(enabled bool, resumeID, recorded, hostSetting string) string {
-	if !enabled {
-		return ""
-	}
-	if resumeID != "" {
-		if recorded != "" {
-			return recorded
-		}
-		return ContextEngineBillion
-	}
-	if hostSetting == ContextEngineBuiltin {
+// ResolveChannelContextEngine returns the engine for a managed session.
+func ResolveChannelContextEngine(enabled bool) string {
+	if enabled {
 		return ContextEngineBuiltin
 	}
-	return ContextEngineBillion
+	return ""
 }

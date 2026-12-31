@@ -115,7 +115,7 @@ func TestBuiltinContextEngineLifecycleAndUsage(t *testing.T) {
 		},
 		Prompt:         "hello",
 		BillionContext: true,
-		ContextEngine:  ContextEngineBuiltin,
+		Resume:         "incompatible-session",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestBuiltinContextEngineLifecycleAndUsage(t *testing.T) {
 	if len(opened) != 1 {
 		t.Fatalf("opened = %+v", opened)
 	}
-	if opened[0].SessionID != id || opened[0].Agent != "claudeCode" || opened[0].Protocol != "anthropic" || !opened[0].Tools {
+	if opened[0].ProviderID != "" || opened[0].SessionID != id || opened[0].Agent != "claudeCode" || opened[0].Protocol != "anthropic" || !opened[0].Tools {
 		t.Fatalf("open options = %+v", opened[0])
 	}
 	engine.mu.Lock()
@@ -224,25 +224,7 @@ func TestBuiltinContextEngineDisablesToolsWhenMCPRejected(t *testing.T) {
 }
 
 func TestResolveChannelContextEngine(t *testing.T) {
-	cases := []struct {
-		name     string
-		enabled  bool
-		resumeID string
-		recorded string
-		host     string
-		want     string
-	}{
-		{"disabled", false, "s", ContextEngineBuiltin, ContextEngineBuiltin, ""},
-		{"resume keeps builtin despite legacy host", true, "s", ContextEngineBuiltin, ContextEngineBillion, ContextEngineBuiltin},
-		{"resume keeps legacy despite builtin host", true, "s", ContextEngineBillion, ContextEngineBuiltin, ContextEngineBillion},
-		{"pre-tracking resume falls back to legacy", true, "s", "", ContextEngineBuiltin, ContextEngineBillion},
-		{"fresh follows builtin host", true, "", "", ContextEngineBuiltin, ContextEngineBuiltin},
-		{"fresh follows legacy host", true, "", "", ContextEngineBillion, ContextEngineBillion},
-		{"fresh with unset host keeps legacy", true, "", "", "", ContextEngineBillion},
-	}
-	for _, tc := range cases {
-		if got := ResolveChannelContextEngine(tc.enabled, tc.resumeID, tc.recorded, tc.host); got != tc.want {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
-		}
+	if ResolveChannelContextEngine(false) != "" || ResolveChannelContextEngine(true) != ContextEngineBuiltin {
+		t.Fatal("unexpected context engine")
 	}
 }

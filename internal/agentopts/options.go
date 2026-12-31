@@ -33,17 +33,6 @@ type EngineOption struct {
 	Installed bool   `json:"installed"`
 }
 
-// BiliOptionStatus reports context-engine readiness for the requested host.
-type BiliOptionStatus struct {
-	ContextEngine  string `json:"context_engine,omitempty"`
-	NodeInstalled  bool   `json:"node_installed,omitempty"`
-	BiliInstalled  bool   `json:"bili_installed,omitempty"`
-	Ready          bool   `json:"ready,omitempty"`
-	Running        bool   `json:"running,omitempty"`
-	EffectiveReady bool   `json:"effective_ready,omitempty"`
-	Unknown        bool   `json:"unknown,omitempty"`
-}
-
 // ChoiceOption is one model, thinking-level, or permission-mode choice.
 type ChoiceOption struct {
 	Value       string `json:"value"`
@@ -68,7 +57,6 @@ type OptionsResponse struct {
 	Hosts         []HostOption              `json:"hosts"`
 	Engines       []EngineOption            `json:"engines"`
 	EnginesCached bool                      `json:"engines_cached,omitempty"`
-	Bili          BiliOptionStatus          `json:"bili"`
 	Models        []ChoiceOption            `json:"models"`
 	Thoughts      []ChoiceOption            `json:"thoughts"`
 	ModelThoughts map[string][]ChoiceOption `json:"model_thoughts,omitempty"`

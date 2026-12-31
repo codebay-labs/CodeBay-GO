@@ -20,12 +20,12 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/attention"
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
 	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/contextengine"
+	"github.com/codebay-labs/codebay-go/internal/contextlaunch"
 	"github.com/codebay-labs/codebay-go/internal/cron"
 	"github.com/codebay-labs/codebay-go/internal/daemon"
 	"github.com/codebay-labs/codebay-go/internal/diffnotes"
@@ -75,13 +75,9 @@ func serve(socket string, localPairing bool) {
 	if socket == "" {
 		socket = paths.DaemonSocket()
 	}
-	// A daemon per socket: two builds may run at once while the previous
-	// build's sessions are still alive, and one lock would refuse the second.
-	lockName := "daemon.lock"
-	if socket != paths.DaemonSocket() {
-		lockName = strings.TrimSuffix(filepath.Base(socket), ".sock") + ".lock"
-	}
-	h, err := lock.AcquireNamed(paths.RuntimeDir(), lockName)
+	// A daemon owns a data directory, not a socket: a second daemon must
+	// never open shared stores even if a different build/socket is requested.
+	h, err := lock.AcquireDaemonOwner(paths.DataDir(), paths.RuntimeDir(), socket)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "daemon:", err)
 		os.Exit(1)
@@ -363,7 +359,6 @@ type handler struct {
 	optionsStart        func(ctx context.Context, params acpservice.StartParams) error
 	optionsClose        func(ctx context.Context, tempID string)
 	optionsListSessions func(ctx context.Context) ([]optionsSession, error)
-	optionsBiliStatusFn func(ctx context.Context) (bilicontext.Status, bool)
 	remoteStatusFn      func() any
 	subMu               sync.Mutex
 	internalSubs        map[int]*internalSub
@@ -423,6 +418,9 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	})
 	h.rpc.RegisterWithMeta(protocol.MethodVersion, rpc.PublicMeta(true), func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"protocol": ipc.ProtocolVersion, "epoch": reg.Epoch()}, nil
+	})
+	h.rpc.RegisterWithMeta(protocol.MethodDaemonSingleWriter, rpc.LocalOnlyMeta(false, true), func(context.Context, json.RawMessage) (any, error) {
+		return map[string]bool{"single_writer": true}, nil
 	})
 	h.rpc.RegisterWithMeta("daemon.power", rpc.LocalOnlyMeta(false, true), func(context.Context, json.RawMessage) (any, error) {
 		return h.power.Status(), nil
@@ -536,31 +534,18 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		h.broadcast(kind, payload)
 	})
-	h.agents.SetMirrorLoader(func() bilicontext.MirrorConfig {
+	h.agents.SetMirrorLoader(func() contextlaunch.MirrorConfig {
 		if settingsStore == nil {
-			return bilicontext.MirrorConfig{}
+			return contextlaunch.MirrorConfig{}
 		}
 		doc, err := settingsStore.Load()
 		if err != nil {
-			return bilicontext.MirrorConfig{}
+			return contextlaunch.MirrorConfig{}
 		}
-		return bilicontext.MirrorConfigFromValues(doc.Values)
+		return contextlaunch.MirrorConfigFromValues(doc.Values)
 	})
-	h.rpc.RegisterWithMeta(protocol.MethodBiliTurns, rpc.LocalOnlyMeta(false, true), h.agents.BiliTurns)
-	h.rpc.RegisterWithMeta(protocol.MethodBiliStatus, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.BiliStatus)
-	h.rpc.RegisterWithMeta(protocol.MethodBiliInstall, rpc.LocalOnlyMeta(true, false), h.agents.BiliInstall)
 	h.rpc.RegisterWithMeta(channelmcp.Method, rpc.LocalOnlyMeta(true, false), h.agents.MCP.Exchange)
-	h.rpc.RegisterWithMeta(protocol.MethodAgentStart, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, raw json.RawMessage) (any, error) {
-		var p acpservice.StartParams
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, protocol.Errorf(protocol.CodeInvalidParams, "malformed params: %v", err)
-		}
-		// Old clients send billion_context without context_engine. Leave the
-		// field empty so the legacy billion-context path stays selected instead
-		// of silently applying this host's current setting.
-		adjusted, _ := json.Marshal(p)
-		return h.agents.Start(ctx, adjusted)
-	})
+	h.rpc.RegisterWithMeta(protocol.MethodAgentStart, rpc.LocalOnlyMeta(true, false), h.agents.Start)
 	h.rpc.RegisterWithMeta(protocol.MethodAgentPrompt, rpc.LocalOnlyMeta(true, false), h.agents.Prompt)
 	h.rpc.RegisterWithMeta(protocol.MethodAgentApprove, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), func(ctx context.Context, params json.RawMessage) (any, error) {
 		if err := h.requireApprovalCaller(ctx, params); err != nil {

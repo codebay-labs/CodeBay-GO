@@ -2,10 +2,11 @@ package app
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/ipc"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
@@ -103,7 +104,7 @@ func TestProbeDaemonReportsAnOldMethodSet(t *testing.T) {
 	}
 }
 
-func TestStopIdleDaemonStopsOnlyACleanOne(t *testing.T) {
+func TestChooseLocalDaemonBlocksLegacyWithoutStoppingIt(t *testing.T) {
 	socket := testSocket(t)
 	server := &probeServer{
 		methods: []string{"ping", "describe", "agent.list", "daemon.shutdown"},
@@ -114,11 +115,114 @@ func TestStopIdleDaemonStopsOnlyACleanOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-
-	stopIdleDaemon(socket)
+	got, running, err := chooseLocalDaemon(filepath.Dir(socket), probeDaemon)
+	if err == nil || running || got != socket {
+		t.Fatalf("legacy daemon should block startup: %q %v %v", got, running, err)
+	}
+	if !probeDaemon(socket).running {
+		t.Fatal("legacy daemon was disconnected")
+	}
 	select {
 	case <-server.stopped:
-	case <-time.After(2 * time.Second):
-		t.Fatal("an idle daemon was not told to stop")
+		t.Fatal("legacy daemon received an unsolicited shutdown")
+	default:
+	}
+}
+
+func TestChooseLocalDaemonBlocksTwoLiveOwners(t *testing.T) {
+	defaultSocket := testSocket(t)
+	legacySocket := filepath.Join(filepath.Dir(defaultSocket), "daemon-oldbuild.sock")
+	server := func(methods []string) *probeServer {
+		return &probeServer{methods: methods, stopped: make(chan struct{}, 1)}
+	}
+	current := server(append([]string{"describe"}, localRequiredMethods...))
+	old := server([]string{"describe", "daemon.shutdown"})
+	for path, svc := range map[string]*probeServer{defaultSocket: current, legacySocket: old} {
+		listener, err := ipc.Listen(path, svc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+	}
+	if _, running, err := chooseLocalDaemon(filepath.Dir(defaultSocket), probeDaemon); err == nil || running {
+		t.Fatalf("multiple active sockets should block startup, running=%v err=%v", running, err)
+	}
+	for _, svc := range []*probeServer{current, old} {
+		select {
+		case <-svc.stopped:
+			t.Fatal("unexpected shutdown")
+		default:
+		}
+	}
+}
+
+func TestChooseLocalDaemonUsesOneCompatibleBuildOwner(t *testing.T) {
+	defaultSocket := testSocket(t)
+	legacySocket := filepath.Join(filepath.Dir(defaultSocket), "daemon-oldbuild.sock")
+	server := &probeServer{methods: append([]string{"describe"}, localRequiredMethods...), stopped: make(chan struct{}, 1)}
+	listener, err := ipc.Listen(legacySocket, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, running, err := chooseLocalDaemon(filepath.Dir(defaultSocket), probeDaemon)
+	if err != nil || !running || got != legacySocket {
+		t.Fatalf("one compatible owner: %q %v %v", got, running, err)
+	}
+	listener.Close()
+	got, running, err = chooseLocalDaemon(filepath.Dir(defaultSocket), probeDaemon)
+	if err != nil || running || got != defaultSocket {
+		t.Fatalf("no owner: %q %v %v", got, running, err)
+	}
+}
+
+func TestDaemonStartupAndRetryFailClosedOnLegacyOwner(t *testing.T) {
+	settingsTestHome(t)
+	state := New()
+	state.daemonProbeHook = func(string) daemonProbe { return daemonProbe{running: true} }
+	started := false
+	state.daemonStartHook = func(string) error { started = true; return nil }
+	state.initDaemon()
+	if started || !state.daemonUnavailable || state.daemonStarting || !strings.Contains(state.daemonDownReason, tLangDaemonLegacy()) {
+		t.Fatalf("legacy startup must park offline without starting: %v %v %q", started, state.daemonStarting, state.daemonDownReason)
+	}
+	if _, _, err := state.restartLocalDaemonProcess(state.socket(), true); err == nil {
+		t.Fatal("offline retry must not adopt or stop incompatible owner")
+	}
+}
+
+func tLangDaemonLegacy() string { return t("旧版 Daemon", "An older daemon") }
+
+func TestSettingsLoadDuringDaemonStartupDoesNotSeedEmptySnapshot(tst *testing.T) {
+	settingsTestHome(tst)
+	state := New()
+	// TestMain supplies a fixture RPC globally; production has no link before
+	// the daemon comes up. Exercise the actual unavailable gate explicitly.
+	state.daemonStarting = true
+	state.daemonUnavailable = true
+	state.settingsLoadOnce()
+	if state.err != "" || state.settingsValues != nil {
+		tst.Fatalf("startup produced false error or empty settings: %q %v", state.err, state.settingsValues)
+	}
+}
+
+func TestProbeDaemonTreatsUnknownHandshakeAsLive(t *testing.T) {
+	socket := testSocket(t)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}()
+	probe := probeDaemon(socket)
+	<-done
+	if !probe.running || probe.acp {
+		t.Fatalf("unknown listener must block a second writer: %+v", probe)
 	}
 }

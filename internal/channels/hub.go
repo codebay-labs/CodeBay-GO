@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -73,8 +74,6 @@ type TurnRequest struct {
 	SessionKey      string
 	ResumeSessionID string
 	// ResumeContextEngine is the engine recorded for ResumeSessionID, if any.
-	// Drivers continue that engine for resumes and only apply host settings to
-	// fresh sessions.
 	ResumeContextEngine string
 	MessageID           int64
 	Prompt              string
@@ -1249,9 +1248,23 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			return err
 		}
 	}
-	switched := previousAgent != "" && previousAgent != member.AgentKind
+	replay := previousAgent != "" && previousAgent != member.AgentKind
+	resumeEngine := ""
+	if resumeSessionID != "" && member.BillionContext {
+		eng, err := h.store.SessionContextEngine(resumeSessionID)
+		if err != nil {
+			h.FailAttempt(channelID, topicID, memberID, attempt, "read recorded context engine: "+err.Error())
+			return nil
+		}
+		resumeEngine = eng
+		// Unmarked managed sessions predate built-in context. Keep the old
+		// binding until the replacement session is atomically recorded.
+		if eng != acpservice.ContextEngineBuiltin {
+			replay = true
+		}
+	}
 	var handoff string
-	if switched || rewound {
+	if replay || rewound {
 		reset, includeRoster, injectProtocol = true, true, true
 		handoff, err = h.store.agentHandoff(topicID, member, previousAgent, ch.Collaboration)
 		if err != nil {
@@ -1260,7 +1273,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		}
 	}
 	if reset {
-		resumeSessionID = ""
+		resumeSessionID, resumeEngine = "", ""
 	}
 	var delta []Message
 	var seq int64
@@ -1269,7 +1282,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		if queuedMsg != nil && queuedMsg.quotaHandoff != nil && queuedMsg.quotaHandoff.work.Trigger > 0 {
 			deltaTrigger = queuedMsg.quotaHandoff.work.Trigger
 		}
-		delta, seq, err = h.store.memberDelta(topicID, memberID, deltaTrigger, work.Root, ch.Collaboration, switched)
+		delta, seq, err = h.store.memberDelta(topicID, memberID, deltaTrigger, work.Root, ch.Collaboration, replay)
 	} else if queuedMsg != nil && queuedMsg.SenderType != SenderMember {
 		delta = []Message{*queuedMsg}
 	}
@@ -1284,7 +1297,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		if skipped[msg.ID] && msg.ID != work.Trigger && msg.ID != work.Root {
 			continue
 		}
-		if switched && msg.ID != work.Trigger && msg.ID != work.Root && len(msg.Text) > 1600 {
+		if replay && msg.ID != work.Trigger && msg.ID != work.Root && len(msg.Text) > 1600 {
 			msg.Text = handoffExcerpt(msg.Text, 1600)
 		}
 		if ch.Collaboration.IncrementalReportEnabled() && msg.ID != work.Root && msg.ID != work.Trigger && msg.SenderType == SenderMember {
@@ -1469,15 +1482,6 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	if h.driver == nil {
 		h.FailAttempt(channelID, topicID, memberID, attempt, "no agent driver attached")
 		return nil
-	}
-	resumeEngine := ""
-	if resumeSessionID != "" && member.BillionContext {
-		eng, err := h.store.SessionContextEngine(resumeSessionID)
-		if err != nil {
-			h.FailAttempt(channelID, topicID, memberID, attempt, "read recorded context engine: "+err.Error())
-			return nil
-		}
-		resumeEngine = eng
 	}
 	req := TurnRequest{Attempt: attempt,
 		Channel:             ch,

@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	s "github.com/egoist/mygo/style"
@@ -35,7 +34,6 @@ func (a *App) selectAgentMachine(host string) {
 	a.agentEditor = agentEditorState{host: host}
 	a.agentInstallGen++
 	if host == "" {
-		a.ensureBiliStatus("", false)
 		return
 	}
 	a.agentEditor.loading = true
@@ -43,8 +41,7 @@ func (a *App) selectAgentMachine(host string) {
 	go func() {
 		b, err := a.ensureRemoteBackend(host)
 		var out struct {
-			Installed map[string]string   `json:"installed"`
-			Bili      *bilicontext.Status `json:"bili,omitempty"`
+			Installed map[string]string `json:"installed"`
 		}
 		if err == nil {
 			values, loadErr := b.cachedSettings()
@@ -69,11 +66,6 @@ func (a *App) selectAgentMachine(host string) {
 				a.agentEditor.failure = err.Error()
 			}
 			a.agentEditor.installs = out.Installed
-			if out.Bili != nil {
-				a.setBiliHostStatus(host, *out.Bili)
-			} else if err == nil {
-				a.ensureBiliStatus(host, false)
-			}
 			a.agentInstallGen++
 			if a.settingsWin != nil {
 				a.settingsWin.Invalidate()

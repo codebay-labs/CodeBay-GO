@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -16,10 +15,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentopts"
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/launch"
-	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/remotecache"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
@@ -414,7 +411,7 @@ func (h *handler) handleAgentOptions(ctx context.Context, raw json.RawMessage) (
 		resp.Hosts = append(resp.Hosts, hostMap[host])
 	}
 
-	// 3. Engines and context-engine readiness. A remote request never probes
+	// 3. Engines for installed agents. A remote request never probes
 	// local engines, settings or skills: it reports the cached host inventory.
 	var localSettings map[string]any
 	if remote == "" {
@@ -423,9 +420,8 @@ func (h *handler) handleAgentOptions(ctx context.Context, raw json.RawMessage) (
 				localSettings = doc.Values
 			}
 		}
-		resp.Engines, resp.Bili = h.localEngineOptions(ctx, localSettings)
+		resp.Engines = h.localEngineOptions(ctx, localSettings)
 	} else {
-		resp.Bili = agentopts.BiliOptionStatus{Unknown: true}
 		if h.remoteCache != nil {
 			if rawInstalls, found := h.remoteCache.Get(agentopts.TableMemberAgents, "ssh:"+remote); found {
 				var installs map[string]string
@@ -565,69 +561,25 @@ func builtinEngineSpecs() []agentopts.EngineSpec {
 	return specs
 }
 
-// localEngineOptions probes this host's engines and context-engine readiness.
-func (h *handler) localEngineOptions(ctx context.Context, values map[string]any) ([]agentopts.EngineOption, agentopts.BiliOptionStatus) {
-	contextEngine := acpservice.ContextEngineFromValues(values)
+// localEngineOptions probes this host's engines for installed agents.
+func (h *handler) localEngineOptions(ctx context.Context, values map[string]any) []agentopts.EngineOption {
 	engines := agentopts.BuildEngineOptions(nil, builtinEngineSpecs())
-	bili := agentopts.BiliOptionStatus{ContextEngine: contextEngine}
-
-	probed := false
 	if h.agentsAPI != nil {
 		params, err := json.Marshal(agentsapi.KindsParams{Agents: agentSettingsFromValues(values)})
 		if err == nil {
 			if res, err := h.agentsAPI.Kinds(ctx, params); err == nil {
 				if encoded, err := json.Marshal(res); err == nil {
 					var decoded struct {
-						Installed map[string]string   `json:"installed"`
-						Bili      *bilicontext.Status `json:"bili"`
+						Installed map[string]string `json:"installed"`
 					}
 					if json.Unmarshal(encoded, &decoded) == nil {
 						engines = agentopts.BuildEngineOptions(decoded.Installed, builtinEngineSpecs())
-						if decoded.Bili != nil {
-							bili = agentopts.BiliOptionStatus{
-								ContextEngine:  contextEngine,
-								NodeInstalled:  decoded.Bili.NodeInstalled,
-								BiliInstalled:  decoded.Bili.BiliInstalled,
-								Ready:          decoded.Bili.Ready,
-								Running:        decoded.Bili.Running,
-								EffectiveReady: contextEngine == acpservice.ContextEngineBuiltin || decoded.Bili.Ready,
-							}
-							probed = true
-						}
 					}
 				}
 			}
 		}
 	}
-	if probed {
-		return engines, bili
-	}
-
-	// Fallback: probe the context manager directly. When even that is
-	// unavailable, report the readiness implied by the configured engine alone.
-	var status bilicontext.Status
-	available := false
-	if h.optionsBiliStatusFn != nil {
-		status, available = h.optionsBiliStatusFn(ctx)
-	} else {
-		status = bilicontext.NewManager(filepath.Join(paths.DataDir(), "bili")).Status(ctx)
-		available = true
-	}
-	if available {
-		return engines, agentopts.BiliOptionStatus{
-			ContextEngine:  contextEngine,
-			NodeInstalled:  status.NodeInstalled,
-			BiliInstalled:  status.BiliInstalled,
-			Ready:          status.Ready,
-			Running:        status.Running,
-			EffectiveReady: contextEngine == acpservice.ContextEngineBuiltin || status.Ready,
-		}
-	}
-	return engines, agentopts.BiliOptionStatus{
-		ContextEngine:  contextEngine,
-		EffectiveReady: contextEngine == acpservice.ContextEngineBuiltin,
-		Unknown:        contextEngine != acpservice.ContextEngineBuiltin,
-	}
+	return engines
 }
 
 // listOptionSessions lists live ACP sessions for the fallback choice backfill.

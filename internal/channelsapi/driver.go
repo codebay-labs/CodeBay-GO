@@ -123,7 +123,7 @@ type LocalAgentRunner interface {
 type daemonSession struct {
 	remote         string
 	cwd            string
-	billionContext bool
+	managedContext bool
 	started        bool
 	entries        []acp.Entry
 	turnBase       int
@@ -169,6 +169,9 @@ func (d *daemonDriver) callJSON(ctx context.Context, fn func(context.Context, js
 }
 
 func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) error {
+	if req.Member.BillionContext && !req.ResetSession && req.ResumeSessionID != "" && req.ResumeContextEngine != acpservice.ContextEngineBuiltin {
+		return fmt.Errorf("invalid context engine %q recorded for session %s", req.ResumeContextEngine, req.ResumeSessionID)
+	}
 	if strings.TrimSpace(req.Member.Remote) != "" {
 		rb := d.getRemote()
 		if rb == nil {
@@ -185,14 +188,14 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 			d.sess[req.SessionKey] = s
 		}
 		cwdChanged := s.cwd != "" && strings.TrimRight(s.cwd, "/") != strings.TrimRight(effectiveCwd, "/")
-		biliChanged := s.started && s.billionContext != req.Member.BillionContext
+		contextChanged := s.started && s.managedContext != req.Member.BillionContext
 		s.remote = req.Member.Remote
 		s.attempt = req.Attempt
 		s.cwd = effectiveCwd
 		s.started = true
-		s.billionContext = req.Member.BillionContext
+		s.managedContext = req.Member.BillionContext
 		s.turnRunning = false
-		if req.ResetSession || cwdChanged || biliChanged {
+		if req.ResetSession || cwdChanged || contextChanged {
 			s.entries = nil
 			s.turnBase = 0
 			s.lastStatus = acpservice.StatusStarting
@@ -218,40 +221,20 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		d.sess[req.SessionKey] = s
 	}
 	cwdChanged := s.cwd != "" && filepath.Clean(s.cwd) != filepath.Clean(effectiveCwd)
-	biliChanged := s.started && s.billionContext != req.Member.BillionContext
+	contextChanged := s.started && s.managedContext != req.Member.BillionContext
 	s.remote = ""
 	s.attempt = req.Attempt
 	d.mu.Unlock()
 
-	resetSession := req.ResetSession || cwdChanged || biliChanged
+	resetSession := req.ResetSession || cwdChanged || contextChanged
 	effectiveResume := req.ResumeSessionID
 	if resetSession {
 		effectiveResume = ""
 	}
 	var settingsValues map[string]any
-	var settingsErr error
 	if d.svc.settings != nil {
 		if doc, err := d.svc.settings.Load(); err == nil {
 			settingsValues = doc.Values
-		} else {
-			settingsErr = err
-		}
-	}
-	contextEngine := ""
-	if req.Member.BillionContext {
-		if effectiveResume != "" {
-			if req.ResumeContextEngine != "" && !acpservice.ValidContextEngine(req.ResumeContextEngine) {
-				return fmt.Errorf("invalid context engine %q recorded for session %s; reset the session and retry", req.ResumeContextEngine, effectiveResume)
-			}
-			contextEngine = acpservice.ResolveChannelContextEngine(true, effectiveResume, req.ResumeContextEngine, "")
-		} else {
-			if settingsValues == nil {
-				if settingsErr != nil {
-					return fmt.Errorf("read executor settings for context engine: %w", settingsErr)
-				}
-				return fmt.Errorf("executor settings are not loaded; cannot determine the context engine")
-			}
-			contextEngine = acpservice.ResolveChannelContextEngine(true, "", "", acpservice.ContextEngineFromValues(settingsValues))
 		}
 	}
 
@@ -292,7 +275,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 			d.mu.Lock()
 			s.cwd = effectiveCwd
 			s.started = true
-			s.billionContext = req.Member.BillionContext
+			s.managedContext = req.Member.BillionContext
 			d.mu.Unlock()
 			return nil
 		}
@@ -315,7 +298,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 	s.turnRunning = false
 	s.cwd = effectiveCwd
 	s.started = true
-	s.billionContext = req.Member.BillionContext
+	s.managedContext = req.Member.BillionContext
 	s.lastStatus = acpservice.StatusStarting
 	d.mu.Unlock()
 
@@ -339,7 +322,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		TurnPolicies:   turnPolicies,
 		CompactPercent: compactPercent,
 		BillionContext: req.Member.BillionContext,
-		ContextEngine:  contextEngine,
+		ContextEngine:  acpservice.ResolveChannelContextEngine(req.Member.BillionContext),
 		PolicyHost:     req.Member.Remote,
 		Version:        "1",
 	}

@@ -917,36 +917,11 @@ func (a *App) commitMemberModal() bool {
 			CompactPercent: st.memModalCompactPercent,
 			BillionContext: st.memModalBillionContext,
 		}
-		var saved channels.MemberProfile
-		var err error
-		if prof.ID == "" {
-			if prof.BillionContext {
-				if err := a.ensureContextEngineDefault(prof.Remote); err != nil {
-					st.memModalErr = err.Error()
-					return false
-				}
-			}
-			if prof.BillionContext && !a.biliHostReady(prof.Remote) {
-				st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
-				return false
-			}
-			saved, err = a.channelSaveProfile(prof)
-		} else {
+		if prof.ID != "" {
 			old, _ := a.channelGW().GetMemberProfile(prof.ID)
 			prof.Handle = old.Handle
-			firstEnable := prof.BillionContext && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(prof.Remote))
-			if firstEnable {
-				if err := a.ensureContextEngineDefault(prof.Remote); err != nil {
-					st.memModalErr = err.Error()
-					return false
-				}
-			}
-			if prof.BillionContext && !a.biliHostReady(prof.Remote) && firstEnable {
-				st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
-				return false
-			}
-			saved, err = a.channelSaveProfile(prof)
 		}
+		saved, err := a.channelSaveProfile(prof)
 		if err != nil {
 			st.memModalErr = err.Error()
 			return false
@@ -1006,16 +981,6 @@ func (a *App) commitMemberModal() bool {
 	}
 
 	if st.memModalEditID == "" {
-		if mem.BillionContext {
-			if err := a.ensureContextEngineDefault(mem.Remote); err != nil {
-				st.memModalErr = err.Error()
-				return false
-			}
-		}
-		if mem.BillionContext && !a.biliHostReady(mem.Remote) {
-			st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
-			return false
-		}
 		// New group members stay independent unless the user explicitly linked
 		// a global profile. When linked, reuse the profile's handle if unused.
 		if mem.ProfileID != "" {
@@ -1038,17 +1003,6 @@ func (a *App) commitMemberModal() bool {
 
 	old, _ := a.channelGW().GetMember(mem.ID)
 	mem.Handle = old.Handle
-	firstEnable := mem.BillionContext && (!old.BillionContext || strings.TrimSpace(old.Remote) != strings.TrimSpace(mem.Remote))
-	if firstEnable {
-		if err := a.ensureContextEngineDefault(mem.Remote); err != nil {
-			st.memModalErr = err.Error()
-			return false
-		}
-	}
-	if mem.BillionContext && !a.biliHostReady(mem.Remote) && firstEnable {
-		st.memModalErr = t("请先在对应机器设置中安装 billion-context", "Install billion-context on this machine first")
-		return false
-	}
 	updated, _, err := a.channelUpdateMember(mem)
 	if err != nil {
 		st.memModalErr = err.Error()

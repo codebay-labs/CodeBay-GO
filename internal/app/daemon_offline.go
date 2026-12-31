@@ -22,7 +22,7 @@ func (a *App) daemonUnavailableView() {
 				return
 			}
 			ui.Text(t("无法连接本地 Daemon", "Local daemon unavailable")).Style(panelTitle(p.Ink))
-			ui.Text(t("CodeBay Go 的后台服务未运行。为避免与后台服务产生冲突，界面不会回退到直接改写本地数据文件。", "The CodeBay Go background service is not running. The window will not fall back to writing local data files so it never diverges from the service.")).
+			ui.Text(t("CodeBay Go 尚未连接到唯一的兼容后台服务。为保护任务和共享数据，界面不会启动第二个写入服务或回退到直接改写本地数据文件。", "CodeBay Go has not connected to a single compatible background service. To protect tasks and shared data, it will not start a second writer or write local data files directly.")).
 				Style(s.FontSize(12), s.TextColor(p.Muted), s.TextAlign(s.Center), s.MaxWidth(600))
 			if reason := a.daemonDownReason; reason != "" {
 				ui.Text(reason).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.TextAlign(s.Center), s.MaxWidth(680), s.MaxLines(6))

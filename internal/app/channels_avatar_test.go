@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 	"github.com/egoist/mygo/ui"
@@ -20,9 +19,6 @@ import (
 func TestMemberAvatarPicker(tst *testing.T) {
 	a, ch, _, m := policyTestApp(tst, nil)
 	h := daemonFor(tst, a)
-	a.biliHosts = map[string]*biliHostState{
-		"": {loaded: true, status: bilicontext.Status{Ready: false}},
-	}
 	st := a.channels
 	edit := func(m channels.Member) {
 		a.openEditMemberModal(m)

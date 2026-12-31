@@ -8,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -764,8 +763,6 @@ func TestBotDirectorySearchKeepsFocusWhileTyping(tst *testing.T) {
 func TestQuickTogglesRecordOverridesAndStayUnlinkedAfterRestart(tst *testing.T) {
 	a, ch, _, member := policyTestApp(tst, nil)
 	h := daemonFor(tst, a)
-	a.setBiliHostStatus("", bilicontext.Status{Ready: true})
-	a.settingsValues = map[string]any{"contextEngine": "builtin"}
 	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{
 		Name:           "SyncedBot",
 		AgentKind:      "claudeCode",

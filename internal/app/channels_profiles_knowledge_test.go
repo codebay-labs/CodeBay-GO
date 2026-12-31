@@ -50,6 +50,10 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	if err := tt.Click("跟随默认设置"); err != nil {
 		tst.Fatalf("open permission menu: %v; %v", err, tt.Texts())
 	}
+	// Bili discovery can finish while the permission menu is open. Only
+	// its own status row should refresh, never the menu or whole editor.
+	a.biliGen++
+	a.notifyChannelsUI()
 	tt.Frame()
 	if err := tt.Click("自动放行单次工具调用"); err != nil {
 		tst.Fatalf("select auto approve: %v; %v", err, tt.Texts())

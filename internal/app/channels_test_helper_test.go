@@ -22,6 +22,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/channelsapi"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
+	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
@@ -128,6 +129,16 @@ func mountChannelsDaemon(t *testing.T, app *App, driver channels.Driver) *channe
 	svc.Register(reg)
 	registerTestFilesAndGitRPCs(reg)
 	registerTestBili(reg)
+	// Agent discovery is a daemon call; keep channel fixtures independent of
+	// locally installed binaries and model background refreshes deterministically.
+	reg.RegisterWithMeta(protocol.MethodAgentsList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead),
+		func(context.Context, json.RawMessage) (any, error) {
+			installed := make(map[string]string)
+			for _, kind := range launch.BuiltinKinds() {
+				installed[string(kind)] = "/test/" + string(kind)
+			}
+			return map[string]any{"installed": installed}, nil
+		})
 	reg.Use(rpc.AuthMiddleware(reg, nil))
 	idem, err := rpc.OpenIdempotencyStore(filepath.Join(t.TempDir(), "rpc-idempotency.sqlite"))
 	if err != nil {

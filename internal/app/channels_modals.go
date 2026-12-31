@@ -301,10 +301,18 @@ func (a *App) channelsModals() {
 		memberProfileID            string
 		channelEditID, topicEditID string
 		memberEditID               string
+		memberChannelID            string
+		wake                       uint64
 		deleteChannel, deleteTopic string
 		syncConfirm                string
 	}
-	channelRegion(a, func() modalKey {
+	stableChannelRegion(a, func() modalKey {
+		// Keep the member editor mounted while background data arrives. Other
+		// modal types retain their existing wake-driven refresh behavior.
+		var wake uint64
+		if !st.memModalOpen && a.channelUIRev != nil {
+			wake = a.channelUIRev.Peek()
+		}
 		return modalKey{
 			channel:           st.chModalOpen,
 			topic:             st.topicModalOpen,
@@ -314,6 +322,8 @@ func (a *App) channelsModals() {
 			channelEditID:     st.chModalEditID,
 			topicEditID:       st.topicModalEditID,
 			memberEditID:      st.memModalEditID,
+			memberChannelID:   st.memModalChannelID,
+			wake:              wake,
 			deleteChannel:     st.confirmDeleteID,
 			deleteTopic:       st.confirmDeleteTopicID,
 			syncConfirm:       st.syncConfirmAction,

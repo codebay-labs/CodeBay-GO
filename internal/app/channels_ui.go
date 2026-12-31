@@ -1145,6 +1145,22 @@ func channelRegion[K comparable](a *App, read func() K, draw func()) {
 	}, func(channelRegionKey[K]) { draw() })
 }
 
+// stableChannelRegion keeps menu and input state mounted on unrelated channel
+// notifications. The wake signal requests reconciliation, but is not identity.
+func stableChannelRegion[K comparable](a *App, read func() K, draw func()) {
+	a.bindUIContext()
+	if a.channelUIRev == nil {
+		a.channelUIRev = ui.NewSignal(uint64(0))
+	}
+	wake := a.channelUIRev
+	state := ui.NewSignal(read())
+	ui.OnFrame(func(ui.Frame) bool { state.Set(read()); return true })
+	ui.DynamicOn(func() K {
+		wake.Get()
+		return state.Get()
+	}, func(K) { draw() })
+}
+
 type channelTimelineShellKey struct {
 	cronOpen      bool
 	botDirOpen    bool

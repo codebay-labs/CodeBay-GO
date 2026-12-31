@@ -298,9 +298,18 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 				display, handle, agent, avatar string
 				kind                           channels.MemberKind
 				enabled, avatarLoading         bool
-				rev                            uint64
+				lead                           bool
+				state                          channels.MemberState
+				queued                         int
 			}
-			channelRegion(a, func() headerKey {
+			stableChannelRegion(a, func() headerKey {
+				currentChannel, currentMember, currentEditing := a.memberModalEditing(st)
+				rt := channels.MemberRuntime{State: channels.MemberIdle}
+				if currentEditing {
+					if id := a.memberModalTopicID(st, currentChannel); id != "" {
+						rt = a.channelMemberRuntime(currentChannel.ID, id, currentMember.ID)
+					}
+				}
 				return headerKey{
 					display:       st.memModalDisplay,
 					handle:        st.memModalHandle,
@@ -309,9 +318,12 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 					kind:          st.memModalKind,
 					enabled:       st.memModalEnabled,
 					avatarLoading: st.avatarLoading,
-					rev:           st.revision,
+					lead:          currentEditing && currentChannel.LeadMemberID == currentMember.ID,
+					state:         rt.State,
+					queued:        rt.Queued,
 				}
 			}, func() {
+				ch, m, editing := a.memberModalEditing(st)
 				parts := []string{}
 				if name := strings.TrimSpace(st.memModalDisplay); name != "" {
 					parts = append(parts, name)
@@ -2076,9 +2088,8 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 								optID, optErr                                string
 								optAt                                        int64
 								optConfig, optModes                          int
-								biliGen                                      int
 							}
-							channelRegion(a, func() optCardKey {
+							stableChannelRegion(a, func() optCardKey {
 								return optCardKey{
 									remote:         strings.TrimSpace(st.memModalRemote),
 									workDir:        strings.TrimSpace(st.memModalWorkDir),
@@ -2095,7 +2106,6 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 									optAt:          st.memberOptions.catalog.At,
 									optConfig:      len(st.memberOptions.catalog.Config),
 									optModes:       len(st.memberOptions.catalog.Modes),
-									biliGen:        a.biliGen,
 								}
 							}, func() {
 								a.memberOptionsSection(st, modalW)

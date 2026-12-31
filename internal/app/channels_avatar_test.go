@@ -65,6 +65,10 @@ func TestMemberAvatarPicker(tst *testing.T) {
 	edit(saved)
 	tt.Frame()
 	click("更换头像")
+	// A delayed channel snapshot must not remount the avatar popover.
+	st.revision++
+	a.notifyChannelsUI()
+	tt.Frame()
 	click("使用默认")
 	click("保存更新")
 	saved, err = h.store.GetMember(m.ID)

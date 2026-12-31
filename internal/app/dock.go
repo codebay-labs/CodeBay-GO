@@ -1043,12 +1043,12 @@ func (a *App) fileRowsView(project projects.Project, data *panelData) {
 	if a.pickSt().open {
 		a.ensureFullFiles(project, data)
 		if data.files == nil {
-			ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(6))
+			a.explorerRootLoading()
 			return
 		}
 	}
 	if data.loading && !data.loaded {
-		ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(11), s.TextColor(p.Faint), s.Padding(6))
+		a.explorerRootLoading()
 		return
 	}
 	if data.err != "" && len(data.lazy[""]) == 0 && data.files == nil {
@@ -1180,7 +1180,20 @@ func (a *App) fileLazyRowsView(project projects.Project, data *panelData, prefix
 	a.ensureLazyDir(project, data, prefix)
 	entries := data.lazy[prefix]
 	if entries == nil {
-		ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(11), s.TextColor(a.palette.Faint), s.Padding(6))
+		// An expanded directory shows its own status on its existing row.
+		// Only the project root has no parent row available.
+		if prefix == "" {
+			watchUI(func() *hostFailure { return data.lazyErrors[prefix] }, func(err *hostFailure) {
+				if err != nil {
+					ui.Row().Style(s.Padding(10), s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text(t("读取失败", "Read failed")).Style(s.FontSize(metaFont), s.TextColor(a.palette.Muted)).Tooltip(err.diagnostic)
+						ui.Button(t("重试", "Retry")).OnClick(func() { a.fetchLazyDir(project, data, prefix) })
+					})
+				} else {
+					a.explorerRootLoading()
+				}
+			})
+		}
 		return
 	}
 	var folders []fileFolder
@@ -1247,6 +1260,9 @@ func (a *App) fileTreeLevel(project projects.Project, folders []fileFolder, file
 					ui.Text(branch).Style(s.Font(homeMonoFont), s.FontSize(badgeFont), s.TextColor(faintColor), s.MaxWidth(140), s.SingleLine(true), s.Ellipsis("…"))
 				}
 			}
+			if lazy != nil && opened {
+				a.explorerFolderLoadStatus(project, lazy, entry.dir, faintColor)
+			}
 		})
 		if !a.pickSt().open {
 			row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(m, project, entry.dir, true) })
@@ -1256,8 +1272,14 @@ func (a *App) fileTreeLevel(project projects.Project, folders []fileFolder, file
 				a.openDirs = map[string]bool{}
 			}
 			a.openDirs[entry.dir] = !opened
-			if lazy != nil && !opened {
-				a.ensureLazyDir(project, lazy, entry.dir)
+			if lazy != nil {
+				if opened {
+					lazy.cancelLazyDirs(entry.dir, false)
+				} else if lazy.lazyErrors[entry.dir] != nil {
+					a.fetchLazyDir(project, lazy, entry.dir)
+				} else {
+					a.ensureLazyDir(project, lazy, entry.dir)
+				}
 			}
 		})
 		if opened {
@@ -1273,6 +1295,34 @@ func (a *App) fileTreeLevel(project projects.Project, folders []fileFolder, file
 	for _, path := range files {
 		a.fileRow(project, path, left, selected)
 	}
+}
+
+// explorerRootLoading is only used when a first read has no directory row.
+func (a *App) explorerRootLoading() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(36), s.Gap(6), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+		ui.Spinner().Style(s.FontSize(12), s.TextColor(a.palette.Faint), s.NoShrink(true))
+		ui.Text(t("读取中…", "Loading…")).Style(s.FontSize(metaFont), s.TextColor(a.palette.Faint))
+	})
+}
+
+// Mount only the trailing status; the directory row and its siblings keep
+// their height and position while the read is pending.
+func (a *App) explorerFolderLoadStatus(project projects.Project, data *panelData, dir string, faint s.Color) {
+	type state struct {
+		busy bool
+		err  *hostFailure
+	}
+	watchUI(func() state { return state{data.lazyBusy[dir], data.lazyErrors[dir]} }, func(st state) {
+		if st.busy {
+			label := t("读取中…", "Loading…")
+			ui.Spinner().Style(s.FontSize(12), s.TextColor(faint), s.NoShrink(true)).Label(label).Tooltip(label)
+		} else if st.err != nil {
+			label := t("读取失败，重试", "Read failed, retry")
+			btn := ui.ButtonBase().Style(s.Width(16), s.Height(16), s.Radius(4), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(a.palette.Hover))).Label(label).Tooltip(label + "\n" + st.err.diagnostic)
+			btn.Children(func() { ui.Icon(Chrome("alert")).Style(s.Width(12), s.Height(12), s.TextColor(a.palette.Red)) })
+			btn.OnClick(func() { a.fetchLazyDir(project, data, dir) })
+		}
+	})
 }
 
 // explorerFile identifies the source of a drag from the project tree.

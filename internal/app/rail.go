@@ -686,6 +686,9 @@ func (a *App) modeActions() {
 		}
 		a.headerButton("fold-all", t("折叠全部", "Collapse all"), false, func() {
 			a.openDirs = map[string]bool{}
+			if ok {
+				a.panelsFor(project.ID).cancelLazyDirs("", false)
+			}
 		})
 	})
 }

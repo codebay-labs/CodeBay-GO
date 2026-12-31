@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -178,5 +179,68 @@ func TestTurnPoliciesApplySingleTurnAndClear(t *testing.T) {
 	})
 	if rule := service.policyRefusal(sess, editCall); rule != nil {
 		t.Fatalf("turn policy leaked past end of turn: %+v", rule)
+	}
+}
+
+func TestDesignFilePermissionsAndWatchdog(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rules := []policy.Rule{{Remote: "test-host", Deny: policy.CapWrite, DesignOnly: true}, {Remote: "test-host", Deny: policy.CapExec, DesignOnly: true}}
+	sess := &Session{cwd: root, policyHost: "test-host", policies: rules, autoApprove: true, policyHits: map[string]string{}, mcpAttached: true, id: "chan:c:t:design-fixture", project: "ch:c", status: StatusRunning, timeline: acp.NewTimeline()}
+	events := make(chan emitted, 128)
+	svc := newFakeService(events)
+	opts := []acp.PermissionOption{{OptionID: "yes", Kind: "allow_once"}, {OptionID: "no", Kind: "reject_once"}}
+	good := acp.ToolCall{ToolCallID: "good", Title: "File", Kind: "edit", Locations: []acp.ToolLocation{{Path: filepath.Join(root, "sample-repo/.docs/shared/task/demo/index.html")}}, RawInput: json.RawMessage(`{"file_path":"sample-repo/.docs/shared/task/demo/index.html"}`)}
+	if opt, ok := svc.onPermission(context.Background(), sess, acp.PermissionRequest{ToolCall: good, Options: opts}); !ok || opt != "yes" {
+		t.Fatalf("valid design file rejected: %q %v", opt, ok)
+	}
+	bad := acp.ToolCall{ToolCallID: "bad", Title: "File", Kind: "edit", Locations: []acp.ToolLocation{{Path: filepath.Join(root, "src/main.js")}}}
+	if opt, ok := svc.onPermission(context.Background(), sess, acp.PermissionRequest{ToolCall: bad, Options: opts}); !ok || opt != "no" {
+		t.Fatalf("business file approved: %q %v", opt, ok)
+	}
+	cmd := acp.ToolCall{Title: "Terminal", Kind: "execute", RawInput: json.RawMessage(`{"command":"python3 -c write()"}`)}
+	if rule := svc.policyRefusal(sess, cmd); rule == nil {
+		t.Fatal("terminal script bypassed design rule")
+	}
+	report := acp.ToolCall{Title: "mcp__codebay-channel__task_report", Kind: "other", RawInput: json.RawMessage(`{"id":42,"status":"complete","text":"prototype ready"}`)}
+	report.Kind = "execute"
+	if rule := svc.policyRefusal(sess, report); rule != nil {
+		t.Fatalf("channel handoff blocked: %+v", rule)
+	}
+	if rule := checkToolPolicy(rules, "test-host", root, good, false); rule != nil {
+		t.Fatalf("watchdog gate rejected same valid path: %+v", rule)
+	}
+	// The real unasked-tool watchdog must not cancel a valid prototype.
+	svc.onUpdate(sess, mustUpdate(t, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "watch-design", "title": "File", "kind": "edit", "status": "pending", "locations": []map[string]string{{"path": "sample-repo/.docs/shared/task/demo/index.html"}}}))
+	if _, hit := sess.policyHits["watch-design"]; hit {
+		t.Fatal("watchdog refused valid prototype")
+	}
+	svc.onUpdate(sess, mustUpdate(t, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "watch-design", "locations": []map[string]string{{"path": "sample-repo/src/main.go"}}}))
+	if _, hit := sess.policyHits["watch-design"]; !hit {
+		t.Fatal("watchdog missed second forbidden path in tool update")
+	}
+	// Enabling automatic approval uses the same scoped gate for pending File calls.
+	svc.sessions[sess.id] = sess
+	validPending := &pendingPermission{request: acp.PermissionRequest{ToolCall: good, Options: opts}, answer: make(chan string, 1)}
+	sess.requests = []*pendingPermission{validPending}
+	if _, err := svc.SetAutoApprove(context.Background(), mustJSON(t, AutoApproveParams{ID: sess.id, Enabled: true})); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-validPending.answer; got != "yes" {
+		t.Fatalf("pending valid File approval = %q", got)
+	}
+	sess.turnPolicies = []policy.Rule{{Remote: "test-host", Deny: policy.CapWrite, Why: "turn read only"}}
+	blockedPending := &pendingPermission{request: acp.PermissionRequest{ToolCall: good, Options: opts}, answer: make(chan string, 1)}
+	sess.requests = []*pendingPermission{blockedPending}
+	if _, err := svc.SetAutoApprove(context.Background(), mustJSON(t, AutoApproveParams{ID: sess.id, Enabled: true})); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-blockedPending.answer; got != "" {
+		t.Fatalf("pending turn denial bypassed: %q", got)
+	}
+	if rule := svc.policyRefusal(sess, good); rule == nil || rule.Why != "turn read only" {
+		t.Fatalf("turn prohibition lost: %+v", rule)
 	}
 }

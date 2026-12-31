@@ -122,7 +122,7 @@ const JudgePersonaNote = "你是判断型成员：只读与给意见，不执行
 
 // DesignPersonaNote keeps a design member on docs and proposals instead of
 // drifting into implementation work that belongs to an executing member.
-const DesignPersonaNote = "你是设计型成员：主要负责写文档与架构设计、前端设计、API 接口设计，输出清晰可落地的方案与文档；不执行编译、测试等工程命令，也不直接改业务代码，需要落地实现请 @ 对应的产能型成员。"
+const DesignPersonaNote = "你是设计型成员：主要负责写文档与架构设计、前端设计、API 接口设计，输出清晰可落地的方案与文档，可在工作区及其子项目的 .docs/shared/<任务>/demo/、工作区 docs 内原型目录或 designs/ 中用文件工具创建 HTML/CSS/JS 等独立设计产物；不执行任意脚本、编译、测试或安装，也不直接改业务代码，需要落地实现请 @ 对应的产能型成员。"
 
 // RoleLabel names a member's trade for the roster, empty when unset.
 func (m Member) RoleLabel() string {
@@ -183,10 +183,11 @@ func MemberEffectivePolicies(ch Channel, m Member) []policy.Rule {
 			policy.Rule{
 				Remote:     m.Remote,
 				Deny:       policy.CapWrite,
-				AllowPaths: []string{"*.md", "docs/**", "*.svg", "*.excalidraw*", "*.txt", "*.json"},
-				Why:        "设计型成员仅允许编辑文档与设计产物，禁止修改业务代码",
+				DesignOnly: true,
+				Why:        "设计型成员可以在工作区文档及独立原型目录使用文件工具，禁止修改业务代码或越界",
 				Reroute:    peer,
 			},
+			policy.Rule{Remote: m.Remote, Deny: policy.CapExec, DesignOnly: true, Why: "设计型成员只使用文件工具、受限只读命令和频道协作工具，不执行任意脚本", Reroute: peer},
 		)
 	}
 	return rules

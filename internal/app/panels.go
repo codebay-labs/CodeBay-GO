@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
+
+type lazyDirRequest struct{ cancel context.CancelFunc }
 
 // panelData is what the right dock shows of one project, loaded off the main
 // thread and cached until the project changes.
@@ -39,6 +42,8 @@ type panelData struct {
 	// whole tree. nil means "not fetched yet", empty means "read as empty".
 	lazy           map[string][]files.Entry
 	lazyBusy       map[string]bool
+	lazyRequests   map[string]*lazyDirRequest
+	lazyErrors     map[string]*hostFailure
 	lazyGeneration uint64
 	// fullBusy guards the single whole-tree fetch the picker and @ mentions
 	// need, which match across every folder at once.
@@ -116,6 +121,7 @@ func (a *App) ensurePanels(project projects.Project) {
 						}
 						stale := data.stale
 						generation := data.lazyGeneration
+						data.cancelLazyDirs("", true)
 						*data = result
 						data.stale = stale
 						data.lazyGeneration = generation
@@ -154,6 +160,9 @@ func (a *App) ensurePanels(project projects.Project) {
 		// One level at a time for both local and remote projects: large
 		// multi-repo workspaces never get truncated and empty dirs stay visible.
 		if entries, err := filesService.ListDir(ctx, project.Path, ""); err == nil {
+			if entries == nil {
+				entries = []files.Entry{}
+			}
 			result.lazy = map[string][]files.Entry{"": entries}
 			a.post(func() {
 				if a.panels[project.ID] != data || !data.loading {
@@ -162,6 +171,7 @@ func (a *App) ensurePanels(project projects.Project) {
 				if data.lazy == nil {
 					data.lazy = map[string][]files.Entry{}
 				}
+				data.cancelLazyDirs("", true)
 				data.lazy[""] = entries
 				data.loaded = true
 				data.lazyGeneration++
@@ -279,6 +289,7 @@ func (a *App) ensurePanels(project projects.Project) {
 			result.fullVersion = data.fullVersion
 			result.fullBusy = data.fullBusy
 			result.fullRetryAt = data.fullRetryAt
+			data.cancelLazyDirs("", true)
 			*data = *result
 			for dir := range data.lazy {
 				if dir != "" {
@@ -324,28 +335,57 @@ func (a *App) refreshRemoteExplorer(project projects.Project) {
 // ensureLazyDir fetches one directory level once, when a folder opens.
 // Remote folders hydrate from remoteCache immediately while revalidating.
 func (a *App) ensureLazyDir(project projects.Project, data *panelData, dir string) {
-	if data.lazy[dir] != nil || data.lazyBusy[dir] {
+	if data.lazy[dir] != nil || data.lazyBusy[dir] || data.lazyErrors[dir] != nil {
 		return
 	}
 
 	a.fetchLazyDir(project, data, dir)
 }
 
+// cancelLazyDirs cancels only outstanding reads in the collapsed subtree. A
+// request identity prevents a late response from replacing its next retry.
+func (data *panelData) cancelLazyDirs(prefix string, includeRoot bool) {
+	for dir, req := range data.lazyRequests {
+		if dir == "" && !includeRoot {
+			continue
+		}
+		if prefix == "" || dir == prefix || strings.HasPrefix(dir, prefix+"/") {
+			req.cancel()
+			delete(data.lazyRequests, dir)
+			delete(data.lazyBusy, dir)
+		}
+	}
+}
+
 // fetchLazyDir transfers one level regardless of what is cached, so a refresh
 // can re-ship a level the tree already shows.
 func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string) {
+	if data.lazyBusy[dir] {
+		return
+	}
 	if data.lazyBusy == nil {
 		data.lazyBusy = map[string]bool{}
 	}
+	if data.lazyRequests == nil {
+		data.lazyRequests = map[string]*lazyDirRequest{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	req := &lazyDirRequest{cancel: cancel}
 	generation := data.lazyGeneration
 	data.lazyBusy[dir] = true
+	data.lazyRequests[dir] = req
+	delete(data.lazyErrors, dir)
+	current := func() bool {
+		return generation == data.lazyGeneration && a.panels[project.ID] == data && data.lazyRequests[dir] == req
+	}
 	go func() {
+		defer cancel()
 		if project.Remote != "" && dir != "" {
 			if raw, ok := a.remoteCache.Get("dir", project.ID+":"+dir); ok {
 				var cached []files.Entry
-				if json.Unmarshal([]byte(raw), &cached) == nil {
+				if json.Unmarshal([]byte(raw), &cached) == nil && cached != nil {
 					a.post(func() {
-						if generation == data.lazyGeneration && a.panels[project.ID] == data && data.lazy[dir] == nil {
+						if current() && data.lazy[dir] == nil {
 							if data.lazy == nil {
 								data.lazy = map[string][]files.Entry{}
 							}
@@ -355,32 +395,46 @@ func (a *App) fetchLazyDir(project projects.Project, data *panelData, dir string
 				}
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		entries, err := a.filesForProject(project).ListDir(ctx, project.Path, dir)
-		if err != nil {
-			entries = nil
-		} else if project.Remote != "" {
+		var entries []files.Entry
+		err := ctx.Err()
+		if err == nil {
+			entries, err = a.filesForProject(project).ListDir(ctx, project.Path, dir)
+		}
+		if err == nil && entries == nil {
+			entries = []files.Entry{}
+		}
+		var cached string
+		if err == nil && project.Remote != "" {
 			if raw, mErr := json.Marshal(entries); mErr == nil {
-				a.remoteCache.Put("dir", project.ID+":"+dir, string(raw))
+				cached = string(raw)
 			}
 		}
+		// A cancelled or superseded request must not overwrite the next attempt's cache.
 		a.post(func() {
-			// A panel refresh replaces both maps while a request can still be in flight.
-			if generation != data.lazyGeneration || a.panels[project.ID] != data {
+			if !current() {
 				return
 			}
 			delete(data.lazyBusy, dir)
+			delete(data.lazyRequests, dir)
+			if err != nil {
+				if data.lazyErrors == nil {
+					data.lazyErrors = map[string]*hostFailure{}
+				}
+				data.lazyErrors[dir] = hostFailureFromError(err)
+				return
+			}
+			if entries == nil {
+				entries = []files.Entry{}
+			}
 			if data.lazy == nil {
 				data.lazy = map[string][]files.Entry{}
 			}
-			if entries == nil {
-				if data.lazy[dir] != nil {
-					return
-				}
-				entries = []files.Entry{}
-			}
 			data.lazy[dir] = entries
+			// Enqueue accepted cache writes in UI order; the production cache
+			// persists them asynchronously and does not perform IPC here.
+			if cached != "" {
+				a.remoteCache.Put("dir", project.ID+":"+dir, cached)
+			}
 		})
 	}()
 }

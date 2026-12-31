@@ -1091,6 +1091,46 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 	// advance, so a forbidden call already on its way is cut off here. Replay is
 	// history, not a call to stop.
 	watch := u.SessionUpdate == "tool_call" && !replaying
+	watchCall := acp.ToolCall{ToolCallID: u.ToolCallID, Title: u.Title, Kind: u.Kind, RawInput: u.RawInput, Locations: u.Locations}
+	// File tools can reveal additional locations or diff paths in a later
+	// update. Recheck accumulated metadata for the generated design guard.
+	designWatch := false
+	if !replaying && (u.SessionUpdate == "tool_call" || u.SessionUpdate == "tool_call_update") {
+		for _, rules := range [][]policy.Rule{sess.policies, sess.turnPolicies} {
+			for _, r := range rules {
+				if r.DesignOnly && r.AppliesTo(sess.policyHost) {
+					designWatch = true
+					break
+				}
+			}
+		}
+	}
+	if designWatch {
+		for _, change := range changes {
+			if change.Index < 0 || change.Index >= len(sess.timeline.Entries) {
+				continue
+			}
+			tool := sess.timeline.Entries[change.Index].Tool
+			if tool == nil || tool.ID != u.ToolCallID {
+				continue
+			}
+			if _, denied := sess.policyHits[tool.ID]; denied {
+				watch = false
+				break
+			}
+			if u.SessionUpdate == "tool_call_update" && (len(u.Locations) > 0 || len(u.RawInput) > 0 || len(tool.Diffs) > 0) && (tool.Kind == "edit" || tool.Kind == "write" || tool.Kind == "create" || tool.Kind == "delete") {
+				watch = true
+			}
+			if watch {
+				watchCall.Title, watchCall.Kind = tool.Title, tool.Kind
+				watchCall.Locations = nil
+				for _, p := range tool.Locations {
+					watchCall.Locations = append(watchCall.Locations, acp.ToolLocation{Path: p})
+				}
+			}
+			break
+		}
+	}
 	type out struct {
 		index   int
 		entry   acp.Entry
@@ -1121,9 +1161,7 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 		}
 	}
 	if watch {
-		tc := acp.ToolCall{
-			ToolCallID: u.ToolCallID, Title: u.Title, Kind: u.Kind, RawInput: u.RawInput, Locations: u.Locations,
-		}
+		tc := watchCall
 		if rule := s.policyRefusal(sess, tc); rule != nil {
 			s.reportPolicy(sess, tc, rule, true)
 			s.cancelForSteer(sess)
@@ -1299,8 +1337,13 @@ func (s *Service) policyRefusal(sess *Session, tc acp.ToolCall) *policy.Rule {
 		rules = append(rules, sess.turnPolicies...)
 		rules = append(rules, sess.policies...)
 	}
-	host := sess.policyHost
+	host, cwd := sess.policyHost, sess.cwd
+	trustedMCP := sess.mcpAttached && isBuiltInChannelMCPTool(tc)
 	sess.mu.Unlock()
+	return checkToolPolicy(rules, host, cwd, tc, trustedMCP)
+}
+
+func checkToolPolicy(rules []policy.Rule, host, cwd string, tc acp.ToolCall, trustedMCP bool) *policy.Rule {
 	if len(rules) == 0 {
 		return nil
 	}
@@ -1310,8 +1353,7 @@ func (s *Service) policyRefusal(sess *Session, tc acp.ToolCall) *policy.Rule {
 			paths = append(paths, loc.Path)
 		}
 	}
-	caps, text := policy.ClassifyTool(tc.Title, tc.Kind, tc.RawInput, paths)
-	return policy.CheckPaths(rules, host, caps, text, paths)
+	return policy.CheckScopedTool(rules, host, cwd, tc.Title, tc.Kind, tc.RawInput, paths, trustedMCP)
 }
 
 // reportPolicy tells the window once per tool call. The reason and the reroute
@@ -2111,10 +2153,10 @@ func (s *Service) SetAutoApprove(_ context.Context, raw json.RawMessage) (any, e
 					keep = append(keep, item)
 					continue
 				}
-				if len(sess.policies) > 0 {
+				if len(sess.policies) > 0 || len(sess.turnPolicies) > 0 {
 					tc := item.request.ToolCall
-					caps, text := policy.Classify(tc.Title, tc.Kind, tc.RawInput)
-					if policy.Check(sess.policies, sess.policyHost, caps, text) != nil {
+					rules := append(append([]policy.Rule(nil), sess.turnPolicies...), sess.policies...)
+					if checkToolPolicy(rules, sess.policyHost, sess.cwd, tc, sess.mcpAttached && isBuiltInChannelMCPTool(tc)) != nil {
 						id = ""
 					}
 				}

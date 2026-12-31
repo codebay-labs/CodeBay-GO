@@ -204,3 +204,24 @@ func TestATieAsksTheOwner(t *testing.T) {
 		t.Fatalf("the question must name the choices: %s", route.Ask)
 	}
 }
+
+func TestDesignMemberArtifactScope(t *testing.T) {
+	root := t.TempDir()
+	m := Member{ID: "design", Kind: MemberDesign, Remote: "fixture"}
+	ch := Channel{Members: []Member{m, {ID: "dev", Kind: MemberExec, Handle: "dev", Enabled: true}}}
+	path := "repo/.docs/shared/task/demo/index.html"
+	rules := MemberEffectivePolicies(ch, m)
+	if rule := policy.CheckScopedTool(rules, m.Remote, root, "File", "edit", nil, []string{path}, false); rule != nil {
+		t.Fatalf("generated design rule blocks prototype: %+v", rule)
+	}
+	if rule := policy.CheckScopedTool(rules, m.Remote, root, "File", "edit", nil, []string{"repo/src/app.js"}, false); rule == nil || rule.Reroute != "dev" {
+		t.Fatalf("business source bypassed or reroute lost: %+v", rule)
+	}
+	if rule := policy.CheckScopedTool(rules, m.Remote, root, "shell", "execute", []byte(`{"command":"npm install"}`), nil, false); rule == nil || rule.Deny != policy.CapInstall {
+		t.Fatalf("install prohibition lost: %+v", rule)
+	}
+	ch.Policies = []policy.Rule{{Remote: m.Remote, Deny: policy.CapWrite, Why: "explicit"}}
+	if rule := policy.CheckScopedTool(MemberEffectivePolicies(ch, m), m.Remote, root, "File", "edit", nil, []string{path}, false); rule == nil || rule.Why != "explicit" {
+		t.Fatalf("custom prohibition lost: %+v", rule)
+	}
+}

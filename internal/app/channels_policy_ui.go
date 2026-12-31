@@ -232,7 +232,7 @@ func (a *App) channelPolicyRow(ch channels.Channel, rule policy.Rule, editable b
 		case policy.CapInstall:
 			action = t("禁止安装依赖或工具链", "No dependency or toolchain installs")
 		default:
-			action = t("禁止 ", "No ") + rule.Deny.Label()
+			action = t("禁止 ", "No ") + rule.DeniedLabel()
 		}
 		ui.Text(action).Style(s.FontSize(11.5), s.TextColor(p.Ink), s.Width(s.Fill))
 		if rule.Match != "" {

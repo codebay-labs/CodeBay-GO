@@ -81,7 +81,7 @@ func (a *App) applyPolicyEvent(chID, topicID, memID string, e acpservice.PolicyE
 		what = e.Command
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "🚫 %s 在 %s 上被频道策略拦下：%s", from.Label(), policy.HostLabel(e.Rule.Remote), e.Rule.Deny.Label())
+	fmt.Fprintf(&b, "🚫 %s 在 %s 上被频道策略拦下：%s", from.Label(), policy.HostLabel(e.Rule.Remote), e.Rule.DeniedLabel())
 	if what != "" {
 		fmt.Fprintf(&b, "\n拦下的操作：%s", oneLine(what, 160))
 	}

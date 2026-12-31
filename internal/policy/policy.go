@@ -76,6 +76,7 @@ type Rule struct {
 	// AllowPaths optionally exempts CapWrite calls when every touched path
 	// matches one of these glob patterns (e.g. "*.md", "docs/**").
 	AllowPaths []string `json:"allow_paths,omitempty"`
+	DesignOnly bool     `json:"design_only,omitempty"`
 	Why        string   `json:"why,omitempty"`
 	Reroute    string   `json:"reroute,omitempty"`
 	CreatedAt  int64    `json:"created_at,omitempty"`
@@ -106,6 +107,14 @@ func (r Rule) DeniesPaths(caps []Capability, text string, paths []string) bool {
 		}
 	}
 	if !matched {
+		return false
+	}
+	if r.DesignOnly && r.Deny == CapWrite && len(paths) > 0 {
+		for _, p := range paths {
+			if !designArtifactPath(filepath.ToSlash(p)) {
+				return true
+			}
+		}
 		return false
 	}
 	if r.Deny == CapWrite && len(r.AllowPaths) > 0 && len(paths) > 0 {
@@ -181,7 +190,7 @@ func (r Rule) Note() string {
 	b.WriteString("- ")
 	b.WriteString(HostLabel(r.Remote))
 	b.WriteString("：禁止")
-	b.WriteString(r.Deny.Label())
+	b.WriteString(r.DeniedLabel())
 	if r.Match != "" {
 		b.WriteString("（涉及「")
 		b.WriteString(r.Match)
@@ -215,12 +224,25 @@ func Notes(rules []Rule, host string) string {
 	return "[本机绝对禁止 / Hard prohibitions on this machine]\n" + strings.Join(lines, "\n")
 }
 
+// DeniedLabel describes the precise prohibition, including bounded role exceptions.
+func (r Rule) DeniedLabel() string {
+	if r.DesignOnly {
+		switch r.Deny {
+		case CapWrite:
+			return "修改允许的工作区文档与独立设计产物以外的文件"
+		case CapExec:
+			return "执行任意脚本或未经允许的命令"
+		}
+	}
+	return r.Deny.Label()
+}
+
 // Denial is what the daemon answers a forbidden tool call with. ACP's permission
 // reply carries only an option id, so the reason reaches the agent through the
 // turn's prompt (Notes) and the topic, not through this string; it is kept for
 // logs and the topic's own record.
 func (r Rule) Denial() string {
-	return "频道策略禁止：" + r.Deny.Label() + "（" + HostLabel(r.Remote) + "）"
+	return "频道策略禁止：" + r.DeniedLabel() + "（" + HostLabel(r.Remote) + "）"
 }
 
 // buildWords and installWords are the coarse signals a command carries. They are

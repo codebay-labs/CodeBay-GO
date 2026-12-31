@@ -166,7 +166,7 @@ func joinReasons(reasons []string, blocked []Blocked) string {
 func blockedReason(blocked []Blocked) string {
 	var parts []string
 	for _, b := range blocked {
-		s := b.Member.Label() + " 被禁止" + b.Rule.Deny.Label()
+		s := b.Member.Label() + " 被禁止" + b.Rule.DeniedLabel()
 		if why := strings.TrimSpace(b.Rule.Why); why != "" {
 			s += "（" + why + "）"
 		}

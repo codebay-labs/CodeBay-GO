@@ -313,7 +313,7 @@ func (s *Server) dispatchBinary(dc *desktopConn, raw []byte) {
 	case <-ps.done:
 	default:
 		// Absorb brief bursts without permanently blocking other multiplexed streams.
-		timer := time.NewTimer(500 * time.Millisecond)
+		timer := time.NewTimer(streamBurstTimeout)
 		defer timer.Stop()
 		select {
 		case ps.out <- payload:

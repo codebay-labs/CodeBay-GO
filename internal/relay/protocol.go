@@ -14,6 +14,8 @@ const TunnelProtocolVersion = 2
 const (
 	// MaxStreamFrameBytes bounds one opaque binary frame in either direction.
 	MaxStreamFrameBytes = 64 << 10
+	// Both directions share a bounded grace period for a temporarily full queue.
+	streamBurstTimeout = 500 * time.Millisecond
 	// StreamLifetime bounds one phone tunnel stream, including TLS handshake.
 	StreamLifetime = 120 * time.Second
 )

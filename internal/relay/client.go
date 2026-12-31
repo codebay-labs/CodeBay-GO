@@ -355,7 +355,17 @@ func (s *tunnelStream) deliver(payload []byte) {
 	case s.in <- payload:
 	case <-s.closed:
 	default:
-		s.closeLocal()
+		// TLS and nested WebSocket readers can briefly lag a burst of frames.
+		// Apply the same bounded backpressure as relay-to-phone delivery;
+		// closing immediately here truncates an otherwise healthy request.
+		timer := time.NewTimer(streamBurstTimeout)
+		defer timer.Stop()
+		select {
+		case s.in <- payload:
+		case <-s.closed:
+		case <-timer.C:
+			s.closeLocal()
+		}
 	}
 }
 

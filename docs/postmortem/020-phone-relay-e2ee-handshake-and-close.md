@@ -46,3 +46,7 @@ ps.drainAndClose()
 中继队列满时最多等待 500 毫秒腾出空间，避免长期阻塞同一桌面的其他流。桌面每 15 秒发出 Ping，45 秒未收到 Pong 则重新连接，成功注册后重置退避。Android 对中继只读传输失败补试一次，证书错误和写入不重试。
 
 `TestRelayBurstDoesNotDropPendingResponse` 覆盖满队列短暂阻塞，`relayRecoversOneInterruptedReadAndNeverRetriesSend` 覆盖只读恢复和写入不重放。中继端队列修复需要更新自建服务器。
+
+## 后续排查：桌面方向短暂队列拥塞（2026-12-31）
+
+发布前 macOS CI（52895612827）在 384 KiB 内层 WebSocket 请求中偶发收到正常关闭帧、未收到任何响应。桌面侧 `tunnelStream.deliver` 的入站队列满时立即关闭连接，与此前已修复的手机侧队列问题对称；内层 WebSocket 的 TLS 分帧可短暂堆满队列。新增 `TestTunnelBurstDoesNotDropPendingRequest` 以容量 1 的队列确定性复现，修复前失败。双向共享最长 500ms 的有界排队等待，消费者恢复后继续完整有序传输；持续阻塞仍关闭，避免影响其他复用流。

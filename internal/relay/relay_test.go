@@ -586,3 +586,30 @@ func TestRelayBurstDoesNotDropPendingResponse(t *testing.T) {
 		t.Fatal("response stalled")
 	}
 }
+
+func TestTunnelBurstDoesNotDropPendingRequest(t *testing.T) {
+	sc := &tunnelStream{
+		in: make(chan []byte, 1), closed: make(chan struct{}),
+		remove: func(uint64) {}, sendClose: func(uint64) {},
+	}
+	sc.in <- []byte("first")
+	first := make(chan []byte, 1)
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		first <- <-sc.in
+	}()
+	sc.deliver([]byte("last"))
+	if got := <-first; string(got) != "first" {
+		t.Fatalf("first request frame = %q", got)
+	}
+	select {
+	case <-sc.closed:
+		t.Fatal("brief backpressure closed the desktop stream")
+	case got := <-sc.in:
+		if string(got) != "last" {
+			t.Fatalf("last request frame = %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request frame lost")
+	}
+}

@@ -14,8 +14,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"github.com/codebay-labs/codebay-go/internal/lsp"
-
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -293,7 +291,7 @@ func (a *App) writeTab(tab *readerTab, text string, version uint64) {
 				a.readerDirtyAt = time.Time{}
 			}
 			if tab.lspOpen && tab.lspWorkspace != nil {
-				client, uri := tab.lspWorkspace.client, tab.lspURI
+				client, uri := tab.languageClient(), tab.lspURI
 				go func() { _ = client.DidSave(uri) }()
 			}
 			if a.blame != nil && a.blame.tab == tab {
@@ -884,7 +882,7 @@ func (a *App) readerLanguageStatusView(tab *readerTab) {
 		return
 	}
 	abs := a.readerTabAbsPath(tab)
-	spec := lsp.SpecForPath(abs)
+	spec, languageID := readerLanguage(abs)
 	hint := a.lspHint
 	if spec == nil && hint == "" {
 		return
@@ -900,7 +898,7 @@ func (a *App) readerLanguageStatusView(tab *readerTab) {
 	}
 	p := a.palette
 	if spec != nil {
-		if language := languageDisplayName(lsp.LanguageIDForPath(abs)); language != "" {
+		if language := languageDisplayName(languageID); language != "" {
 			ui.Text(language).Style(s.FontSize(10), s.TextColor(p.Muted))
 		}
 		if name := a.lspServerName(tab); name != "" && (tab.lspOpen || tab.lspStarting) {

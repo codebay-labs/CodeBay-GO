@@ -2,13 +2,13 @@ package app
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/base64"
 	"fmt"
 	"image"
 	"image/jpeg"
 	_ "image/png"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,12 +130,12 @@ func (a *App) memberCircleMark(m channels.Member, size float32, ink s.Color) {
 const avatarSide = 160
 
 // Persist only a small square thumbnail, without source metadata or paths.
-func readMemberPhoto(path string) (string, error) {
-	f, err := os.Open(path)
+func (a *App) readMemberPhoto(path string) (string, error) {
+	data, err := a.readBytes(context.Background(), "", path, 64<<20)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	f := bytes.NewReader(data)
 	cfg, _, err := image.DecodeConfig(f)
 	if err != nil {
 		return "", err
@@ -193,7 +193,7 @@ func (a *App) pickAvatarPhoto(parent *mygo.Window, title string, done func(strin
 		paths, err := mygo.Dialog.Open(opts)
 		var key string
 		if err == nil && len(paths) > 0 {
-			key, err = readMemberPhoto(paths[0])
+			key, err = a.readMemberPhoto(paths[0])
 		}
 		a.post(func() {
 			done(key, err)

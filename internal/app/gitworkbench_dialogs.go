@@ -12,9 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // ==================== 1. IDEA Push Commits Dialog (⌘⇧K) ====================
@@ -27,7 +25,7 @@ type wbPushEntry struct {
 	localBranch       string
 	targetBranch      string
 	isNewRemoteBranch bool
-	commits           []gitlog.Commit
+	commits           []protocol.GitCommit
 	loading           bool
 	err               string
 }
@@ -37,7 +35,7 @@ type wbPushDialog struct {
 	entries         []*wbPushEntry
 	activeIndex     int
 	selectedCommit  int
-	commitFiles     map[string][]gitread.CommitFile // key: repoKey+"\x00"+hash
+	commitFiles     map[string][]protocol.GitCommitFile // key: repoKey+"\x00"+hash
 	commitFilesBusy map[string]bool
 	pushTags        bool
 	forceWithLease  bool
@@ -61,7 +59,7 @@ func (a *App) openWBPushModal(preselectRepoKeys []string) {
 	}
 	dlg := &wbPushDialog{
 		open:            true,
-		commitFiles:     map[string][]gitread.CommitFile{},
+		commitFiles:     map[string][]protocol.GitCommitFile{},
 		commitFilesBusy: map[string]bool{},
 	}
 	for _, repo := range st.repos {
@@ -122,26 +120,21 @@ func (a *App) openWBPushModal(preselectRepoKeys []string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		logReader, logErr := a.gitLog()
-		gitReader, _ := a.gitReader()
 		var wg sync.WaitGroup
 		for _, entry := range dlg.entries {
 			wg.Add(1)
 			go func(e *wbPushEntry) {
 				defer wg.Done()
-				var commits []gitlog.Commit
+				gateway := a.gitForProject(e.repo.project)
+				var commits []protocol.GitCommit
 				var errStr string
-				if logErr != nil {
-					errStr = logErr.Error()
-				} else {
-					var err error
-					commits, err = logReader.Unpushed(ctx, e.repo.root, e.repo.upstream, 100)
-					if err != nil {
-						errStr = err.Error()
-					}
+				var err error
+				commits, err = gateway.Unpushed(ctx, e.repo.root, e.repo.upstream, 100)
+				if err != nil {
+					errStr = err.Error()
 				}
 				var remoteNames []string
-				if rems, rerr := gitReader.Remotes(ctx, e.repo.root); rerr == nil && len(rems) > 0 {
+				if rems, rerr := gateway.Remotes(ctx, e.repo.root); rerr == nil && len(rems) > 0 {
 					for _, rm := range rems {
 						remoteNames = append(remoteNames, rm.Name)
 					}
@@ -183,11 +176,7 @@ func (a *App) wbPushLoadCommitFiles(dlg *wbPushDialog, entry *wbPushEntry, hash 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		var files []gitread.CommitFile
-		if err == nil {
-			files, _ = reader.CommitFiles(ctx, root, hash)
-		}
+		files, _ := a.gitForProject(entry.repo.project).CommitFiles(ctx, root, hash)
 		a.post(func() {
 			if a.workbench != st || st.push != dlg {
 				return
@@ -484,42 +473,37 @@ func (a *App) wbExecutePush(dlg *wbPushDialog) {
 
 	go func() {
 		defer cancel()
-		writer, err := a.gitWriter()
 		var okNames []string
 		var failNames []string
 		var firstErr error
 		doneCount := 0
-		if err != nil {
-			firstErr = err
-		} else {
-			for _, e := range targets {
-				if ctx.Err() != nil {
-					break
-				}
-				name := e.repo.displayName()
-				a.updateBgTask(taskID, name, doneCount, total, fmt.Sprintf("[%s] %s", name, t("开始推送…", "Pushing…")))
-				opt := gitwrite.PushOptions{
-					Remote:         strings.TrimSpace(e.remote),
-					Branch:         strings.TrimSpace(e.localBranch),
-					TargetBranch:   strings.TrimSpace(e.targetBranch),
-					SetUpstream:    e.isNewRemoteBranch,
-					ForceWithLease: force,
-					Tags:           pushTags,
-				}
-				if _, perr := writer.Push(ctx, e.repo.root, opt); perr != nil {
-					failNames = append(failNames, e.repo.displayName())
-					if firstErr == nil {
-						firstErr = perr
-					}
-					doneCount++
-					a.updateBgTask(taskID, name, doneCount, total, fmt.Sprintf("[%s] ✗ %s", name, wbNetworkError(perr)))
-					continue
-				}
-				pushed := fmt.Sprintf("%s→%s/%s", name, opt.Remote, opt.TargetBranch)
-				okNames = append(okNames, pushed)
-				doneCount++
-				a.updateBgTask(taskID, pushed, doneCount, total, fmt.Sprintf("[%s] ✓ %s", name, pushed))
+		for _, e := range targets {
+			if ctx.Err() != nil {
+				break
 			}
+			name := e.repo.displayName()
+			a.updateBgTask(taskID, name, doneCount, total, fmt.Sprintf("[%s] %s", name, t("开始推送…", "Pushing…")))
+			opt := protocol.GitPushOptions{
+				Remote:         strings.TrimSpace(e.remote),
+				Branch:         strings.TrimSpace(e.localBranch),
+				TargetBranch:   strings.TrimSpace(e.targetBranch),
+				SetUpstream:    e.isNewRemoteBranch,
+				ForceWithLease: force,
+				Tags:           pushTags,
+			}
+			if _, perr := a.gitForProject(e.repo.project).Push(ctx, e.repo.root, opt); perr != nil {
+				failNames = append(failNames, e.repo.displayName())
+				if firstErr == nil {
+					firstErr = perr
+				}
+				doneCount++
+				a.updateBgTask(taskID, name, doneCount, total, fmt.Sprintf("[%s] ✗ %s", name, wbNetworkError(perr)))
+				continue
+			}
+			pushed := fmt.Sprintf("%s→%s/%s", name, opt.Remote, opt.TargetBranch)
+			okNames = append(okNames, pushed)
+			doneCount++
+			a.updateBgTask(taskID, pushed, doneCount, total, fmt.Sprintf("[%s] ✓ %s", name, pushed))
 		}
 		canceled := ctx.Err() == context.Canceled
 		status := bgTaskDone
@@ -893,7 +877,6 @@ func (a *App) wbExecuteUpdate(dlg *wbUpdateDialog) {
 
 	go func() {
 		defer cancel()
-		writer, werr := a.gitWriter()
 		var okNames, failNames []string
 		var firstErr error
 		doneCount := 0
@@ -915,14 +898,10 @@ func (a *App) wbExecuteUpdate(dlg *wbUpdateDialog) {
 				a.refreshModel()
 			})
 
-			var out gitwrite.Result
-			perr := werr
-			if perr == nil {
-				out, perr = writer.Pull(ctx, entry.repo.root, gitwrite.PullOptions{
-					Rebase:    rebase,
-					Autostash: autostash,
-				})
-			}
+			out, perr := a.gitForProject(entry.repo.project).Pull(ctx, entry.repo.root, protocol.GitPullOptions{
+				Rebase:    rebase,
+				Autostash: autostash,
+			})
 			if perr != nil {
 				failNames = append(failNames, entry.repo.displayName())
 				if firstErr == nil {
@@ -1453,27 +1432,22 @@ func (a *App) wbCheckoutAllRepos(branchName string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
 		var okN int
 		var failed []string
 		var firstErr error
-		if err != nil {
-			firstErr = err
-		} else {
-			for _, repo := range repos {
-				if repo.branch == branchName || repo.root == "" {
-					okN++
-					continue
-				}
-				if cerr := writer.Checkout(ctx, repo.root, branchName, nil); cerr != nil {
-					failed = append(failed, repo.displayName())
-					if firstErr == nil {
-						firstErr = cerr
-					}
-					continue
-				}
+		for _, repo := range repos {
+			if repo.branch == branchName || repo.root == "" {
 				okN++
+				continue
 			}
+			if cerr := a.gitForProject(repo.project).Checkout(ctx, repo.root, branchName, nil); cerr != nil {
+				failed = append(failed, repo.displayName())
+				if firstErr == nil {
+					firstErr = cerr
+				}
+				continue
+			}
+			okN++
 		}
 		a.post(func() {
 			if a.workbench != st {
@@ -1584,31 +1558,27 @@ func (a *App) wbCreateBranchInRepos(repos []*wbRepo, name, startPoint string, ch
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
 		var firstErr error
-		if err != nil {
-			firstErr = err
-		} else {
-			for _, repo := range repos {
-				if repo.root == "" {
-					continue
-				}
-				if checkout {
-					var sp *string
-					if startPoint != "" {
-						s := startPoint
-						sp = &s
-					} else {
-						s := "HEAD"
-						sp = &s
-					}
-					if cerr := writer.Checkout(ctx, repo.root, name, sp); cerr != nil && firstErr == nil {
-						firstErr = cerr
-					}
+		for _, repo := range repos {
+			if repo.root == "" {
+				continue
+			}
+			gateway := a.gitForProject(repo.project)
+			if checkout {
+				var sp *string
+				if startPoint != "" {
+					s := startPoint
+					sp = &s
 				} else {
-					if cerr := writer.CreateBranch(ctx, repo.root, name, startPoint); cerr != nil && firstErr == nil {
-						firstErr = cerr
-					}
+					s := "HEAD"
+					sp = &s
+				}
+				if cerr := gateway.Checkout(ctx, repo.root, name, sp); cerr != nil && firstErr == nil {
+					firstErr = cerr
+				}
+			} else {
+				if cerr := gateway.CreateBranch(ctx, repo.root, name, startPoint); cerr != nil && firstErr == nil {
+					firstErr = cerr
 				}
 			}
 		}
@@ -1675,7 +1645,7 @@ func (a *App) wbNewTagModal() {
 				repo, rev, msg := dlg.repo, dlg.revision, strings.TrimSpace(dlg.message)
 				dlg.open = false
 				st.newTag = nil
-				a.wbWrite(repo, t("创建标签失败", "Create tag failed"), func(ctx context.Context, writer *gitwrite.Writer) error {
+				a.wbWrite(repo, t("创建标签失败", "Create tag failed"), func(ctx context.Context, writer *gitGateway) error {
 					_, err := writer.CreateTag(ctx, repo.root, name, rev, msg)
 					return err
 				})
@@ -1700,7 +1670,7 @@ func (a *App) wbNewTagModal() {
 
 type wbRollbackItem struct {
 	repo    *wbRepo
-	change  gitread.FileChange
+	change  protocol.GitFileChange
 	checked bool
 }
 
@@ -1725,7 +1695,7 @@ func (a *App) openWBRollbackModal(singleRepo *wbRepo, singlePath string) {
 		}
 		seen := map[string]bool{}
 		for _, ch := range repo.changes {
-			if ch.Area == gitread.Conflicted {
+			if ch.Area == protocol.GitAreaConflicted {
 				continue
 			}
 			if singlePath != "" && ch.Path != singlePath {
@@ -1824,7 +1794,7 @@ func (a *App) wbExecuteRollback(dlg *wbRollbackDialog) {
 			continue
 		}
 		k := it.repo.key()
-		if it.change.Area == gitread.UntrackedArea {
+		if it.change.Area == protocol.GitAreaUntracked {
 			untrackedByRepo[k] = append(untrackedByRepo[k], it.change.Path)
 		} else {
 			trackedByRepo[k] = append(trackedByRepo[k], it.change.Path)
@@ -1853,7 +1823,7 @@ func (a *App) wbExecuteRollback(dlg *wbRollbackDialog) {
 	dlg.bgTaskID = taskID
 	go func() {
 		defer cancel()
-		writer, err := a.gitWriter()
+		var err error
 		step := 0
 		report := func(repoName string) {
 			step++
@@ -1866,28 +1836,28 @@ func (a *App) wbExecuteRollback(dlg *wbRollbackDialog) {
 				a.notifyProgressToast("wb-rollback", fmt.Sprintf(t("正在清理改动 (%d/%d)…", "Discarding changes (%d/%d)…"), cur, totalSteps), repoName)
 			})
 		}
-		if err == nil {
-			for k, paths := range trackedByRepo {
-				plan, perr := writer.PlanDiscard(ctx, repoByKey[k].project.Path, paths)
-				if perr != nil {
-					err = perr
-					break
-				}
-				if _, aerr := writer.Apply(ctx, plan.Token); aerr != nil {
-					err = aerr
-					break
-				}
-				report(repoByKey[k].displayName())
+		for k, paths := range trackedByRepo {
+			gateway := a.gitForProject(repoByKey[k].project)
+			plan, perr := gateway.PlanDiscard(ctx, repoByKey[k].project.Path, paths)
+			if perr != nil {
+				err = perr
+				break
 			}
+			if _, aerr := gateway.Apply(ctx, plan.Token); aerr != nil {
+				err = aerr
+				break
+			}
+			report(repoByKey[k].displayName())
 		}
 		if err == nil {
 			for k, paths := range untrackedByRepo {
-				plan, perr := writer.PlanCleanUntracked(ctx, repoByKey[k].project.Path, paths)
+				gateway := a.gitForProject(repoByKey[k].project)
+				plan, perr := gateway.PlanCleanUntracked(ctx, repoByKey[k].project.Path, paths)
 				if perr != nil {
 					err = perr
 					break
 				}
-				if _, aerr := writer.Apply(ctx, plan.Token); aerr != nil {
+				if _, aerr := gateway.Apply(ctx, plan.Token); aerr != nil {
 					err = aerr
 					break
 				}
@@ -2008,13 +1978,13 @@ func (a *App) wbStashModal() {
 					return
 				}
 				repo := dlg.repos[dlg.repoIndex]
-				opt := gitwrite.StashPushOptions{
+				opt := protocol.GitStashPushOptions{
 					Message:          strings.TrimSpace(dlg.message),
 					IncludeUntracked: dlg.includeUntracked,
 				}
 				dlg.open = false
 				st.stashDialog = nil
-				a.wbWrite(repo, t("贮藏失败", "Stash failed"), func(ctx context.Context, writer *gitwrite.Writer) error {
+				a.wbWrite(repo, t("贮藏失败", "Stash failed"), func(ctx context.Context, writer *gitGateway) error {
 					_, err := writer.StashPushWith(ctx, repo.root, opt)
 					return err
 				})
@@ -2099,13 +2069,13 @@ func (a *App) wbStashView() {
 									ui.Text(s.Ref).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Brand))
 									ui.Text(s.Message).Style(style.FontSize(listItemFont), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
 									ui.Button(t("应用", "Apply")).Style(style.FontSize(actionFont), style.Height(26), panelPlainStyle(p)).Disabled(st.busy).OnClick(func() {
-										a.wbWrite(repo, t("应用贮藏失败", "Stash apply failed"), func(ctx context.Context, w *gitwrite.Writer) error {
+										a.wbWrite(repo, t("应用贮藏失败", "Stash apply failed"), func(ctx context.Context, w *gitGateway) error {
 											_, err := w.StashApply(ctx, repo.root, s.Ref)
 											return err
 										})
 									})
 									panelPrimaryButton(t("弹出", "Pop")).Style(style.FontSize(actionFont), style.Height(26)).Disabled(st.busy).OnClick(func() {
-										a.wbWrite(repo, t("弹出贮藏失败", "Stash pop failed"), func(ctx context.Context, w *gitwrite.Writer) error {
+										a.wbWrite(repo, t("弹出贮藏失败", "Stash pop failed"), func(ctx context.Context, w *gitGateway) error {
 											_, err := w.StashPopRef(ctx, repo.root, s.Ref)
 											return err
 										})
@@ -2121,7 +2091,7 @@ func (a *App) wbStashView() {
 											return
 										}
 										st.stashDrop = ""
-										a.wbWrite(repo, t("删除贮藏失败", "Stash drop failed"), func(ctx context.Context, w *gitwrite.Writer) error {
+										a.wbWrite(repo, t("删除贮藏失败", "Stash drop failed"), func(ctx context.Context, w *gitGateway) error {
 											_, err := w.StashDrop(ctx, repo.root, s.Ref)
 											return err
 										})
@@ -2161,11 +2131,7 @@ func (a *App) wbLoadStashFiles(repo *wbRepo, ref string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		if err != nil {
-			return
-		}
-		files, err := writer.StashFiles(ctx, repo.root, ref)
+		files, err := a.gitForProject(repo.project).StashFiles(ctx, repo.root, ref)
 		if err != nil {
 			return
 		}
@@ -2182,7 +2148,7 @@ func (a *App) wbLoadStashFiles(repo *wbRepo, ref string) {
 type wbConflictModal struct {
 	open    bool
 	repo    *wbRepo
-	change  gitread.FileChange
+	change  protocol.GitFileChange
 	loading bool
 	err     string
 	ours    string
@@ -2192,7 +2158,7 @@ type wbConflictModal struct {
 	binary  bool
 }
 
-func (a *App) openWBConflictModal(repo *wbRepo, change gitread.FileChange) {
+func (a *App) openWBConflictModal(repo *wbRepo, change protocol.GitFileChange) {
 	defer a.refreshModel()
 	st := a.workbench
 	if st == nil || repo == nil {
@@ -2208,11 +2174,7 @@ func (a *App) openWBConflictModal(repo *wbRepo, change gitread.FileChange) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		var versions gitread.ConflictVersions
-		if err == nil {
-			versions, err = reader.ConflictVersions(ctx, repo.root, change.Path)
-		}
+		versions, err := a.gitForProject(repo.project).ConflictVersions(ctx, repo.root, change.Path)
 		var worktreeText string
 		if repo.project.Remote != "" {
 			_, _ = a.ensureRemoteBackend(repo.project.Remote)
@@ -2283,12 +2245,12 @@ func (a *App) wbConflictModalView() {
 						ui.Button(t("保留我方版本", "Keep Ours")).OnClick(func() {
 							dlg.open = false
 							st.conflictModal = nil
-							a.wbResolve(dlg.repo, dlg.change, gitwrite.Ours)
+							a.wbResolve(dlg.repo, dlg.change, protocol.GitConflictOurs)
 						})
 						ui.Button(t("保留对方版本", "Keep Theirs")).OnClick(func() {
 							dlg.open = false
 							st.conflictModal = nil
-							a.wbResolve(dlg.repo, dlg.change, gitwrite.Theirs)
+							a.wbResolve(dlg.repo, dlg.change, protocol.GitConflictTheirs)
 						})
 					})
 				})
@@ -2351,8 +2313,8 @@ func (a *App) wbConflictModalView() {
 	})
 }
 
-func (a *App) wbSaveResolvedConflict(repo *wbRepo, change gitread.FileChange, content string) {
-	a.wbWrite(repo, t("保存冲突解决失败", "Saving resolved conflict failed"), func(ctx context.Context, writer *gitwrite.Writer) error {
+func (a *App) wbSaveResolvedConflict(repo *wbRepo, change protocol.GitFileChange, content string) {
+	a.wbWrite(repo, t("保存冲突解决失败", "Saving resolved conflict failed"), func(ctx context.Context, writer *gitGateway) error {
 		if repo.project.Remote != "" {
 			if _, err := a.ensureRemoteBackend(repo.project.Remote); err != nil {
 				return err

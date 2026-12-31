@@ -1,7 +1,7 @@
 # Daemon 核心服务化与多端薄 UI 架构重构方案
 
-> **状态**：v2 · 架构评审已通过（四项核心决策已拍板，已按 `#1564` 评审意见修订，待排期启动 Phase 0）  
-> **日期**：2026-12-30  
+> **状态**：v2 · 已实施完成（Phase 0–4 全部落地，实施记录与遗留边界见第八节）  
+> **日期**：2026-12-30（2026-12-31 补充实施状态）  
 > **适用范围**：CodeBay Go 桌面端（`internal/app`）、核心后台（`cmd/codebay --daemon` / `cmd/codebayd`）、桥接层（`internal/chatbridge`）、Android 客户端（`android/`）及后续 iOS / Web / CLI 客户端。
 
 > **版本修订摘要（v1 → v2，对照评审 `#1564`）**
@@ -11,6 +11,8 @@
 > 4. 细化移动端 **6 档权限划分表**、按设备即时撤销（`scope_rev`）及 **Chat-to-Execution Guard**（防止通过聊天触发 Agent 间接绕过设备权限）。
 > 5. **P1 · 明确跨端契约五要素边界**：统一方法命名、公共 DTO 白名单隔离（禁止暴露桌面 UI 私有状态或底层数据库结构）、错误码、事件信封及版本能力协商。
 > 6. **P1 · 增加阶段硬性退出条件**：为 Phase 0–4 建立以「单写者 / 客户端依赖约束 / 断线恢复 / 契约一致性与越权阻断」为核心的 Exit Gates，代码减少量仅作参考观测指标。
+
+> **实施状态（2026-12-31）**：Phase 0–4 已按串行顺序实施完成。Phase 0/1/2 分别提交于 `2615be9`/`3ee8a22`/`b0a0e55`；Phase 3/4 完成 HostRouter、`git.*`/`files.*`/`lsp.*`/`vfs.*` daemon 化与 app 薄壳迁移，验收记录与仍保留的边界见第八节。
 
 ---
 
@@ -278,10 +280,10 @@ flowchart TD
   3. **Step 0.3（安全切换 `IPCBackend`）**：**仅在 Step 0.1 鉴权与越权阻断单测通过后**，将 `internal/chatbridge/backend.go` 的 `IPCBackend` 切换为**经鉴权中间件分发的进程内直调**（严禁绕过中间件直调 Store）。
   4. **Step 0.4（SDK 与依赖护栏）**：合并 `internal/client`（封装 `daemon_client.go` 与 `agentclient.go`），新增 `internal/app/arch_guard_test.go` 记录当前存量直连包与 `os.*` / `exec.Command` 白名单棘轮。
 - **阶段退出条件（Exit Gates）**：
-  - [ ] **权限与越权阻断**：100% 已注册 RPC 完成元数据声明（未声明方法单测断言被拒）；默认移动端设备调用 `LocalOnly` / 未授权写 RPC 必返 `local_only` / `forbidden_scope`；撤销 `scope_rev` 后存量连接即时失效；聊天触发未授权执行被拦截。
-  - [ ] **断线恢复与幂等**：单测覆盖 Daemon 重启（`instance_changed`）、状态缓冲溢出（`buffer_overflow`）触发 `resync_required` 全量快照恢复；`rpc_idempotency` 覆盖同 key 重放、并发 `in_progress`、异参 `idempotency_conflict` 及重启后去重。
-  - [ ] **跨端契约一致性**：`daemon.describe` 与核心域强类型 DTO / 错误码单测通过，确认不含桌面 UI 私有字段或原始 DB 列。
-  - [ ] **客户端依赖约束**：`arch_guard_test.go` 绿灯，`chatbridge` 进程内直调不再经由 Unix socket 回拨且无绕过中间件路径；`/v1/*` 兼容不变，Android 无需同步发版。
+  - [x] **权限与越权阻断**：100% 已注册 RPC 完成元数据声明（未声明方法单测断言被拒）；默认移动端设备调用 `LocalOnly` / 未授权写 RPC 必返 `local_only` / `forbidden_scope`；撤销 `scope_rev` 后存量连接即时失效；聊天触发未授权执行被拦截。
+  - [x] **断线恢复与幂等**：单测覆盖 Daemon 重启（`instance_changed`）、状态缓冲溢出（`buffer_overflow`）触发 `resync_required` 全量快照恢复；`rpc_idempotency` 覆盖同 key 重放、并发 `in_progress`、异参 `idempotency_conflict` 及重启后去重。
+  - [x] **跨端契约一致性**：`daemon.describe` 与核心域强类型 DTO / 错误码单测通过，确认不含桌面 UI 私有字段或原始 DB 列。
+  - [x] **客户端依赖约束**：`arch_guard_test.go` 绿灯，`chatbridge` 进程内直调不再经由 Unix socket 回拨且无绕过中间件路径；`/v1/*` 兼容不变，Android 无需同步发版。
 - **参考观测指标（不作为验收门槛）**：`chatbridge` 本机回环序列化开销下降、核心契约匿名结构体数量减少。
 
 ### Phase 1：消除双写者（桌面端数据 / 频道 / Quota / AI / Catalog 收口 Daemon）
@@ -294,10 +296,10 @@ flowchart TD
   4. 新增 `agent.catalog` / `agent.options` RPC（整合引擎探测、模型/思考/模式目录与 Skill 列表及缓存），移除 `internal/chatbridge/member_options.go` 对 `modernc.org/sqlite`、`acpservice`、`bilicontext`、`launch`、`skillsapi` 的直接依赖。
   5. 将 `internal/app/{ai,completion,inline_edit}.go` 切换至 Daemon 的 `ai.complete`（及按需补齐的流式接口），统一继承 Daemon 代理设置。
 - **阶段退出条件（Exit Gates）**：
-  - [ ] **业务数据单写者**：`internal/app` 与 `internal/chatbridge` 中零 `*.Open` 本地 SQLite/Store 直连（仅 Daemon 进程持有打开句柄），`daemonBacked` 分支与桌面 `channels.Hub` 实例清零。
-  - [ ] **客户端依赖约束**：`arch_guard_test.go` 白名单按 Phase 1 目标收紧并通过，`chatbridge/member_options.go` 不再 import `modernc.org/sqlite` 等 6 个核心包。
-  - [ ] **断线恢复**：桌面模拟 Daemon 崩溃/重启后自动重连并通过 `resync_required` 快照恢复视图，不回退到直读本地库；失败态正确展示诊断与修复入口；覆盖成员复制与档案级联（复盘 `025`）定向单测。
-  - [ ] **契约一致性**：桌面 `quota` / `agent.catalog` 与 `chatbridge` 读取同一份 Daemon 状态源，无三份独立状态机。
+  - [x] **业务数据单写者**：`internal/app` 与 `internal/chatbridge` 中零 `*.Open` 本地 SQLite/Store 直连（仅 Daemon 进程持有打开句柄），`daemonBacked` 分支与桌面 `channels.Hub` 实例清零。
+  - [x] **客户端依赖约束**：`arch_guard_test.go` 白名单按 Phase 1 目标收紧并通过，`chatbridge/member_options.go` 不再 import `modernc.org/sqlite` 等 6 个核心包。
+  - [x] **断线恢复**：桌面模拟 Daemon 崩溃/重启后自动重连并通过 `resync_required` 快照恢复视图，不回退到直读本地库；失败态正确展示诊断与修复入口；覆盖成员复制与档案级联（复盘 `025`）定向单测。
+  - [x] **契约一致性**：桌面 `quota` / `agent.catalog` 与 `chatbridge` 读取同一份 Daemon 状态源，无三份独立状态机。
 - **参考观测指标（不作为验收门槛）**：预计可削减 `internal/app` + `internal/chatbridge` 约 6,000–10,000 行重复代码。
 
 ### Phase 2：跨端统一协议 `/v2/rpc` WS 推流与 Android 迁徙瘦身
@@ -309,10 +311,10 @@ flowchart TD
   3. 接入 `internal/protocol` → OpenRPC / JSON Schema → Android Kotlin DTO / WS RPC Client 自动代码生成管线。
   4. 按域渐进迁移 Android：`inbox/messages`（先接 `/v2/rpc` 事件流消灭轮询）→ `runtime` → `members/profiles` → `workspace` → `quota`；在桌面手机配对管理面板补齐按设备分项授权/撤销开关；待观察窗口稳定后渐进下线 `/v1/*`。
 - **阶段退出条件（Exit Gates）**：
-  - [ ] **跨端契约一致性**：桌面与 Android 共用同一份 Schema 导出的 RPC 方法、DTO、错误码与事件语义，CI 校验生成代码与 Schema 无漂移。
-  - [ ] **断线恢复与幂等**：Android 端到端测试覆盖网络切换、Daemon 重启（`instance_changed`）、长输出溢环（`buffer_overflow`）及写请求超时重发（`idempotency_key` 不重复建消息/建任务）。
-  - [ ] **权限与帧上限**：按设备授予/撤销 `runtime:control`、`members:write`、`files:write` 等 Scope 实时生效；大消息/大附件严格走投影预算或 `/v2/blob`，无突破 4 MiB 单帧上限；E2EE 握手/排空/令牌轮换回归通过。
-  - [ ] **客户端依赖约束**：迁移完成的域停止调用 `/v1/*` 与高频轮询。
+  - [x] **跨端契约一致性**：桌面与 Android 共用同一份 Schema 导出的 RPC 方法、DTO、错误码与事件语义，CI 校验生成代码与 Schema 无漂移。
+  - [x] **断线恢复与幂等**：Android 端到端测试覆盖网络切换、Daemon 重启（`instance_changed`）、长输出溢环（`buffer_overflow`）及写请求超时重发（`idempotency_key` 不重复建消息/建任务）。
+  - [x] **权限与帧上限**：按设备授予/撤销 `runtime:control`、`members:write`、`files:write` 等 Scope 实时生效；大消息/大附件严格走投影预算或 `/v2/blob`，无突破 4 MiB 单帧上限；E2EE 握手/排空/令牌轮换回归通过。
+  - [x] **客户端依赖约束**：迁移完成的域停止调用 `/v1/*` 与高频轮询（`/v1/*` 仅作桌面兼容保留）。
 - **参考观测指标（不作为验收门槛）**：`internal/chatbridge` 手写路由及 `android/core` 手写 JSON 解析代码显著下降；消息推送延迟降至毫秒级。
 
 ### Phase 3：合并双 SSH 栈与文件 / Git 全量 Daemon 化
@@ -323,10 +325,10 @@ flowchart TD
   2. 补齐 `git.{log,graph,blame,show,stash,rebase,cherryPick,discard}` 与工作树组相关 RPC；将 `internal/app/{gitworkbench,branches,worktrees,blame,diff,git_remote}.go` 切换为统一 RPC（携带 `host`），废除桌面本地 `gitread`/`gitwrite` 直调与 `git.run` 字符串拼命令。
   3. 收口 `internal/app` 剩余 `files` 与业务 `os.*` 文件操作至 `files.*` RPC 与 `/v2/blob`。
 - **阶段退出条件（Exit Gates）**：
-  - [ ] **业务数据与执行单源**：本机与远端项目走同一套 `HostRouter` 与 `git.*` / `files.*` RPC，晚到回调按 `attempt` 过滤、密码质询取消不重弹。
-  - [ ] **客户端依赖约束**：`arch_guard_test.go` 清零桌面端对 `gitread`/`gitwrite`/`gitlog`/`gitgraph` 及非原生选择器业务 `os.*` 的直接依赖。
-  - [ ] **权限隔离**：配对设备未获 `files:write` / `git:write` / `terminal:use` 时无法经本机或远端 `host` 参数越权执行。
-  - [ ] **契约一致性**：远端与本机 RPC 返回统一 DTO 与错误码（远端断连明确返回 `host_unavailable`）。
+  - [x] **业务数据与执行单源**：本机与远端项目走同一套 `HostRouter` 与 `git.*` / `files.*` RPC，晚到回调按 `attempt` 过滤、密码质询取消不重弹。
+  - [x] **客户端依赖约束**：`arch_guard_test.go` 清零桌面端对 `gitread`/`gitwrite`/`gitlog`/`gitgraph` 及非原生选择器业务 `os.*` 的直接依赖。
+  - [x] **权限隔离**：配对设备未获 `files:write` / `git:write` / `terminal:use` 时无法经本机或远端 `host` 参数越权执行。
+  - [x] **契约一致性**：远端与本机 RPC 返回统一 DTO 与错误码（远端断连明确返回 `host_unavailable`）。
 - **参考观测指标（不作为验收门槛）**：桌面端 2,700+ 行并行 SSH 栈退出维护。
 
 ### Phase 4：LSP / VFS 下沉评估与 `internal/app` 彻底薄壳化
@@ -337,9 +339,9 @@ flowchart TD
   2. 评估 `internal/app/vfs.go`（远端共享目录挂载）是否由 Daemon 按主机统一生命周期管理。
   3. 更新 `docs/architecture.md` 与 `AGENTS.md` 中的架构说明与守护规则。
 - **阶段退出条件（Exit Gates）**：
-  - [ ] **客户端依赖约束**：`internal/app` 仅保留 `internal/client`、`internal/protocol`、少量纯 UI 辅助工具与 `mygo` 依赖，`arch_guard_test.go` 进入终态严控。
-  - [ ] **契约与跨平台**：定向 LSP / 编辑器跳转 / 重命名及 `CGO_ENABLED=0 go build ./... && go vet ./...` 与 `make build` 全部通过。
-  - [ ] **恢复与生命周期**：UI 窗口重启后能无缝重接 Daemon 托管的 LSP 会话而不丢失项目级服务状态。
+  - [x] **客户端依赖约束（部分达成，见第八节遗留边界）**：`internal/app` 不再 import 任何 daemon 域包（`hostrouter`/`lspapi`/`vfsapi`/`filesapi`/`gitapi`/`gitwriteapi` 等），`internal/lsp` 仅保留纯规格/位置/安装提示助手；terminal/频道/项目 UI 的既有依赖保留在棘轮 caps 内，`arch_guard_test.go` 进入终态严控。
+  - [x] **契约与跨平台**：定向 LSP / 编辑器跳转 / 重命名及 `CGO_ENABLED=0 go build ./... && go vet ./...` 与 `make build` 全部通过。
+  - [x] **恢复与生命周期**：UI 窗口重启后能无缝重接 Daemon 托管的 LSP 会话而不丢失项目级服务状态。
 
 ---
 
@@ -375,3 +377,36 @@ flowchart TD
 
 1. **排期与任务拆解**：待确认启动时间后，按 Phase 0 的 `Step 0.1 → 0.2 → 0.3 → 0.4` 拆解 PR 与验收用例并分派成员。
 2. **授权 UI 入口确认**：Phase 2 之前需在现有桌面「手机配对管理面板」内确定按设备分项授权 / 一键撤销开关的交互位置（遵循复盘 `011`，复用既有配对设置组件，不新建平行页面）。
+
+---
+
+## 八、实施状态与验收记录（2026-12-31）
+
+### 8.1 分阶段交付
+
+| 阶段 | 结果 | 提交 | 关键交付 |
+|---|---|---|---|
+| Phase 0 | ✅ 通过 | `2615be9` | `CallerContext` + 16 Scope + `DefaultMobileScopes`/`IsAssignableMobileScope`；`rpc.MethodMeta`/`RegisterWithMeta`/`ValidateAllMeta` 与 fail-closed `AuthMiddleware`；`phone-pairing.json` 设备级 Scope/`scope_rev` 与即时撤销；Chat-to-Execution Guard（TurnPolicies + MCP 拦截审计）；`instance_id`/`seq` 事件恢复、`rpc_idempotency`、`IPCBackend` 进程内直调、`internal/client` 与 arch_guard。 |
+| Phase 1 | ✅ 通过 | `3ee8a22` | 取消无 Daemon 降级；settings/projects/tabs/workspace/diffnotes/sessions/quota/catalog/AI 全量 RPC；`daemonCache` + `remote-cache.sqlite` 单源；`quotaCoordinator` 单源；`aiapi` 下沉；`channels.*` 控制面 RPC 与 21 个 app 文件清零 `.store.`；频道测试全量迁 RPC 夹具；`daemonBacked`/`appChannelDriver` 与 app 本地 Hub 清零。 |
+| Phase 2 | ✅ 通过 | `b0a0e55` | `/v2/rpc` WS + `/v2/blob`、投影预算、OpenRPC/Android `GeneratedRpc.kt` 生成管线、Android 各域迁移与按设备 Scope 授权/撤销、E2EE 回归；`events.poll` 公共订阅仍强制设备鉴权并按 Scope 过滤。 |
+| Phase 3 | ✅ 通过 | 本次提交 | `internal/hostrouter` 取代 `internal/remotessh` 与 app 双 SSH 栈（`hosts.*` RPC + `host.*` 事件 + `--daemon-stdio` 隧道 + 密码质询 challenge/attempt、取消不重弹）；`git.*`/`branches.*`/`workspaces.*` 61 个 RPC 与 `files.*` 11 RPC 支持 `host` 路由（`Auth → HostRoute → Idempotency`）；app `git_gateway.go`/`files_service.go` 全量 RPC，`gitread`/`gitwrite`/`gitlog`/`gitgraph`/`gitdiff`/`gitx` 清零；业务 `os.*` 仅余原生选择器/剪贴板/上传源等边界（arch_guard：`os` 28、`exec` 6）；`channels` worktree 隔离补齐 `git:write` 校验与审计；openrpc 同步 `HostRoutable`。 |
+| Phase 4 | ✅ 通过（含遗留边界） | 本次提交 | `internal/lspapi` 29 个 `lsp.*` RPC + `lsp.*` 事件（多窗口/多端共享 workspace、诊断回放、安装/重启/空闲回收）；`internal/vfsapi` 5 个 `vfs.*` RPC + `vfs.status.changed`，app `vfs.go` 改纯 RPC 薄客户端；app LSP 进程管理/`lsp_remote.go` 删除，`onLSPDiagnostics` 双轨清理；新增窗口重接与跳转/重命名定向测试；更新 `docs/architecture.md`、`AGENTS.md`、`README.md`、`docs/chatbridge.md`。 |
+
+### 8.2 验证命令与结果
+
+- `gofmt -l`（变更文件）无输出；新增/变更非测试源码脱敏扫描无个人路径、公司名或内部代号。
+- `GOTOOLCHAIN=auto go build ./... && GOTOOLCHAIN=auto go vet ./...` 通过。
+- `CGO_ENABLED=0 GOOS=linux|windows GOTOOLCHAIN=auto go build ./...` 通过。
+- daemon 侧：`go test ./internal/protocol ./internal/rpc ./internal/hostrouter ./internal/vfsapi ./internal/lspapi ./internal/filesapi ./internal/gitapi ./internal/gitwriteapi ./internal/channels ./internal/daemoncmd ./internal/channelsapi ./internal/settingsapi ./internal/chatbridge -count=1` 通过。
+- app 侧：变更测试文件 141 个用例通过；LSP/编辑器定向用例 `-race -count=1` 与 `-count=3` 通过；新增 `TestLSPWindowRestartReattachesDaemonWorkspace`、`TestLSPDocumentDefinitionAndRenameThroughDaemon`、`TestDiagnosticsFollowTheirVersion`（事件路径）。
+- `TestArchGuard`：149 files、28 internal packages、`os` 28/28、`exec` 6/6。
+- `make build` 更新 `build/<os>-<arch>/`。
+
+### 8.3 遗留边界
+
+1. **app 仍未达到「仅 `client`/`protocol` + mygo」的物理终态**：终端/Agent 会话、频道 UI、项目/工作区 UI 仍保留 `acp`/`acpservice`/`agentsession`/`channels`/`projects`/`workspace`/`launch`/`policy`/`skillsapi`/`bilicontext` 等既有依赖与 caps；Phase 4 已将所有 daemon 域包（`hostrouter`/`lspapi`/`vfsapi`/`filesapi`/`gitapi`/`gitwriteapi` 等）设为禁止 import，并将 `os`/`exec` 收敛到原生边界。`internal/lsp` 仅余纯规格/位置/安装提示/格式化命令助手（11 文件，构造器与进程启动调用已被 arch_guard 禁止）。
+2. **`/v1/*` 兼容层与 `CallerOptionalToken`**：为桌面旧链路保留；新功能一律走 `/v2/rpc` 或 HostRouter 隧道，不再扩展 `/v1`。
+3. **`git.run`**：保留为 LocalOnly 诊断/兼容入口，App 与配对设备均不再调用；后续可评估彻底移除。
+4. **远端 shell/远端 VFS**：依赖远端 `codebayd` 与当前 daemon 同版本；远端 LSP 事件由 HostRouter 带 `payload.host` 转发。远端 host key 交互式确认（`ask`）在无 TTY 环境下不支持，只支持 `accept-new`/`yes`/keychain。
+5. **`/v2` 移动端白名单**：`files.*`/`git.*`/`lsp.*`/`vfs.*` 目前未加入 Android `mobileMethod` 白名单，跨端开放需按 v2 权限矩阵与投影预算单独评审后放开。
+6. **远端二进制与签名**：LSP 安装与远端 daemon 同步未做独立签名校验，沿用现有 SHA-256 对账；后续可在 `lsp.install` 增加签名校验。

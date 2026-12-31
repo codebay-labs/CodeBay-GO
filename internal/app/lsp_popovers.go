@@ -85,7 +85,7 @@ func (a *App) openDocumentSymbols() {
 	text := tab.state.Buffer.String()
 	version := tab.state.Buffer.Version()
 	tab.syncDocument(text, version)
-	client, uri := tab.lspWorkspace.client, tab.lspURI
+	client, uri := tab.languageClient(), tab.lspURI
 	timeout := lspRequestTimeout(tab)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -135,7 +135,7 @@ func (a *App) queryWorkspaceSymbols(query string) {
 	a.symbolsError = ""
 	a.symbolsReq++
 	reqID := a.symbolsReq
-	client := tab.lspWorkspace.client
+	client := tab.languageClient()
 	timeout := lspRequestTimeout(tab)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)

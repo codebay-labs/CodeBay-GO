@@ -20,7 +20,11 @@ func (b *askpassBroker) preload(string)             {}
 func (b *askpassBroker) batchMode(string) []string  { return []string{"-o", "BatchMode=yes"} }
 func (b *askpassBroker) applyEnv(*exec.Cmd, string) {}
 func (b *askpassBroker) closeAll()                  {}
-func setProcessGroup(*exec.Cmd)                     {}
+
+// RunAskpass is a no-op on Windows, where ssh askpass uses the native dialog.
+func RunAskpass(string) {}
+
+func setProcessGroup(*exec.Cmd) {}
 func killProcessGroup(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()

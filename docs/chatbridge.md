@@ -107,6 +107,8 @@
 | `chat.pair.snapshot` | `{}` | 返回当前快照；未启动或非本机 daemon 返回空快照；不产生错误。 |
 | `chat.pair.refresh` | `{}` | 仅在服务运行中可用，废止旧码并生成新码，返回活动快照。 |
 | `chat.pair.stop` | `{}` | 撤销未使用码并关闭 HTTP listener，保持幂等；返回停止快照。 |
+| `chat.pair.scopes.get` | `{"device_id":"<已配对设备 ID>"}` | 返回设备的当前 Scope 与 `scope_rev`；设备不存在返回 `not_found`。 |
+| `chat.pair.scopes.set` | `{"device_id":"<已配对设备 ID>","scopes":["chat:read",...]}` | 规范化排序去重并原子递增 `scope_rev` 后持久化；成功后断开该设备存量连接并广播 `auth.scope_revoked`。拒绝 `local-admin` 与未知 Scope（`invalid_params`）。 |
 
 除恢复请求外，成功结果直接是快照对象：
 
@@ -122,6 +124,14 @@
 - 只有 Unix 本地 IPC 可以控制配对或读取二维码。可选的回环 TCP 和 WebSocket 监听复用同一 handler 时，会在分派前明确拒绝 `chat.pair.resume`、`chat.pair.unpair`、`chat.pair.start`、`chat.pair.snapshot`、`chat.pair.refresh`、`chat.pair.stop`，统一返回 `invalid_request`，不启动/停止 listener、不返回载荷，也不改变已有配对状态；即使这些连接已通过普通认证也一样。其他 RPC 保持原行为。
 - HTTP 监听异常退出（`Serve` 返回错误）时，daemon 按该监听实例撤销未使用配对码、关闭 listener 并清除运行状态；随后快照为 `empty`、`running=false`，`refresh` 返回 `invalid_request`，旧码不能再核销。清理只作用于对应实例，迟到的旧实例清理不会撤销新启动实例的码或状态，且 `stop`/重启不会与已退出或运行中的 `Serve` 互相等待死锁。已配对设备记录保留。
 - 参数错误返回 `invalid_params`；Tailscale 不可用、监听失败或内部错误返回 `internal`；服务未运行或当前 daemon 不可用返回 `invalid_request`。错误详情只用于服务端日志，且日志不含敏感内容。
+
+## 跨端协议 `/v2` 与设备级 Scope
+
+- **`/v2/rpc` 与 `/v2/blob`**：`/v2/rpc` 为 WebSocket JSON-RPC（与桌面同一套 `internal/rpc` 注册表与中间件），`/v2/blob` 提供二进制附件流；方法、参数、结果与 `x-meta` 以 `docs/openrpc.json` 为准，Android SDK 由 `GeneratedRpc.kt` 生成。`/v2` 只接受 `CallerPairedDevice`，设备令牌在握手后绑定存活设备与 `scope_rev`；`/v1/*` REST 投影保留兼容并逐步退出。
+- **Scope 分配**：默认移动端 Scope 为 `chat:read`、`chat:send`、`runtime:read`、`members:read`、`profiles:read`、`workspace:read`、`quota:read` 7 项；可按设备单独授予 `runtime:control`、`members:write`、`profiles:write`、`files:read`、`files:write`、`git:read`、`git:write`、`terminal:use`。`local-admin` 永不可授予；未知或不可分配 Scope 在 `chat.pair.scopes.set` 返回 `invalid_params`。
+- **即时撤销**：`chat.pair.scopes.set` 原子递增 `scope_rev` 并持久化（失败回滚），成功后立即断开该设备存量连接并广播 `auth.scope_revoked`（`{"device_id","scope_rev"}`）；旧 `scope_rev` 的请求与事件订阅一律 `forbidden_scope`，客户端须重新拉取设备快照/重新鉴权。设备解绑同样断开连接并广播事件。
+- **聊天触发执行继承调用方约束**：受限设备经 `channels.send` 等写入触发的 Agent 回合会压制 `AutoApprove` 并按缺失 Scope 叠加 `TurnPolicies`（缺 `files:write` 禁写文件、缺 `terminal:use` 禁终端/构建/安装、缺 `git:write` 禁 Git 写操作）；MCP 写操作（`member_manage` 需 `members:write`/`profiles:write`，`cron_manage` 需 `runtime:control`）未授权返回 `forbidden_scope` 并记录结构化审计；`member_dispatch`/`topic_manage(assign)` 自动接力向下游继承同一调用方约束，防止 A 派单给 B 绕过权限。
+- **事件可见性**：`events.subscribe`/`events.poll` 对已配对设备开放（Public），但逐事件按 Scope 过滤：`channel.*` 需 `chat:read`，`agent.*`/`session.*`/`cron.*` 需 `runtime:read`，`quota.changed` 需 `quota:read`，`auth.scope_revoked` 为设备级，其余本机事件（`settings.*`/`host.*`/`lsp.*`/`auth.*` 管理类等）不可见。仅持单项 Scope 的设备也能成功订阅并只收到授权范围内的事件。
 
 ## HTTP 契约
 

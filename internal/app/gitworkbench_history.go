@@ -8,7 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // wbConfirm is a whole-repository history write waiting for its second yes.
@@ -110,7 +110,7 @@ func (a *App) wbApplyConfirm(confirm *wbConfirm) {
 }
 
 // wbPlanReset describes a reset first and confirms it with the plan's token.
-func (a *App) wbPlanReset(repo *wbRepo, hash string, mode gitwrite.ResetMode) {
+func (a *App) wbPlanReset(repo *wbRepo, hash string, mode protocol.GitResetMode) {
 	st := a.workbench
 	if st == nil || st.busy || repo == nil {
 		return
@@ -120,11 +120,8 @@ func (a *App) wbPlanReset(repo *wbRepo, hash string, mode gitwrite.ResetMode) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		var plan gitwrite.Plan
-		if err == nil {
-			plan, err = writer.PlanReset(ctx, repo.project.Path, hash, mode)
-		}
+		gateway := a.gitForProject(repo.project)
+		plan, err := gateway.PlanReset(ctx, repo.project.Path, hash, mode)
 		a.post(func() {
 			if a.workbench != st {
 				return
@@ -136,9 +133,9 @@ func (a *App) wbPlanReset(repo *wbRepo, hash string, mode gitwrite.ResetMode) {
 			}
 			title, body, danger := t("重置当前分支？", "Reset the branch?"), "", false
 			switch mode {
-			case gitwrite.ResetSoft:
+			case protocol.GitResetSoft:
 				body = t("提交会从历史里移除，改动留在暂存区。", "The commits leave the history; their changes stay staged.")
-			case gitwrite.ResetMixed:
+			case protocol.GitResetMixed:
 				body = t("提交会从历史里移除，改动留在工作区，不再暂存。", "The commits leave the history; their changes stay in the worktree, unstaged.")
 			default:
 				body = t("提交、暂存区和工作区的改动都会丢失，无法撤销。", "The commits, the index and the worktree changes are lost; this cannot be undone.")
@@ -153,7 +150,7 @@ func (a *App) wbPlanReset(repo *wbRepo, hash string, mode gitwrite.ResetMode) {
 				danger: danger,
 				done:   t("已重置当前分支", "Branch reset"),
 				apply: func(ctx context.Context) error {
-					_, err := writer.Apply(ctx, plan.Token)
+					_, err := gateway.Apply(ctx, plan.Token)
 					return err
 				},
 			}
@@ -172,11 +169,8 @@ func (a *App) wbPlanRevert(repo *wbRepo, hash string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		var plan gitwrite.Plan
-		if err == nil {
-			plan, err = writer.PlanRevert(ctx, repo.project.Path, hash)
-		}
+		gateway := a.gitForProject(repo.project)
+		plan, err := gateway.PlanRevert(ctx, repo.project.Path, hash)
 		a.post(func() {
 			if a.workbench != st {
 				return
@@ -194,7 +188,7 @@ func (a *App) wbPlanRevert(repo *wbRepo, hash string) {
 				action: t("还原", "Revert"),
 				done:   t("已还原提交", "Commit reverted"),
 				apply: func(ctx context.Context) error {
-					_, err := writer.Apply(ctx, plan.Token)
+					_, err := gateway.Apply(ctx, plan.Token)
 					return err
 				},
 			}
@@ -213,11 +207,8 @@ func (a *App) wbPlanUncommit(repo *wbRepo) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		var plan gitwrite.Plan
-		if err == nil {
-			plan, err = writer.PlanUncommit(ctx, repo.project.Path)
-		}
+		gateway := a.gitForProject(repo.project)
+		plan, err := gateway.PlanUncommit(ctx, repo.project.Path)
 		a.post(func() {
 			if a.workbench != st {
 				return
@@ -235,7 +226,7 @@ func (a *App) wbPlanUncommit(repo *wbRepo) {
 				action: t("撤销提交", "Uncommit"),
 				done:   t("已撤销最近一次提交", "Last commit uncommitted"),
 				apply: func(ctx context.Context) error {
-					_, err := writer.Apply(ctx, plan.Token)
+					_, err := gateway.Apply(ctx, plan.Token)
 					return err
 				},
 			}
@@ -255,10 +246,7 @@ func (a *App) wbCherryPick(repo *wbRepo, hash string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			_, err = writer.CherryPick(ctx, repo.project.Path, hash)
-		}
+		_, err := a.gitForProject(repo.project).CherryPick(ctx, repo.project.Path, hash)
 		a.post(func() {
 			if a.workbench != st {
 				return
@@ -296,11 +284,11 @@ func (a *App) wbCommitMenuExtra(m *ui.Menu, log *wbLog, index int) {
 	m.Submenu(t("重置当前分支到此处 (Reset)", "Reset Current Branch to Here"), func(sub *ui.Menu) {
 		modes := []struct {
 			label string
-			mode  gitwrite.ResetMode
+			mode  protocol.GitResetMode
 		}{
-			{t("保留暂存区与工作区 (soft)", "Keep Index and Worktree (soft)"), gitwrite.ResetSoft},
-			{t("保留工作区 (mixed)", "Keep Worktree (mixed)"), gitwrite.ResetMixed},
-			{t("丢弃全部改动 (hard)", "Discard Everything (hard)"), gitwrite.ResetHard},
+			{t("保留暂存区与工作区 (soft)", "Keep Index and Worktree (soft)"), protocol.GitResetSoft},
+			{t("保留工作区 (mixed)", "Keep Worktree (mixed)"), protocol.GitResetMixed},
+			{t("丢弃全部改动 (hard)", "Discard Everything (hard)"), protocol.GitResetHard},
 		}
 		for _, entry := range modes {
 			sub.Item(entry.label).OnClick(func() {

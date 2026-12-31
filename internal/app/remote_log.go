@@ -9,14 +9,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
-// remoteLogMu serializes appends from concurrent bootstraps.
+// remoteLogMu serializes appends from concurrent bootstraps and host events.
 var remoteLogMu sync.Mutex
 
 // remoteLogPath is the local diagnostic log for SSH connections. The daemon's
 // own log lives on the server and may be unreachable exactly when it matters,
-// so the client keeps its side of the story here.
+// so the client keeps its side of the story here (host.log events are folded
+// into the same file so the connection view has one source).
 func remoteLogPath() string { return filepath.Join(dataDir(), "remote.log") }
 
 func logRemote(host, format string, args ...any) {
@@ -34,8 +37,26 @@ func logRemote(host, format string, args ...any) {
 // thread, and its log is the progress the page shows while it waits.
 func (a *App) logRemote(host, format string, args ...any) {
 	logRemote(host, format, args...)
-	if a.win != nil {
-		a.win.Invalidate()
+	a.invalidateMainWindow()
+}
+
+// appendHostLog folds one daemon host.log batch into the per-host log file.
+// Each daemon line gets the file's RFC3339 + [host] header so the existing
+// block filter keeps hosts separated even when lines are continuation text.
+func (a *App) appendHostLog(host string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	remoteLogMu.Lock()
+	defer remoteLogMu.Unlock()
+	file, err := os.OpenFile(remoteLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	now := time.Now().Format(time.RFC3339)
+	for _, line := range lines {
+		fmt.Fprintf(file, "%s [%s] %s\n", now, host, line)
 	}
 }
 
@@ -84,18 +105,27 @@ func truncateTail(text string, limit int) string {
 	return "…" + text[len(text)-limit:]
 }
 
-// remoteDaemonLogTail reads the end of the server daemon's log for a failed
-// bootstrap. It gets its own timeout so it still runs when the main budget is
-// already gone.
+// remoteDaemonLogTail fetches the end of the server daemon's log through the
+// daemon RPC for a failed connection. It gets its own timeout so it still runs
+// when the main connect budget is already gone.
 func (a *App) remoteDaemonLogTail(host string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	out, err := sshOutput(ctx, host, `tail -n 40 "$HOME/.codebay/daemon.log" 2>/dev/null`)
-	if err != nil {
-		a.logRemote(host, "daemon.log tail failed: %v", err)
+	var out protocol.HostsLogResult
+	if err := a.daemonCall(ctx, protocol.MethodHostsLog, protocol.HostsHostParams{Host: host, Tail: 40}, &out); err != nil {
+		a.logRemote(host, "hosts.log failed: %v", err)
 		return ""
 	}
-	return truncateTail(out, 4000)
+	text := out.Text
+	if strings.TrimSpace(text) == "" {
+		text = strings.Join(out.Lines, "\n")
+	}
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	a.appendHostLog(host, []string{"--- daemon log tail ---"})
+	a.appendHostLog(host, strings.Split(strings.TrimRight(text, "\n"), "\n"))
+	return truncateTail(text, 4000)
 }
 
 // openRemoteLog reveals the log in the platform file manager, creating it on

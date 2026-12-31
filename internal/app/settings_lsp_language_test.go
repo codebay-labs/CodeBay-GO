@@ -67,21 +67,21 @@ func TestLSPEnvListSplitsLines(t *testing.T) {
 // the buffer and answers the text to keep, with {file} filled in.
 func TestFormatThroughCommandRunsTheFormatter(t *testing.T) {
 	ctx := t.Context()
-	got, err := formatThroughCommand(ctx, "/usr/bin/tr a-z A-Z", "/tmp/notes.go", "func main() {}"+string([]byte{10}))
+	got, err := (&App{}).formatThroughCommand(ctx, "", "/usr/bin/tr a-z A-Z", "/tmp/notes.go", "func main() {}"+string([]byte{10}))
 	if err != nil {
 		t.Fatalf("formatThroughCommand: %v", err)
 	}
 	if want := "FUNC MAIN() {}" + string([]byte{10}); got != want {
 		t.Fatalf("formatted = %q, want %q", got, want)
 	}
-	named, err := formatThroughCommand(ctx, "/usr/bin/basename {file}", "/tmp/notes.go", "body")
+	named, err := (&App{}).formatThroughCommand(ctx, "", "/usr/bin/basename {file}", "/tmp/notes.go", "body")
 	if err != nil {
 		t.Fatalf("formatThroughCommand with {file}: %v", err)
 	}
 	if strings.TrimSpace(named) != "notes.go" {
 		t.Fatalf("the {file} argument = %q, want the file name", named)
 	}
-	if _, err := formatThroughCommand(ctx, "/usr/bin/false", "/tmp/notes.go", "body"); err == nil {
+	if _, err := (&App{}).formatThroughCommand(ctx, "", "/usr/bin/false", "/tmp/notes.go", "body"); err == nil {
 		t.Fatalf("a formatter that fails must say so rather than empty the file")
 	}
 }

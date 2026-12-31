@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // panelData is what the right dock shows of one project, loaded off the main
@@ -25,8 +25,8 @@ type panelData struct {
 	stale     bool
 	root      string
 	branch    string
-	changes   []gitread.FileChange
-	worktrees []gitread.Worktree
+	changes   []protocol.GitFileChange
+	worktrees []protocol.GitWorktree
 	// repos are the child repositories of a workspace folder: its group
 	// members, whose checkouts the face lists beside the folder's own.
 	repos []string
@@ -61,13 +61,13 @@ func (a *App) panelsFor(projectID string) *panelData {
 // ensurePanels loads a project's git facts and file tree once.
 // cachePanel is the exported mirror of panelData the local cache stores.
 type cachePanel struct {
-	Root         string               `json:"root"`
-	Branch       string               `json:"branch"`
-	Changes      []gitread.FileChange `json:"changes"`
-	Worktrees    []gitread.Worktree   `json:"worktrees"`
-	Repos        []string             `json:"repos"`
-	RepoBranches map[string]string    `json:"repoBranches"`
-	RootEntries  []files.Entry        `json:"rootEntries,omitempty"`
+	Root         string                   `json:"root"`
+	Branch       string                   `json:"branch"`
+	Changes      []protocol.GitFileChange `json:"changes"`
+	Worktrees    []protocol.GitWorktree   `json:"worktrees"`
+	Repos        []string                 `json:"repos"`
+	RepoBranches map[string]string        `json:"repoBranches"`
+	RootEntries  []files.Entry            `json:"rootEntries,omitempty"`
 }
 
 func (a *App) ensurePanels(project projects.Project) {
@@ -139,50 +139,49 @@ func (a *App) ensurePanels(project projects.Project) {
 		} else {
 			result.err = err.Error()
 		}
-		if reader, err := a.gitReader(); err == nil {
-			if status, err := reader.ReadStatus(ctx, project.Path); err == nil {
-				result.branch = status.Branch
-				result.root = status.RepositoryRoot
-				result.changes = status.Changes
-				if result.root != "" {
-					result.worktrees, _ = reader.Worktrees(ctx, result.root)
-				}
+		gateway := a.gitForProject(project)
+		if status, err := gateway.ReadStatus(ctx, project.Path); err == nil {
+			result.branch = status.Branch
+			result.root = status.RepositoryRoot
+			result.changes = status.Changes
+			if result.root != "" {
+				result.worktrees, _ = gateway.Worktrees(ctx, result.root)
 			}
-			// A folder is not a repository: the worktrees worth listing are
-			// its members', which is what a group's checkouts are.
-			for _, child := range children {
-				result.repos = append(result.repos, child.Path)
-				worktrees, err := reader.Worktrees(ctx, child.Path)
-				if err != nil {
+		}
+		// A folder is not a repository: the worktrees worth listing are
+		// its members', which is what a group's checkouts are.
+		for _, child := range children {
+			result.repos = append(result.repos, child.Path)
+			worktrees, err := gateway.Worktrees(ctx, child.Path)
+			if err != nil {
+				continue
+			}
+			for _, worktree := range worktrees {
+				if filepath.Clean(worktree.Path) == filepath.Clean(child.Path) {
 					continue
 				}
-				for _, worktree := range worktrees {
-					if filepath.Clean(worktree.Path) == filepath.Clean(child.Path) {
-						continue
+				result.worktrees = append(result.worktrees, worktree)
+			}
+		}
+		// Branches for the explorer: each top-level checkout wears its
+		// branch instead of a file count. Parallel, like the workbench.
+		if repos, derr := a.wbDiscoverRepos(ctx, project); derr == nil {
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			branches := map[string]string{}
+			for _, rp := range repos {
+				wg.Add(1)
+				go func(rp projects.Project) {
+					defer wg.Done()
+					if st, serr := a.gitForProject(rp).ReadStatus(ctx, rp.Path); serr == nil {
+						mu.Lock()
+						branches[filepath.Clean(rp.Path)] = st.Branch
+						mu.Unlock()
 					}
-					result.worktrees = append(result.worktrees, worktree)
-				}
+				}(rp)
 			}
-			// Branches for the explorer: each top-level checkout wears its
-			// branch instead of a file count. Parallel, like the workbench.
-			if repos, derr := a.wbDiscoverRepos(ctx, project); derr == nil {
-				var mu sync.Mutex
-				var wg sync.WaitGroup
-				branches := map[string]string{}
-				for _, rp := range repos {
-					wg.Add(1)
-					go func(rp projects.Project) {
-						defer wg.Done()
-						if st, serr := reader.ReadStatus(ctx, rp.Path); serr == nil {
-							mu.Lock()
-							branches[filepath.Clean(rp.Path)] = st.Branch
-							mu.Unlock()
-						}
-					}(rp)
-				}
-				wg.Wait()
-				result.repoBranches = branches
-			}
+			wg.Wait()
+			result.repoBranches = branches
 		}
 		if project.Remote != "" && result.err == "" {
 			if raw, err := json.Marshal(cachePanel{
@@ -240,21 +239,22 @@ func (a *App) refreshPanels(project projects.Project) {
 	a.ensurePanels(project)
 }
 
-// refreshRemoteExplorer reloads the tree at once, then re-ships an older
-// server daemon in the background: the browse never waits on the transfer,
-// and a replaced daemon earns one more silent reload.
+// refreshRemoteExplorer reloads the tree at once, then asks the host router
+// for a live tunnel in the background: the browse never waits on a reconnect,
+// and a recovered tunnel earns one more silent reload.
 func (a *App) refreshRemoteExplorer(project projects.Project) {
 	a.refreshPanels(project)
+	if project.Remote == "" {
+		return
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		replaced, err := a.syncRemoteDaemon(ctx, project.Remote)
-		if err != nil {
-			a.post(func() { a.status = err.Error() })
+		if _, err := a.ensureRemoteBackend(project.Remote); err != nil {
+			if err != errSSHPasswordPending {
+				a.post(func() { a.status = err.Error() })
+			}
+			return
 		}
-		if replaced {
-			a.post(func() { a.refreshPanels(project) })
-		}
+		a.post(func() { a.refreshPanels(project) })
 	}()
 }
 

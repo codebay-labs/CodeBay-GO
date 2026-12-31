@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,7 +111,7 @@ func TestChannelMCPOverSSH(t *testing.T) {
 			if remote == "" {
 				return ipc.Dial(dir + "/test.sock")
 			}
-			conn, err := startStdioConn(exec.Command("ssh", "-T", "-o", "BatchMode=yes", remote, dir+"/bin", "--daemon-stdio", "--socket", dir+"/test.sock"))
+			conn, err := startTestStdioConn(exec.Command("ssh", "-T", "-o", "BatchMode=yes", remote, dir+"/bin", "--daemon-stdio", "--socket", dir+"/test.sock"))
 			if err != nil {
 				return nil, err
 			}
@@ -235,3 +238,57 @@ func TestChannelMCPOverSSH(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// testStdioConn joins an ssh exec channel's stdin/stdout into a net.Conn for
+// the opt-in multi-host MCP test. Production remote links are opened by the
+// daemon's host router, not by the app.
+type testStdioConn struct {
+	in   io.WriteCloser
+	out  io.ReadCloser
+	once sync.Once
+	done chan struct{}
+}
+
+func startTestStdioConn(cmd *exec.Cmd) (net.Conn, error) {
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = in.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = in.Close()
+		_ = out.Close()
+		return nil, err
+	}
+	c := &testStdioConn{in: in, out: out, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(c.done)
+	}()
+	return c, nil
+}
+
+func (c *testStdioConn) Read(p []byte) (int, error)  { return c.out.Read(p) }
+func (c *testStdioConn) Write(p []byte) (int, error) { return c.in.Write(p) }
+func (c *testStdioConn) Close() error {
+	var err error
+	c.once.Do(func() {
+		_ = c.in.Close()
+		err = c.out.Close()
+	})
+	return err
+}
+func (c *testStdioConn) LocalAddr() net.Addr              { return testStdioAddr("local") }
+func (c *testStdioConn) RemoteAddr() net.Addr             { return testStdioAddr("remote") }
+func (c *testStdioConn) SetDeadline(time.Time) error      { return nil }
+func (c *testStdioConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *testStdioConn) SetWriteDeadline(time.Time) error { return nil }
+
+type testStdioAddr string
+
+func (a testStdioAddr) Network() string { return "stdio" }
+func (a testStdioAddr) String() string  { return string(a) }

@@ -66,6 +66,7 @@ type HostStatus struct {
 	Progress     HostProgress        `json:"progress"`
 	Installed    bool                `json:"installed,omitempty"`
 	Arch         string              `json:"arch,omitempty"`
+	Home         string              `json:"home,omitempty"`
 	Version      string              `json:"version,omitempty"`
 	Tunnel       string              `json:"tunnel,omitempty"`
 	Error        *HostError          `json:"error,omitempty"`
@@ -116,5 +117,6 @@ type HostsProbeResult struct {
 	OK       bool   `json:"ok"`
 	Arch     string `json:"arch,omitempty"`
 	Platform string `json:"platform,omitempty"`
+	Home     string `json:"home,omitempty"`
 	Error    string `json:"error,omitempty"`
 }

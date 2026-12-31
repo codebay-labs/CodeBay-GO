@@ -108,7 +108,7 @@ func fileOpsHarness(t *testing.T, fake *fileOpsFake) (*App, projects.Project) {
 		return dialDaemon(ctx, socket)
 	})
 	a := &App{}
-	a.remotes = map[string]*remoteBackend{"h": {host: "h", transport: transport, staleChecked: true}}
+	a.remotes = map[string]*remoteBackend{"h": {host: "h", transport: transport}}
 	wireTestHostRoute(a)
 	return a, projects.Project{ID: "p1", Path: "/srv/remote-only", Remote: "h"}
 }

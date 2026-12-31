@@ -3128,3 +3128,19 @@ func (sess *Session) turnDelta() (uint64, *acp.Cost) {
 	}
 	return sess.usage.Since(sess.turnUsage)
 }
+
+// BiliTurns preserves request order; the wire never uses structs as JSON keys.
+func (s *Service) BiliTurns(ctx context.Context, raw json.RawMessage) (any, error) {
+	var turns []bilicontext.Turn
+	if err := json.Unmarshal(raw, &turns); err != nil {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid turns")
+	}
+	out := make([]bilicontext.Reading, len(turns))
+	if s.bili != nil {
+		samples := s.bili.ReadTurns(ctx, turns)
+		for i, t := range turns {
+			out[i] = samples[t]
+		}
+	}
+	return out, nil
+}

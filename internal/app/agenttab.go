@@ -11,7 +11,6 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,8 +24,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/files"
-	"github.com/codebay-labs/codebay-go/internal/gitdiff"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
@@ -796,15 +793,15 @@ func (a *App) agentOpenSplitDiffWithPatch(tab *Tab, path, area, patchText string
 		a.agentOpenGitDiffTab(tab, path, area)
 		return
 	}
-	fallback := gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged}
+	fallback := protocol.GitFileChange{Path: path, Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged}
 	switch area {
 	case "staged":
-		fallback.Area = gitread.Staged
+		fallback.Area = protocol.GitAreaStaged
 	case "untracked":
-		fallback.Area = gitread.UntrackedArea
-		fallback.Kind = gitread.Added
+		fallback.Area = protocol.GitAreaUntracked
+		fallback.Kind = protocol.GitChangeAdded
 	case "conflicted":
-		fallback.Area = gitread.Conflicted
+		fallback.Area = protocol.GitAreaConflicted
 	}
 	// The inspector renders inside the right dock; expand the dock whenever it
 	// is collapsed (including after the user manually collapsed it while a diff
@@ -834,23 +831,8 @@ func (a *App) agentOpenSplitDiffWithPatch(tab *Tab, path, area, patchText string
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		if err != nil {
-			a.post(func() {
-				if tab.agentSplitDiffPath != path {
-					return
-				}
-				tab.agentSplitDiffBusy = false
-				if toolPatch != nil {
-					tab.agentSplitDiff = toolPatch
-					tab.agentSplitDiffState = nil
-					return
-				}
-				tab.agentSplitDiffErr = err.Error()
-			})
-			return
-		}
-		root, rootErr := reader.RepositoryRoot(ctx, dir)
+		gateway := a.gitForProject(project)
+		root, rootErr := gateway.RepositoryRoot(ctx, dir)
 		repoOK := rootErr == nil && root != ""
 		if !repoOK {
 			root = dir
@@ -871,8 +853,8 @@ func (a *App) agentOpenSplitDiffWithPatch(tab *Tab, path, area, patchText string
 			})
 			return
 		}
-		change := gitread.FileChange{Path: rel, Kind: fallback.Kind, Area: fallback.Area}
-		if status, e := reader.ReadStatus(ctx, dir); e == nil {
+		change := protocol.GitFileChange{Path: rel, Kind: fallback.Kind, Area: fallback.Area}
+		if status, e := gateway.ReadStatus(ctx, dir); e == nil {
 			for _, c := range status.Changes {
 				if c.Path == rel {
 					change = c
@@ -880,7 +862,7 @@ func (a *App) agentOpenSplitDiffWithPatch(tab *Tab, path, area, patchText string
 				}
 			}
 		}
-		patch, err := reader.FilePatchWith(ctx, dir, change, gitread.FilePatchOptions{
+		patch, err := gateway.FilePatchWith(ctx, dir, change, protocol.GitFilePatchOptions{
 			IgnoreWhitespace: a.wbIgnoreWhitespace(),
 		})
 		a.post(func() {
@@ -923,7 +905,7 @@ func agentRepoRelPath(root, path string) (string, bool) {
 
 // agentToolPatchFor looks up the most recent ACP inline diff patch recorded on
 // tab for path.
-func agentToolPatchFor(tab *Tab, path string) *gitdiff.Patch {
+func agentToolPatchFor(tab *Tab, path string) *protocol.GitDiffPatch {
 	if tab == nil || path == "" {
 		return nil
 	}
@@ -950,14 +932,14 @@ func agentToolPatchFor(tab *Tab, path string) *gitdiff.Patch {
 }
 
 // parseToolDiffPatch turns a unified diff string emitted by ACP tool folding
-// into a gitdiff.Patch, repairing truncated hunk counts so 200+ line inline
+// into a protocol.GitDiffPatch, repairing truncated hunk counts so 200+ line inline
 // diffs still render in the diff viewer.
-func parseToolDiffPatch(path, patchText string) *gitdiff.Patch {
+func parseToolDiffPatch(path, patchText string) *protocol.GitDiffPatch {
 	patchText = strings.TrimSpace(patchText)
 	if patchText == "" {
 		return nil
 	}
-	p := gitdiff.ParseUnified(path, patchText)
+	p := protocol.ParseGitUnified(path, patchText)
 	if !p.HasNoTextualChanges() {
 		return &p
 	}
@@ -1004,7 +986,7 @@ func parseToolDiffPatch(path, patchText string) *gitdiff.Patch {
 		}
 	}
 	rebuilt := fmt.Sprintf("@@ -%d,%d +%d,%d @@\n%s", oldStart, oldN, newStart, newN, strings.Join(body, "\n"))
-	p = gitdiff.ParseUnified(path, rebuilt)
+	p = protocol.ParseGitUnified(path, rebuilt)
 	if p.HasNoTextualChanges() {
 		return nil
 	}
@@ -1037,14 +1019,14 @@ func (a *App) agentRefreshBranch(tab *Tab) {
 	}
 	tab.agentBranchLoaded = true
 	dir := tab.WorkspacePath
+	project, ok := a.project(tab.ProjectID)
+	if !ok {
+		project = projects.Project{Path: dir}
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		if err != nil {
-			return
-		}
-		status, err := reader.ReadStatus(ctx, dir)
+		status, err := a.gitForProject(project).ReadStatus(ctx, dir)
 		if err != nil || status.Branch == "" {
 			return
 		}
@@ -1357,7 +1339,7 @@ func (a *App) agentAddFiles(tab *Tab, paths []string) {
 			path = abs
 		}
 		att := agentAttachment{Path: path, Name: filepath.Base(path)}
-		_, statErr := os.Stat(path)
+		_, statErr := a.localInfo(path)
 		localExists := statErr == nil
 		project, hasProject := a.project(tab.ProjectID)
 		remote := hasProject && project.Remote != ""
@@ -1372,7 +1354,7 @@ func (a *App) agentAddFiles(tab *Tab, paths []string) {
 			// main thread, or attaching a picture janks the whole window. A Mac
 			// picture on a remote tab rides inline too -- base64 crosses SSH.
 			go func(path, mime string, att agentAttachment) {
-				if data, err := os.ReadFile(path); err == nil {
+				if data, err := a.readBytes(context.Background(), "", path, 64<<20); err == nil {
 					data, mime = compressImage(data, mime)
 					if len(data) <= files.MaxAttachmentBytes {
 						att.IsImage = true
@@ -1943,8 +1925,9 @@ func (a *App) persistAgentTabs() {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(paths.DataDir(), 0o755)
-	_ = os.WriteFile(agentTabsFile(), data, 0o644)
+	if err := a.writeBytes(context.Background(), "", agentTabsFile(), data); err != nil {
+		a.err = err.Error()
+	}
 }
 
 // restorePersistedAgentTabs reopens what the last run left on screen when the
@@ -1952,7 +1935,7 @@ func (a *App) persistAgentTabs() {
 // immediately in dormant mode (lazy spawn) so startup does not launch a fleet
 // of background agent processes simultaneously.
 func (a *App) restorePersistedAgentTabs() {
-	data, err := os.ReadFile(agentTabsFile())
+	data, err := a.readBytes(context.Background(), "", agentTabsFile(), 64<<20)
 	if err != nil {
 		return
 	}

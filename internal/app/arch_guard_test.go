@@ -37,7 +37,21 @@ var archGuardBannedImports = map[string]string{
 	"internal/settingsapi":   "RPC handlers belong to the daemon",
 	"internal/systemapi":     "RPC handlers belong to the daemon",
 	"internal/relay":         "relay transport belongs to the daemon",
+	"internal/gitdiff":       "execution belongs to the daemon",
+	"internal/gitgraph":      "execution belongs to the daemon",
+	"internal/gitlog":        "execution belongs to the daemon",
+	"internal/gitread":       "execution belongs to the daemon",
+	"internal/gitwrite":      "execution belongs to the daemon",
+	"internal/gitx":          "execution belongs to the daemon",
+	"internal/cbvfsserver":   "execution belongs to the daemon",
+	"internal/sessionlock":   "lease checks belong to daemon",
 	"internal/remotessh":     "remote SSH transport belongs to the daemon",
+	"internal/hostrouter":    "SSH host routing and tunnels belong to the daemon",
+	"internal/lspapi":        "LSP process management belongs to the daemon",
+	"internal/vfsapi":        "remote VFS mounts belong to the daemon",
+	"internal/filesapi":      "file transfer handlers belong to the daemon",
+	"internal/gitapi":        "git read handlers belong to the daemon",
+	"internal/gitwriteapi":   "git write handlers belong to the daemon",
 	"internal/contextengine": "context engine belongs to the daemon",
 	"internal/settings":      "settings storage must stay behind the daemon RPC boundary",
 	"internal/tabs":          "terminal tab storage must stay behind the daemon RPC boundary",
@@ -52,17 +66,19 @@ var archGuardBannedImports = map[string]string{
 // workspace.State) stay legal until the remaining UI code migrates, but the
 // desktop must always reach durable state through daemon RPCs.
 var archGuardBannedStoreCalls = map[string][]string{
-	"internal/projects":   {"Open"},
-	"internal/workspace":  {"Open"},
-	"internal/settings":   {"Open"},
-	"internal/tabs":       {"Open"},
-	"internal/indexdb":    {"Open"},
-	"internal/agentsapi":  {"New"},
-	"internal/quota":      {"NewService", "NewStore", "StoreIn"},
-	"internal/ai":         {"NewKeyStore", "KeyStoreIn", "NewClient"},
-	"internal/completion": {"NewClient"},
-	"internal/channels":   {"Open", "NewHub"},
-	"internal/sidequery":  {"New", "NewWithSettings"},
+	"internal/lsp":         {"Start", "StartCommand", "Install", "Installed", "Find", "RootFor", "ResolveSpec", "InstallPlan"},
+	"internal/projects":    {"Open"},
+	"internal/workspace":   {"Open"},
+	"internal/settings":    {"Open"},
+	"internal/tabs":        {"Open"},
+	"internal/indexdb":     {"Open"},
+	"internal/agentsapi":   {"New"},
+	"internal/quota":       {"NewService", "NewStore", "StoreIn"},
+	"internal/bilicontext": {"NewManager"},
+	"internal/ai":          {"NewKeyStore", "KeyStoreIn", "NewClient"},
+	"internal/completion":  {"NewClient"},
+	"internal/channels":    {"Open", "NewHub"},
+	"internal/sidequery":   {"New", "NewWithSettings"},
 }
 
 // archGuardBannedLiterals are durable-storage table names or file names that
@@ -101,31 +117,23 @@ var archGuardLegacyImportCaps = map[string]int{
 	"internal/agentsession": 13,
 	"internal/ai":           3,
 	"internal/bilicontext":  5,
-	"internal/cbvfsserver":  1,
 	"internal/channels":     31,
 	"internal/chatbridge":   1,
 	"internal/completion":   4,
 	"internal/files":        11,
-	"internal/gitdiff":      6,
-	"internal/gitgraph":     3,
-	"internal/gitlog":       8,
-	"internal/gitread":      19,
-	"internal/gitwrite":     11,
-	"internal/gitx":         1,
-	"internal/launch":       22,
+	"internal/launch":       21,
 	"internal/lsp":          11,
 	"internal/policy":       3,
 	"internal/projects":     31,
 	"internal/proxyconfig":  4,
 	"internal/quota":        2,
-	"internal/sessionlock":  1,
 	"internal/skillsapi":    3,
 	"internal/workspace":    22,
 }
 
 const (
-	archGuardMaxOsCalls      = 111
-	archGuardMaxExecCommands = 20
+	archGuardMaxOsCalls      = 28
+	archGuardMaxExecCommands = 6
 )
 
 type archGuardCallSite struct {

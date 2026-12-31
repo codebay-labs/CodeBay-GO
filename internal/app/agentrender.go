@@ -11,7 +11,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
-	"github.com/codebay-labs/codebay-go/internal/gitdiff"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // sampleAgentPermissionRequest is the approval the sample conversation shows so
@@ -249,24 +249,24 @@ func (a *App) ConfigureAgentSplitForRender() {
 	tab.agentSplitDiffErr = ""
 	a.dockCollapsed = false
 	oldStart, newStart := 40, 40
-	tab.agentSplitDiff = &gitdiff.Patch{
+	tab.agentSplitDiff = &protocol.GitDiffPatch{
 		Path:         "internal/login/login.go",
 		OriginalPath: "internal/login/login.go",
-		Hunks: []gitdiff.Hunk{{
+		Hunks: []protocol.GitDiffHunk{{
 			OldStart: &oldStart,
 			NewStart: &newStart,
 			Section:  "func (c *Client) Login(ctx context.Context) error",
-			Lines: []gitdiff.Line{
-				{Kind: gitdiff.Context, Text: " func (c *Client) Login(ctx context.Context) error {"},
-				{Kind: gitdiff.Removed, Text: "-\treturn c.doLogin(ctx)"},
-				{Kind: gitdiff.Added, Text: "+\tfor attempt := 0; attempt < 3; attempt++ {"},
-				{Kind: gitdiff.Added, Text: "+\t\tif err := c.doLogin(ctx); err == nil {"},
-				{Kind: gitdiff.Added, Text: "+\t\t\treturn nil"},
-				{Kind: gitdiff.Added, Text: "+\t\t}"},
-				{Kind: gitdiff.Added, Text: "+\t\ttime.Sleep(time.Duration(1<<attempt) * 200 * time.Millisecond)"},
-				{Kind: gitdiff.Added, Text: "+\t}"},
-				{Kind: gitdiff.Added, Text: "+\treturn ErrLoginFailed"},
-				{Kind: gitdiff.Context, Text: " }"},
+			Lines: []protocol.GitDiffLine{
+				{Kind: protocol.GitDiffContext, Text: " func (c *Client) Login(ctx context.Context) error {"},
+				{Kind: protocol.GitDiffRemoved, Text: "-\treturn c.doLogin(ctx)"},
+				{Kind: protocol.GitDiffAdded, Text: "+\tfor attempt := 0; attempt < 3; attempt++ {"},
+				{Kind: protocol.GitDiffAdded, Text: "+\t\tif err := c.doLogin(ctx); err == nil {"},
+				{Kind: protocol.GitDiffAdded, Text: "+\t\t\treturn nil"},
+				{Kind: protocol.GitDiffAdded, Text: "+\t\t}"},
+				{Kind: protocol.GitDiffAdded, Text: "+\t\ttime.Sleep(time.Duration(1<<attempt) * 200 * time.Millisecond)"},
+				{Kind: protocol.GitDiffAdded, Text: "+\t}"},
+				{Kind: protocol.GitDiffAdded, Text: "+\treturn ErrLoginFailed"},
+				{Kind: protocol.GitDiffContext, Text: " }"},
 			},
 		}},
 	}

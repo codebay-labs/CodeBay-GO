@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -11,11 +10,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitgraph"
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // branchPanel is one project's branch table, read off the main thread so a
@@ -23,13 +19,13 @@ import (
 type branchPanel struct {
 	loading  bool
 	loaded   bool
-	branches []gitread.Branch
+	branches []protocol.GitBranch
 	err      string
 
 	// history is the whole-repository graph the branch page draws: recent
 	// commits from every ref, laid out once so the rows keep their lanes.
-	history    []gitlog.Commit
-	graphRows  []gitgraph.Row
+	history    []protocol.GitCommit
+	graphRows  []protocol.GitGraphRow
 	graphWidth float32
 	historyErr string
 }
@@ -131,19 +127,17 @@ func (a *App) ensureBranches(project projects.Project, root string) *branchPanel
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		result := &branchPanel{loaded: true}
-		reader, err := a.gitReader()
-		if err != nil {
-			result.err = err.Error()
-		} else if list, err := reader.Branches(ctx, root, "HEAD"); err == nil {
+		gateway := a.gitForProject(project)
+		if list, err := gateway.Branches(ctx, root, "HEAD"); err == nil {
 			result.branches = list
-		} else if list, retry := reader.Branches(ctx, root, ""); retry == nil {
+		} else if list, retry := gateway.Branches(ctx, root, ""); retry == nil {
 			// A repository with no commit yet has no HEAD to measure "merged" on.
 			result.branches = list
 		} else {
 			result.err = err.Error()
 		}
 		if result.err == "" {
-			a.readBranchHistory(ctx, root, result)
+			a.readBranchHistory(ctx, gateway, root, result)
 		}
 		a.post(func() {
 			// A write may have dropped this entry while the read ran; its answer
@@ -162,13 +156,8 @@ func (a *App) ensureBranches(project projects.Project, root string) *branchPanel
 // The branch page draws these rows as the relationship graph, so this is a
 // bonus: when it fails the list still works and the page says why the graph is
 // missing.
-func (a *App) readBranchHistory(ctx context.Context, root string, result *branchPanel) {
-	reader, err := a.gitLog()
-	if err != nil {
-		result.historyErr = err.Error()
-		return
-	}
-	page, err := reader.Log(ctx, root, gitlog.Options{
+func (a *App) readBranchHistory(ctx context.Context, gateway *gitGateway, root string, result *branchPanel) {
+	graph, err := gateway.Graph(ctx, root, protocol.GitLogOptions{
 		Limit:    branchHistoryLimit,
 		Revision: "--all",
 		Topo:     true,
@@ -177,8 +166,11 @@ func (a *App) readBranchHistory(ctx context.Context, root string, result *branch
 		result.historyErr = err.Error()
 		return
 	}
-	result.history = page.Commits
-	result.graphRows = gitgraph.Lanes(page.Commits)
+	result.history = graph.Commits
+	result.graphRows = graph.Rows
+	if len(result.graphRows) == 0 && len(graph.Commits) > 0 {
+		result.graphRows = protocol.GitLanes(graph.Commits)
+	}
 	result.graphWidth = wbGraphWidth(result.graphRows)
 }
 
@@ -211,7 +203,7 @@ func (a *App) gitBranchesMainBody(branchProject projects.Project, branchRoot, br
 			unmerged++
 		}
 	}
-	byName := make(map[string]gitread.Branch, len(panel.branches))
+	byName := make(map[string]protocol.GitBranch, len(panel.branches))
 	for _, branch := range panel.branches {
 		byName[branch.Name] = branch
 	}
@@ -280,7 +272,7 @@ func (a *App) gitBranchesMainBody(branchProject projects.Project, branchRoot, br
 
 // gitBranchGraphRow is one commit in the relationship graph: lanes on the left,
 // subject and branch chips leading, then the quiet hash/author/date line.
-func (a *App) gitBranchGraphRow(panel *branchPanel, data *panelData, commit gitlog.Commit, i int, byName map[string]gitread.Branch) {
+func (a *App) gitBranchGraphRow(panel *branchPanel, data *panelData, commit protocol.GitCommit, i int, byName map[string]protocol.GitBranch) {
 	p := a.palette
 	const rowHeight = 36
 	row := ui.Row().Key(commit.Hash).Style(s.Height(rowHeight), s.Padding(0, 8), s.Gap(8), s.Align(s.Center))
@@ -325,7 +317,7 @@ func (a *App) gitBranchGraphRow(panel *branchPanel, data *panelData, commit gitl
 
 // branchRefChip is one branch or tag a commit carries. A remote branch reads
 // cyan, the current branch green, merged work quiet; tags fall back to gold.
-func (a *App) branchRefChip(ref string, branch gitread.Branch, current bool) {
+func (a *App) branchRefChip(ref string, branch protocol.GitBranch, current bool) {
 	p := a.palette
 	background, ink := p.Raised, p.Gold
 	switch {
@@ -363,7 +355,7 @@ func (a *App) branchGroupLabel(label string, count int) {
 	})
 }
 
-func (a *App) branchRow(project projects.Project, branch gitread.Branch, data *panelData) {
+func (a *App) branchRow(project projects.Project, branch protocol.GitBranch, data *panelData) {
 	p := a.palette
 	current := branch.Name == data.branch
 	row := ui.Row().Key("br:"+project.ID+":"+filepath.Clean(project.Path)+":"+branch.Name).Style(s.Height(dockRowHeight-4), s.Padding(0, 6), s.Gap(6), s.Radius(rowRadius), s.Align(s.Center))
@@ -421,8 +413,8 @@ func (a *App) branchRow(project projects.Project, branch gitread.Branch, data *p
 }
 
 // localBranches keeps the branches this checkout can switch to directly.
-func localBranches(list []gitread.Branch) []gitread.Branch {
-	locals := make([]gitread.Branch, 0, len(list))
+func localBranches(list []protocol.GitBranch) []protocol.GitBranch {
+	locals := make([]protocol.GitBranch, 0, len(list))
 	for _, branch := range list {
 		if !branch.Remote {
 			locals = append(locals, branch)
@@ -433,8 +425,8 @@ func localBranches(list []gitread.Branch) []gitread.Branch {
 
 // remoteBranches keeps the remote-tracking rows, which can be merged or checked
 // out as a local branch that tracks them.
-func remoteBranches(list []gitread.Branch) []gitread.Branch {
-	remotes := make([]gitread.Branch, 0, len(list))
+func remoteBranches(list []protocol.GitBranch) []protocol.GitBranch {
+	remotes := make([]protocol.GitBranch, 0, len(list))
 	for _, branch := range list {
 		if branch.Remote {
 			remotes = append(remotes, branch)
@@ -445,7 +437,7 @@ func remoteBranches(list []gitread.Branch) []gitread.Branch {
 
 // branchDotColor is the row's state at a glance: current, remote-tracking,
 // already landed, or still carrying work that has not merged.
-func branchDotColor(p Palette, branch gitread.Branch, current bool) s.Color {
+func branchDotColor(p Palette, branch protocol.GitBranch, current bool) s.Color {
 	switch {
 	case current:
 		return p.Green
@@ -461,7 +453,7 @@ func branchDotColor(p Palette, branch gitread.Branch, current bool) s.Color {
 
 // branchMeta is a row's trailing fact, one thing at a time: where it is checked
 // out, how far it drifted, or whether its work already landed.
-func branchMeta(branch gitread.Branch, current bool) string {
+func branchMeta(branch protocol.GitBranch, current bool) string {
 	switch {
 	case current:
 		return t("当前", "Current")
@@ -480,7 +472,7 @@ func branchMeta(branch gitread.Branch, current bool) string {
 	return t("未合并", "Unmerged")
 }
 
-func branchMetaColor(p Palette, branch gitread.Branch, current bool) s.Color {
+func branchMetaColor(p Palette, branch protocol.GitBranch, current bool) s.Color {
 	switch {
 	case current:
 		return p.Green
@@ -495,7 +487,7 @@ func branchMetaColor(p Palette, branch gitread.Branch, current bool) s.Color {
 }
 
 // checkoutBranch switches the project's checkout to branch.
-func (a *App) checkoutBranch(project projects.Project, branch gitread.Branch) {
+func (a *App) checkoutBranch(project projects.Project, branch protocol.GitBranch) {
 	root := a.branchRepoRoot(project)
 	currentBranch := a.projectCurrentBranch(project)
 	if branch.Name == currentBranch {
@@ -525,12 +517,12 @@ func (a *App) checkoutBranch(project projects.Project, branch gitread.Branch) {
 		}
 	}
 	a.dockWrite(t("检出失败", "Checkout failed"), done, project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			err := writer.Checkout(ctx, root, name, start)
+		func(ctx context.Context, gateway *gitGateway) error {
+			err := gateway.Checkout(ctx, root, name, start)
 			// The local branch may already exist with the same name; use it
 			// rather than refusing the click.
-			if start != nil && errors.Is(err, gitwrite.ErrInvalidOption) {
-				return writer.Checkout(ctx, root, name, nil)
+			if start != nil && gitReasonIs(err, protocol.GitReasonInvalidOption) {
+				return gateway.Checkout(ctx, root, name, nil)
 			}
 			return err
 		}, a.afterGitChange)
@@ -538,29 +530,29 @@ func (a *App) checkoutBranch(project projects.Project, branch gitread.Branch) {
 
 // mergeBranch brings a branch into the current checkout, adding a merge commit
 // when the histories diverged.
-func (a *App) mergeBranch(project projects.Project, branch gitread.Branch) {
+func (a *App) mergeBranch(project projects.Project, branch protocol.GitBranch) {
 	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("合并失败：不是 git 仓库。", "Merge failed: not a git repository."), true)
 		return
 	}
 	a.dockWrite(t("合并失败", "Merge failed"), t("已合并 ", "Merged ")+branch.Name+t("。", "."), project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			_, err := writer.Merge(ctx, root, branch.Name)
+		func(ctx context.Context, gateway *gitGateway) error {
+			_, err := gateway.Merge(ctx, root, branch.Name)
 			return err
 		}, a.afterGitChange)
 }
 
 // rebaseBranch replays the current branch onto branch.
-func (a *App) rebaseBranch(project projects.Project, branch gitread.Branch) {
+func (a *App) rebaseBranch(project projects.Project, branch protocol.GitBranch) {
 	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("变基失败：不是 git 仓库。", "Rebase failed: not a git repository."), true)
 		return
 	}
 	a.dockWrite(t("变基失败", "Rebase failed"), t("已变基到 ", "Rebased onto ")+branch.Name+t("。", "."), project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			_, err := writer.Rebase(ctx, root, branch.Name)
+		func(ctx context.Context, gateway *gitGateway) error {
+			_, err := gateway.Rebase(ctx, root, branch.Name)
 			return err
 		}, a.afterGitChange)
 }
@@ -616,8 +608,8 @@ func (a *App) createBranch(project projects.Project, name string) {
 		return
 	}
 	a.dockWrite(t("新建分支失败", "Could not create the branch"), t("已新建分支 ", "Created ")+name+t("（未检出）。", " (not checked out)."), project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			return writer.CreateBranch(ctx, root, name, "")
+		func(ctx context.Context, gateway *gitGateway) error {
+			return gateway.CreateBranch(ctx, root, name, "")
 		}, a.afterGitChange)
 }
 
@@ -677,14 +669,14 @@ func (a *App) renameBranch(project projects.Project, from, to string) {
 		return
 	}
 	a.dockWrite(t("重命名失败", "Rename failed"), t("已重命名为 ", "Renamed to ")+to+t("。", "."), project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			return writer.RenameBranch(ctx, root, from, to)
+		func(ctx context.Context, gateway *gitGateway) error {
+			return gateway.RenameBranch(ctx, root, from, to)
 		}, a.afterGitChange)
 }
 
 // askDeleteBranch plans the deletion and asks for confirmation. An unmerged
 // branch is planned again with force, and the confirmation says so.
-func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
+func (a *App) askDeleteBranch(project projects.Project, branch protocol.GitBranch) {
 	root := a.branchRepoRoot(project)
 	if root == "" {
 		a.dockFinish(t("删除分支失败：不是 git 仓库。", "Could not delete the branch: not a git repository."), true)
@@ -700,15 +692,13 @@ func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		var plan gitwrite.Plan
+		gateway := a.gitForProject(project)
+		var plan protocol.GitPlan
 		forced := false
-		if err == nil {
-			plan, err = writer.PlanDeleteBranch(ctx, root, branch.Name, false)
-			if errors.Is(err, gitwrite.ErrBranchNotMerged) {
-				plan, err = writer.PlanDeleteBranch(ctx, root, branch.Name, true)
-				forced = err == nil
-			}
+		plan, err := gateway.PlanDeleteBranch(ctx, root, branch.Name, false)
+		if gitReasonIs(err, protocol.GitReasonBranchNotMerged) {
+			plan, err = gateway.PlanDeleteBranch(ctx, root, branch.Name, true)
+			forced = err == nil
 		}
 		if err != nil {
 			a.post(func() {
@@ -723,7 +713,7 @@ func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
 			action:  t("确认删除", "Delete"),
 			details: branchImpactLines(branch, forced),
 			token:   plan.Token,
-			writer:  writer,
+			writer:  gateway,
 			project: project,
 			done:    t("已删除分支。", "Branch deleted."),
 			failure: t("删除分支失败", "Could not delete the branch"),
@@ -742,7 +732,7 @@ func (a *App) askDeleteBranch(project projects.Project, branch gitread.Branch) {
 }
 
 // branchImpactLines is what a deletion says it would lose.
-func branchImpactLines(branch gitread.Branch, forced bool) []string {
+func branchImpactLines(branch protocol.GitBranch, forced bool) []string {
 	lines := []string{t("分支：", "Branch: ") + branch.Name}
 	if forced {
 		lines = append(lines, t("提交还没有全部进入当前分支。", "Not every commit is in the current branch yet."))
@@ -764,8 +754,8 @@ func (a *App) fastForwardMain(project projects.Project) {
 		return
 	}
 	a.dockWrite(t("快进失败", "Fast-forward failed"), t("快进完成。", "Fast-forwarded."), project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			_, err := writer.MergeFastForward(ctx, root, "origin/main")
+		func(ctx context.Context, gateway *gitGateway) error {
+			_, err := gateway.MergeFastForward(ctx, root, "origin/main")
 			return err
 		}, a.afterGitChange)
 }
@@ -777,8 +767,8 @@ func (a *App) fetchBranches(project projects.Project) {
 		return
 	}
 	a.dockWrite(t("Fetch 失败", "Fetch failed"), t("Fetch 完成。", "Fetched."), project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			return writer.FetchAll(ctx, root)
+		func(ctx context.Context, gateway *gitGateway) error {
+			return gateway.FetchAll(ctx, root)
 		}, a.afterGitChange)
 }
 
@@ -850,7 +840,7 @@ const (
 
 // branchDrift draws how far a branch drifted from its upstream: the arrows are
 // glyphs the app owns, not characters a font might draw differently.
-func (a *App) branchDrift(branch gitread.Branch) {
+func (a *App) branchDrift(branch protocol.GitBranch) {
 	p := a.palette
 	colour := branchMetaColor(p, branch, false)
 	ui.Row().Style(s.Gap(3), s.Align(s.Center)).Children(func() {

@@ -1828,7 +1828,7 @@ func (a *App) agentPaste(tab *Tab, text string) bool {
 		a.agentAddFiles(tab, files)
 		return true
 	}
-	if paths := existingFilePaths(text, a.projectPath(tab)); len(paths) > 0 {
+	if paths := a.existingFilePaths(text, a.projectPath(tab)); len(paths) > 0 {
 		a.agentAddFiles(tab, paths)
 		return true
 	}

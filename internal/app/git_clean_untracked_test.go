@@ -7,8 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 func TestCleanUntrackedFromWorkbenchMenuAndConfirm(tst *testing.T) {
@@ -18,12 +18,12 @@ func TestCleanUntrackedFromWorkbenchMenuAndConfirm(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	state := dockTestApp(tst, project, root)
-	change := gitread.FileChange{
+	change := protocol.GitFileChange{
 		Path: "scratch-note.md",
-		Kind: gitread.Untracked,
-		Area: gitread.UntrackedArea,
+		Kind: protocol.GitChangeUntracked,
+		Area: protocol.GitAreaUntracked,
 	}
-	repo := &wbRepo{project: project, root: root, changes: []gitread.FileChange{change}}
+	repo := &wbRepo{project: project, root: root, changes: []protocol.GitFileChange{change}}
 	state.workbench = &workbench{loaded: true, repos: []*wbRepo{repo}}
 
 	// Verify wbChangeMenu exposes Delete Untracked File… item.
@@ -89,22 +89,22 @@ func TestRemoteLocalGitActionBoundaries(tst *testing.T) {
 	state.projectList = []projects.Project{localProj, remoteProj}
 
 	// 1. canOpenChangeSource
-	if !canOpenChangeSource(localProj, gitread.FileChange{Path: "exist.go", Kind: gitread.Modified, Area: gitread.Unstaged}) {
+	if !state.canOpenChangeSource(localProj, protocol.GitFileChange{Path: "exist.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged}) {
 		tst.Fatal("expected local existing file to be openable")
 	}
-	if canOpenChangeSource(localProj, gitread.FileChange{Path: "missing.go", Kind: gitread.Modified, Area: gitread.Unstaged}) {
+	if state.canOpenChangeSource(localProj, protocol.GitFileChange{Path: "missing.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged}) {
 		tst.Fatal("expected local missing file to be rejected")
 	}
-	if canOpenChangeSource(localProj, gitread.FileChange{Path: "exist.go", Kind: gitread.Deleted, Area: gitread.Unstaged}) {
+	if state.canOpenChangeSource(localProj, protocol.GitFileChange{Path: "exist.go", Kind: protocol.GitChangeDeleted, Area: protocol.GitAreaUnstaged}) {
 		tst.Fatal("expected deleted local file to be rejected")
 	}
-	if !canOpenChangeSource(remoteProj, gitread.FileChange{Path: "internal/foo.go", Kind: gitread.Untracked, Area: gitread.UntrackedArea}) {
+	if !state.canOpenChangeSource(remoteProj, protocol.GitFileChange{Path: "internal/foo.go", Kind: protocol.GitChangeUntracked, Area: protocol.GitAreaUntracked}) {
 		tst.Fatal("expected remote non-deleted file to be openable without local os.Stat")
 	}
-	if canOpenChangeSource(remoteProj, gitread.FileChange{Path: "internal/foo.go", Kind: gitread.Deleted, Area: gitread.Unstaged}) {
+	if state.canOpenChangeSource(remoteProj, protocol.GitFileChange{Path: "internal/foo.go", Kind: protocol.GitChangeDeleted, Area: protocol.GitAreaUnstaged}) {
 		tst.Fatal("expected deleted remote file to be rejected")
 	}
-	if canOpenChangeSource(remoteProj, gitread.FileChange{Path: "docs/", Kind: gitread.Untracked, Area: gitread.UntrackedArea}) {
+	if state.canOpenChangeSource(remoteProj, protocol.GitFileChange{Path: "docs/", Kind: protocol.GitChangeUntracked, Area: protocol.GitAreaUntracked}) {
 		tst.Fatal("expected remote directory entry to be rejected")
 	}
 
@@ -128,10 +128,10 @@ func TestRemoteLocalGitActionBoundaries(tst *testing.T) {
 	}
 
 	// 4. Context menus: local shows Reveal in File Manager; remote omits it and keeps Jump to Source / Copy Path / Delete Untracked.
-	localChange := gitread.FileChange{Path: "exist.go", Kind: gitread.Untracked, Area: gitread.UntrackedArea}
-	remoteChange := gitread.FileChange{Path: "internal/foo.go", Kind: gitread.Untracked, Area: gitread.UntrackedArea}
-	localRepo := &wbRepo{project: localProj, root: localProj.Path, changes: []gitread.FileChange{localChange}}
-	remoteRepo := &wbRepo{project: remoteProj, root: remoteProj.Path, changes: []gitread.FileChange{remoteChange}}
+	localChange := protocol.GitFileChange{Path: "exist.go", Kind: protocol.GitChangeUntracked, Area: protocol.GitAreaUntracked}
+	remoteChange := protocol.GitFileChange{Path: "internal/foo.go", Kind: protocol.GitChangeUntracked, Area: protocol.GitAreaUntracked}
+	localRepo := &wbRepo{project: localProj, root: localProj.Path, changes: []protocol.GitFileChange{localChange}}
+	remoteRepo := &wbRepo{project: remoteProj, root: remoteProj.Path, changes: []protocol.GitFileChange{remoteChange}}
 
 	checkMenu := func(name string, fill func(*ui.Menu), wantPresent, wantAbsent []string) {
 		tst.Helper()

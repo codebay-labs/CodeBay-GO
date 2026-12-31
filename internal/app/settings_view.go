@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"strconv"
 	"strings"
 
@@ -344,6 +345,11 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	// A running server holds the executable, arguments and environment it was
 	// started with, so the open files ask again rather than keep a stale one.
 	if _, touched := patch["lsp"]; touched {
+		go func() {
+			if err := a.daemonCallNow(protocol.MethodLSPReload, struct{}{}, nil); err == nil {
+				a.post(func() { a.syncLSPStates(); a.retryReaderLSP() })
+			}
+		}()
 		a.applyLSP()
 		a.stopReaderLSP()
 		a.retryReaderLSP()

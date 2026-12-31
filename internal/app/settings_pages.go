@@ -17,8 +17,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/completion"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/proxyconfig"
 	"github.com/codebay-labs/codebay-go/internal/updateproxy"
 )
@@ -715,8 +715,8 @@ func (a *App) settingsProjectsPage(writeErr *string) {
 		a.settingsIgnoreRulesField(writeErr)
 		a.settingsIntStepper(t("Git 仓库扫描深度", "Git Repo Scan Depth"),
 			t("自动发现子仓库时的最大目录层级（默认 2 层）", "Max folder depth when auto-discovering Git repositories (default 2)"),
-			[]string{"git", "scanMaxDepth"}, gitread.DefaultRepoScanDepth,
-			gitread.MinRepoScanDepth, gitread.MaxRepoScanDepth, 1, t(" 层", " levels"), writeErr)
+			[]string{"git", "scanMaxDepth"}, protocol.DefaultRepoScanDepth,
+			protocol.MinRepoScanDepth, protocol.MaxRepoScanDepth, 1, t(" 层", " levels"), writeErr)
 	})
 
 	a.settingsSection(t("远程 SSH", "Remote SSH"), "", func() {
@@ -729,7 +729,7 @@ func (a *App) settingsProjectsPage(writeErr *string) {
 			{label: t("交由 ssh 决定", "Leave it to ssh"), value: "ask"},
 		}
 		a.settingsSelectField(t("主机密钥", "Host Key"), []string{"remote", "hostKeyPolicy"}, hostKeys,
-			sshHostKeyPolicy(), settingsKeepValue, writeErr)
+			a.sshHostKeyPolicy(), settingsKeepValue, writeErr)
 	})
 	ui.Text(t("主机名可用 ~/.ssh/config 里的 Host 别名。", "Host names may be aliases from ~/.ssh/config.")).
 		Style(s.FontSize(11.5), s.TextColor(p.Faint), s.PaddingStart(2))
@@ -903,7 +903,8 @@ func (a *App) probeAgentVersion(kind, path string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		version, err := launch.Version(ctx, path)
+		var version string
+		err := a.daemonCall(ctx, protocol.MethodAgentVersion, map[string]string{"path": path}, &version)
 		agentVersionPending.Delete(kind)
 		if err != nil || version == "" {
 			return

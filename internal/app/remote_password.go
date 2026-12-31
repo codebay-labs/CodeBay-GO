@@ -1,199 +1,25 @@
 package app
 
 import (
+	"context"
 	"errors"
-	"io"
-	"net"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
-// Passwords live in memory for this run only: a password-only server (an sshd
-// behind a frp tunnel that refuses publickey) cannot be reached by BatchMode
-// ssh, so the window asks once and lends the answer to every ssh exec through
-// SSH_ASKPASS. The helper is this binary again; it reads the password from a
-// 0600 unix socket, so the secret never touches argv, env or disk.
-// errSSHPasswordPending parks a host whose server only accepts password until
-// the window collects one: rebooting without it repeats the denial.
+// Password entry is a thin UI over the daemon's host auth challenge: the
+// daemon owns verification, keychain storage and the declined state. The app
+// only collects one password into the modal and forwards it with the
+// challenge id it was issued.
 var errSSHPasswordPending = errors.New("等待输入 SSH 密码")
 
-var (
-	sshPasswordMu   sync.Mutex
-	sshPasswords    = map[string]string{}
-	sshAskpassSocks = map[string]net.Listener{}
-)
-
-func sshPasswordFor(host string) string {
-	sshPasswordMu.Lock()
-	defer sshPasswordMu.Unlock()
-	return sshPasswords[host]
-}
-
-// sshAskpassSock is the live broker socket for a host, "" without a password.
-func sshAskpassSock(host string) string {
-	sshPasswordMu.Lock()
-	defer sshPasswordMu.Unlock()
-	if sshAskpassSocks[host] == nil {
-		return ""
-	}
-	return sshAskpassPath(host)
-}
-
-func sshAskpassPath(host string) string {
-	safe := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return '-'
-	}, host)
-	return filepath.Join(os.TempDir(), "cb-pw-"+strconv.Itoa(os.Getpid())+"-"+safe)
-}
-
-// setSSHPassword remembers one password and opens its broker. The broker reads
-// the map per connection, so a corrected password needs no new socket.
-func setSSHPassword(host, pw string) {
-	sshPasswordMu.Lock()
-	defer sshPasswordMu.Unlock()
-	sshPasswords[host] = pw
-	if sshAskpassSocks[host] != nil {
-		return
-	}
-	path := sshAskpassPath(host)
-	_ = os.Remove(path)
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		delete(sshPasswords, host)
-		return
-	}
-	// The socket is the password's only channel: keep it to this user.
-	_ = os.Chmod(path, 0o600)
-	sshAskpassSocks[host] = ln
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			sshPasswordMu.Lock()
-			current := sshPasswords[host]
-			sshPasswordMu.Unlock()
-			_, _ = conn.Write([]byte(current + "\n"))
-			_ = conn.Close()
-		}
-	}()
-}
-
-func clearSSHPassword(host string) {
-	sshPasswordMu.Lock()
-	defer sshPasswordMu.Unlock()
-	delete(sshPasswords, host)
-	if ln := sshAskpassSocks[host]; ln != nil {
-		_ = ln.Close()
-		delete(sshAskpassSocks, host)
-		_ = os.Remove(sshAskpassPath(host))
-	}
-}
-
-// The keychain keeps the password across runs: the platform's own secret
-// store, so no file of ours ever holds it.
-const sshKeychainService = "codebay-ssh"
-
-// loadSSHKeychain is a var so a test can stand in for the platform store.
-var loadSSHKeychain = func(host string) string {
-	out, err := exec.Command("security", "find-generic-password", "-s", sshKeychainService, "-a", host, "-w").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimRight(string(out), "\n")
-}
-
-// ponytail: the password rides security's argv for one instant, readable by
-// same-user processes; Security.framework over cgo if that ever matters.
-var saveSSHKeychain = func(host, pw string) {
-	_ = exec.Command("security", "add-generic-password", "-U", "-s", sshKeychainService, "-a", host, "-w", pw).Run()
-}
-
-// preloadSSHPassword joins a remembered password before the first ssh attempt
-// of a run: waiting for a denial to load it costs a refused round trip every
-// time. A password already cached this run wins over the store.
-func preloadSSHPassword(host string) {
-	if sshPasswordFor(host) != "" {
-		return
-	}
-	if pw := loadSSHKeychain(host); pw != "" {
-		setSSHPassword(host, pw)
-	}
-}
-
-// sshAskpassEnv points ssh at this binary's helper mode when a password is
-// cached. REQUIRE=force makes ssh use the helper without a tty or DISPLAY.
-func sshAskpassEnv(cmd *exec.Cmd, host string) {
-	sock := sshAskpassSock(host)
-	if sock == "" {
-		return
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	cmd.Env = append(os.Environ(),
-		"SSH_ASKPASS="+exe,
-		"SSH_ASKPASS_REQUIRE=force",
-		"CODEBAY_SSH_ASKPASS_SOCK="+sock,
-	)
-}
-
-// sshBatchMode is the non-interactive guard, dropped once a password exists:
-// BatchMode=yes forbids the password auth the helper exists to serve.
-func sshBatchMode(host string) []string {
-	if sshPasswordFor(host) != "" {
-		return nil
-	}
-	return []string{"-o", "BatchMode=yes"}
-}
-
-// sshNeedsPassword reports a refusal that calls for a password: either the
-// offered methods include password, or ssh asked for another password
-// ("Permission denied, please try again.") and kept the final method list out
-// of the truncated stderr line.
-func sshNeedsPassword(detail string) bool {
-	// A broken helper prevents SSH from trying the saved password.
-	if strings.Contains(detail, "ssh_askpass:") || !strings.Contains(detail, "Permission denied") {
-		return false
-	}
-	lower := strings.ToLower(detail)
-	return strings.Contains(lower, "password") || strings.Contains(lower, "please try again")
-}
-
-// sshAskpassReply is the helper's whole job: one password from the broker to
-// stdout, which ssh reads as the answer to its prompt.
-func sshAskpassReply(sock string, w io.Writer) error {
-	conn, err := net.Dial("unix", sock)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	_, err = io.Copy(w, conn)
-	return err
-}
-
-// RunSSHAskpass is the window binary's askpass mode, branched in main before
-// any window setup: ssh execs it with no tty and reads the password off stdout.
-func RunSSHAskpass(sock string) {
-	if err := sshAskpassReply(sock, os.Stdout); err != nil {
-		os.Exit(1)
-	}
-}
-
-// remotePasswordPrompt reports a host that needs a password: the server
-// refused every method but that one.
+// remotePasswordPrompt reports whether the daemon is waiting for a password
+// for host.
 func (a *App) remotePasswordPrompt(host string) bool {
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
@@ -201,7 +27,8 @@ func (a *App) remotePasswordPrompt(host string) bool {
 	return st != nil && st.askPassword
 }
 
-// remotePasswordDraft is the connection view's field binding for a host.
+// remotePasswordDraft returns the modal's bound draft for host, creating the
+// per-host state lazily. The returned pointer is only safe on the UI thread.
 func (a *App) remotePasswordDraft(host string) *string {
 	a.remotesMu.Lock()
 	defer a.remotesMu.Unlock()
@@ -214,30 +41,40 @@ func (a *App) remotePasswordDraft(host string) *string {
 	return &st.pwDraft
 }
 
-// submitRemotePassword stores the typed password and retries the connect.
-func (a *App) submitRemotePassword(host, pw string) {
-	if pw == "" {
-		return
-	}
-	setSSHPassword(host, pw)
-	go saveSSHKeychain(host, pw)
+func (a *App) remotePasswordError(host string) string {
 	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
 	if st := a.remoteStates[host]; st != nil {
-		st.askPassword = false
-		st.pwDraft = ""
+		return st.pwErr
 	}
-	a.remotesMu.Unlock()
-	a.retryRemoteConnect(host)
+	return ""
 }
 
-// noteRemoteAuthFailure turns a password-only refusal into the view's prompt.
-// Clear only the in-memory copy. A denial does not prove that SSH
-// delivered the saved password, so keep the keychain entry until replaced.
-func (a *App) noteRemoteAuthFailure(host string, err error) bool {
-	if err == nil || !sshNeedsPassword(err.Error()) {
-		return false
+func (a *App) remotePasswordSubmitting(host string) bool {
+	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
+	if st := a.remoteStates[host]; st != nil {
+		return st.pwSubmitting
 	}
-	clearSSHPassword(host)
+	return false
+}
+
+func (a *App) remotePasswordChallenge(host string) string {
+	a.remotesMu.Lock()
+	defer a.remotesMu.Unlock()
+	if st := a.remoteStates[host]; st != nil {
+		return st.challengeID
+	}
+	return ""
+}
+
+// submitRemotePassword verifies the password against the daemon's pending
+// challenge. Success starts a fresh connection attempt and lets auth.resolved
+// close the modal; failure keeps the modal open with an inline error.
+func (a *App) submitRemotePassword(host, password string) {
+	if password == "" {
+		return
+	}
 	a.remotesMu.Lock()
 	a.remoteMaps()
 	st := a.remoteStates[host]
@@ -245,22 +82,156 @@ func (a *App) noteRemoteAuthFailure(host string, err error) bool {
 		st = &remoteConnState{}
 		a.remoteStates[host] = st
 	}
+	challenge := st.challengeID
+	if challenge == "" || st.declined || st.pwSubmitting {
+		a.remotesMu.Unlock()
+		return
+	}
+	st.pwSubmitting = true
+	st.pwErr = ""
 	st.askPassword = true
+	st.connecting = false
+	st.declined = false
 	a.remotesMu.Unlock()
-	return true
+	a.invalidateMainWindow()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var status protocol.HostStatus
+		err := a.daemonCall(ctx, protocol.MethodHostsSetPassword, protocol.HostsSetPasswordParams{
+			Host:        host,
+			ChallengeID: challenge,
+			Password:    password,
+			Remember:    true,
+		}, &status)
+		a.remotesMu.Lock()
+		st := a.remoteStates[host]
+		if st == nil || st.declined || st.challengeID != challenge {
+			a.remotesMu.Unlock()
+			return
+		}
+		st.pwSubmitting = false
+		switch {
+		case err != nil:
+			// Conflict: the challenge expired or was superseded by another
+			// attempt. Ask for a fresh connect instead of retrying stale auth.
+			st.askPassword = false
+			st.challengeID = ""
+			st.pwErr = ""
+			st.err = a.hostConnectErrorText(err)
+			if a.pwModalHost == host {
+				a.pwModalHost = ""
+			}
+			delete(a.pwModalAsked, host)
+		case status.Error != nil && status.Error.Reason == "auth_failed":
+			st.askPassword = true
+			st.declined = false
+			st.err = errSSHPasswordPending.Error()
+			st.pwErr = t("密码错误，请重试。", "Incorrect password. Retry.")
+			if a.pwModalHost == "" || a.pwModalHost == host {
+				a.pwModalHost = host
+			}
+			delete(a.pwModalAsked, host)
+		case status.Auth.Pending || (status.Error != nil && status.Error.Reason == "auth_required"):
+			st.askPassword = true
+			st.declined = false
+			if status.Auth.ChallengeID != "" {
+				st.challengeID = status.Auth.ChallengeID
+			}
+			st.err = errSSHPasswordPending.Error()
+			if a.pwModalHost == "" || a.pwModalHost == host {
+				a.pwModalHost = host
+			}
+			delete(a.pwModalAsked, host)
+		default:
+			// The daemon accepted the password and started a new attempt.
+			st.askPassword = false
+			st.challengeID = ""
+			st.pwErr = ""
+			st.declined = false
+			st.connecting = !status.Connected
+			st.err = ""
+			st.frac, st.step = 0, ""
+			if a.pwModalHost == host {
+				a.pwModalHost = ""
+			}
+			delete(a.pwModalAsked, host)
+		}
+		if status.Attempt > st.attempt {
+			st.attempt = status.Attempt
+		}
+		a.remotesMu.Unlock()
+		a.invalidateMainWindow()
+	}()
 }
 
-// remotePasswordModal is the password question as a window-level modal: the
-// first password-only refusal of a run opens it on any screen, and a cancel
-// leaves the retry row's Password… button to reopen it.
+// cancelRemotePassword closes the modal and tells the daemon the challenge is
+// declined, so auto-reconnect will not immediately prompt again. Only an
+// explicit connect/retry clears the declined state.
+func (a *App) cancelRemotePassword(host string) {
+	a.remotesMu.Lock()
+	challenge := ""
+	if st := a.remoteStates[host]; st != nil {
+		challenge = st.challengeID
+		st.askPassword = false
+		st.challengeID = ""
+		st.pwErr = ""
+		st.pwSubmitting = false
+		st.connecting = false
+		st.declined = true
+		st.err = hostErrorReasonText("auth_cancelled", "")
+		st.frac, st.step = 0, ""
+	}
+	if a.pwModalHost == host {
+		a.pwModalHost = ""
+	}
+	delete(a.pwModalAsked, host)
+	a.remotesMu.Unlock()
+	a.invalidateMainWindow()
+	if challenge == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var status protocol.HostStatus
+		if err := a.daemonCall(ctx, protocol.MethodHostsCancelPassword, protocol.HostsCancelPasswordParams{
+			Host:        host,
+			ChallengeID: challenge,
+		}, &status); err == nil {
+			a.mirrorHostStatus(host, status)
+		}
+	}()
+}
+
+// remotePasswordModal is the password question as a window-level modal: a
+// pending daemon challenge opens it on any screen, and cancelling marks the
+// challenge declined until the user explicitly retries or reopens it.
 func (a *App) remotePasswordModal() {
 	watchUI(a.remotePasswordKey, func(string) { a.remotePasswordModalView() })
 }
 
 func (a *App) remotePasswordKey() string {
 	var b strings.Builder
-	b.WriteString(a.pwModalHost)
 	a.remotesMu.Lock()
+	host := a.pwModalHost
+	b.WriteString(host)
+	if host != "" {
+		if st := a.remoteStates[host]; st != nil {
+			if st.askPassword {
+				b.WriteString("|prompt|")
+			} else {
+				b.WriteString("|idle|")
+			}
+			b.WriteString(st.challengeID + "|" + st.pwErr + "|")
+			if st.pwSubmitting {
+				b.WriteString("1")
+			} else {
+				b.WriteString("0")
+			}
+		}
+	}
 	for h, st := range a.remoteStates {
 		if st != nil && st.askPassword && !a.pwModalAsked[h] {
 			b.WriteString("|" + h)
@@ -272,23 +243,33 @@ func (a *App) remotePasswordKey() string {
 
 func (a *App) remotePasswordModalView() {
 	host := a.pwModalHost
+	a.remotesMu.Lock()
+	if host != "" {
+		if st := a.remoteStates[host]; st != nil && !st.askPassword && !st.pwSubmitting && st.challengeID == "" {
+			a.pwModalHost = ""
+			host = ""
+		}
+	}
 	if host == "" {
-		a.remotesMu.Lock()
 		for h, st := range a.remoteStates {
 			if st != nil && st.askPassword && !a.pwModalAsked[h] && (host == "" || h < host) {
 				host = h
 			}
 		}
-		a.remotesMu.Unlock()
-		if host == "" {
-			return
+		if host != "" {
+			if a.pwModalAsked == nil {
+				a.pwModalAsked = map[string]bool{}
+			}
+			a.pwModalAsked[host] = true
+			a.pwModalHost = host
 		}
-		if a.pwModalAsked == nil {
-			a.pwModalAsked = map[string]bool{}
-		}
-		a.pwModalAsked[host] = true
-		a.pwModalHost = host
 	}
+	a.remotesMu.Unlock()
+	if host == "" {
+		return
+	}
+	// Each key change mounts a fresh dialog; the signal starts open like the
+	// other window-level modals so Escape and backdrop dismiss work the same.
 	open := ui.NewSignal(true)
 	p := a.palette
 	panelDialog(open, func(panel ui.Element) {
@@ -301,17 +282,29 @@ func (a *App) remotePasswordModalView() {
 			input.AutoFocus()
 			input.Style(s.Width(s.Fill))
 
-			ui.Text(t("服务器只接受密码登录。密码存入系统钥匙串，下次自动使用。", "The server only accepts password login. The password is kept in the system keychain and reused next time.")).
+			if errText := a.remotePasswordError(host); errText != "" {
+				ui.Text(errText).Style(s.FontSize(metaFont), s.TextColor(p.DangerInk))
+			}
+			ui.Text(t("服务器只接受密码登录。密码仅发送给本机 daemon 用于本次连接。", "The server only accepts password login. The password is sent only to the local daemon for this connection.")).
 				Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 			panelActions().Children(func() {
 				ui.Button(t("取消", "Cancel")).OnClick(func() {
+					a.cancelRemotePassword(host)
 					open.Set(false)
 				})
 
-				connect := panelPrimaryButton(t("连接", "Connect")).Disabled(func() bool { return password.Get() == "" })
+				label := t("连接", "Connect")
+				if a.remotePasswordSubmitting(host) {
+					label = t("验证中…", "Checking…")
+				}
+				connect := panelPrimaryButton(label).Disabled(func() bool {
+					return password.Get() == "" || a.remotePasswordSubmitting(host)
+				})
 				submit := func() {
+					if a.remotePasswordSubmitting(host) {
+						return
+					}
 					if pw := password.Get(); pw != "" {
-						open.Set(false)
 						a.submitRemotePassword(host, pw)
 					}
 				}
@@ -321,8 +314,13 @@ func (a *App) remotePasswordModalView() {
 		})
 	})
 	ui.Watch(open.Get, func(shown, _ bool) {
-		if !shown && a.pwModalHost == host {
-			a.pwModalHost = ""
+		if !shown {
+			a.remotesMu.Lock()
+			if a.pwModalHost == host {
+				a.pwModalHost = ""
+			}
+			a.remotesMu.Unlock()
+			a.invalidateMainWindow()
 		}
 	})
 }

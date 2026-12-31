@@ -10,9 +10,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // commitTab is one commit in the global strip: its facts, its files and the
@@ -24,8 +23,8 @@ type commitTab struct {
 	hash      string
 	title     string
 
-	meta     *gitlog.Commit
-	files    []gitread.CommitFile
+	meta     *protocol.GitCommit
+	files    []protocol.GitCommitFile
 	branches []string
 	loading  bool
 	err      string
@@ -37,9 +36,9 @@ type branchTab struct {
 	projectID string
 	project   projects.Project
 	name      string
-	branch    gitread.Branch
+	branch    protocol.GitBranch
 
-	commits []gitlog.Commit
+	commits []protocol.GitCommit
 	loading bool
 	err     string
 }
@@ -106,30 +105,25 @@ func (a *App) loadCommitTab(t *commitTab) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		var meta *gitlog.Commit
-		var files []gitread.CommitFile
+		gateway := a.gitForProject(t.project)
+		var meta *protocol.GitCommit
+		var files []protocol.GitCommitFile
 		var branches []string
 		var errs []string
-		if log, err := a.gitLog(); err != nil {
-			errs = append(errs, err.Error())
-		} else if page, err := log.Log(ctx, t.project.Path, gitlog.Options{Revision: t.hash, Limit: 1}); err != nil {
+		if page, err := gateway.Log(ctx, t.project.Path, protocol.GitLogOptions{Revision: t.hash, Limit: 1}); err != nil {
 			errs = append(errs, err.Error())
 		} else if len(page.Commits) > 0 {
 			meta = &page.Commits[0]
 		}
-		if git, err := a.gitReader(); err != nil {
+		if fs, err := gateway.CommitFiles(ctx, t.project.Path, t.hash); err != nil {
 			errs = append(errs, err.Error())
 		} else {
-			if fs, err := git.CommitFiles(ctx, t.project.Path, t.hash); err != nil {
-				errs = append(errs, err.Error())
-			} else {
-				files = fs
-			}
-			if bs, err := git.BranchesContaining(ctx, t.project.Path, t.hash); err != nil {
-				errs = append(errs, err.Error())
-			} else {
-				branches = bs
-			}
+			files = fs
+		}
+		if bs, err := gateway.BranchesContaining(ctx, t.project.Path, t.hash); err != nil {
+			errs = append(errs, err.Error())
+		} else {
+			branches = bs
 		}
 		a.post(func() {
 			t.loading = false
@@ -142,7 +136,7 @@ func (a *App) loadCommitTab(t *commitTab) {
 	}()
 }
 
-func (a *App) branchTabFor(project projects.Project, branch gitread.Branch) *branchTab {
+func (a *App) branchTabFor(project projects.Project, branch protocol.GitBranch) *branchTab {
 	for _, t := range a.branchTabs {
 		if wbSameProjectRepo(t.project, project) && t.name == branch.Name {
 			return t
@@ -161,7 +155,7 @@ func (a *App) branchTabFor(project projects.Project, branch gitread.Branch) *bra
 }
 
 // openBranchTab puts one branch in front, reading its log once.
-func (a *App) openBranchTab(project projects.Project, branch gitread.Branch) {
+func (a *App) openBranchTab(project projects.Project, branch protocol.GitBranch) {
 	t := a.branchTabFor(project, branch)
 	t.branch = branch
 	a.branchActive = t
@@ -203,11 +197,9 @@ func (a *App) loadBranchTab(t *branchTab) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		var commits []gitlog.Commit
+		var commits []protocol.GitCommit
 		var errText string
-		if log, err := a.gitLog(); err != nil {
-			errText = err.Error()
-		} else if page, err := log.Log(ctx, t.project.Path, gitlog.Options{Revision: t.name, Limit: 100}); err != nil {
+		if page, err := a.gitForProject(t.project).Log(ctx, t.project.Path, protocol.GitLogOptions{Revision: t.name, Limit: 100}); err != nil {
 			errText = err.Error()
 		} else {
 			commits = page.Commits
@@ -226,11 +218,9 @@ func (a *App) OpenCommitForRender() {
 	if !ok {
 		return
 	}
-	log, err := a.gitLog()
-	if err != nil {
-		return
-	}
-	page, err := log.Log(context.Background(), p.Path, gitlog.Options{Limit: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	page, err := a.gitForProject(p).Log(ctx, p.Path, protocol.GitLogOptions{Limit: 1})
 	if err != nil || len(page.Commits) == 0 {
 		return
 	}
@@ -240,7 +230,7 @@ func (a *App) OpenCommitForRender() {
 // OpenBranchForRender opens one branch as a tab, for the renderer.
 func (a *App) OpenBranchForRender(name string) {
 	if p, ok := a.project(a.activeProject); ok {
-		a.openBranchTab(p, gitread.Branch{Name: name})
+		a.openBranchTab(p, protocol.GitBranch{Name: name})
 	}
 }
 
@@ -505,7 +495,7 @@ func (a *App) branchTabView() {
 
 // gitLogRow is one commit line: short hash, subject, date; a click opens the
 // commit's own tab. The dock's two faces and the branch tab share it.
-func (a *App) gitLogRow(project projects.Project, commit gitlog.Commit) {
+func (a *App) gitLogRow(project projects.Project, commit protocol.GitCommit) {
 	p := a.palette
 	row := ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6))
 	row.Style(s.Hover(s.Background(p.Hover)))
@@ -543,7 +533,7 @@ func (a *App) commitBranchFace(tab *commitTab) {
 						ui.Text(name).Style(s.FontSize(11), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…"))
 					})
 					row.OnClick(func() {
-						a.openBranchTab(tab.project, gitread.Branch{Name: name})
+						a.openBranchTab(tab.project, protocol.GitBranch{Name: name})
 					})
 				}
 				if len(tab.branches) == 0 {

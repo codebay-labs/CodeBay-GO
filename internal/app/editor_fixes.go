@@ -2,10 +2,8 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os/exec"
-	"strings"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -76,35 +74,11 @@ func (a *App) formatPlanFor(tab *readerTab) formatPlan {
 	return plan
 }
 
-var (
-	errNoFormatCommand = errors.New("no formatter command is set")
-	errNoFormatOutput  = errors.New("the formatter wrote nothing")
-)
-
-// formatThroughCommand runs an outside formatter: it reads the text on stdin and
-// writes the formatted text to stdout. {file} becomes the file's path, for the
-// formatters that ask for their own name.
-func formatThroughCommand(ctx context.Context, command, file, text string) (string, error) {
-	args := splitArguments(command)
-	if len(args) == 0 {
-		return text, errNoFormatCommand
-	}
-	for i := range args {
-		args[i] = strings.ReplaceAll(args[i], "{file}", file)
-	}
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Stdin = strings.NewReader(text)
-	out, stderr := &strings.Builder{}, &strings.Builder{}
-	cmd.Stdout, cmd.Stderr = out, stderr
-	if err := cmd.Run(); err != nil {
-		if message := strings.TrimSpace(stderr.String()); message != "" {
-			return text, fmt.Errorf("%v: %s", err, message)
-		}
+func (a *App) formatThroughCommand(ctx context.Context, host, command, file, text string) (string, error) {
+	var result string
+	err := a.daemonCall(ctx, protocol.MethodLSPFormatCommand, map[string]any{"host": host, "args": splitArguments(command), "file": file, "text": text}, &result)
+	if err != nil {
 		return text, err
-	}
-	result := out.String()
-	if strings.TrimSpace(result) == "" && strings.TrimSpace(text) != "" {
-		return text, errNoFormatOutput
 	}
 	return result, nil
 }
@@ -112,7 +86,7 @@ func formatThroughCommand(ctx context.Context, command, file, text string) (stri
 // organizeImportsEdits is the server's organize-imports action reduced to the
 // edits it makes to this file. A server without the action, or one that answers
 // a Command instead of an edit, gives no edits rather than an error.
-func organizeImportsEdits(ctx context.Context, client *lsp.Client, uri, text string) ([]lsp.TextEdit, error) {
+func organizeImportsEdits(ctx context.Context, client editorLanguageClient, uri, text string) ([]lsp.TextEdit, error) {
 	actions, err := client.CodeActions(ctx, uri,
 		lsp.Range{Start: lsp.Position{}, End: lsp.PositionAt(text, len(text))},
 		[]string{"source.organizeImports"})
@@ -141,8 +115,9 @@ func organizeImportsEdits(ctx context.Context, client *lsp.Client, uri, text str
 // ahead of the format.
 func (a *App) fixThenSave(tab *readerTab, text string, version uint64) {
 	state := tab.state
-	client, uri := tab.lspWorkspace.client, tab.lspURI
+	client, uri := tab.languageClient(), tab.lspURI
 	plan := a.formatPlanFor(tab)
+	host := a.lspTabHost(tab)
 	abs := a.readerTabAbsPath(tab)
 	wantImports := a.editorOrganizeImports() && client != nil && tab.lspOpen
 	wantFormat := a.editorFormatOnSave() && plan.usable() && (client != nil || !plan.server())
@@ -174,7 +149,7 @@ func (a *App) fixThenSave(tab *readerTab, text string, version uint64) {
 				}
 			}
 		} else if wantFormat {
-			if next, err := formatThroughCommand(ctx, plan.command, abs, result); err == nil {
+			if next, err := a.formatThroughCommand(ctx, host, plan.command, abs, result); err == nil {
 				result = next
 			}
 		}
@@ -222,7 +197,7 @@ func (a *App) organizeImportsPreview() {
 	text := state.Buffer.String()
 	version := state.Buffer.Version()
 	tab.syncDocument(text, version)
-	client, uri := tab.lspWorkspace.client, tab.lspURI
+	client, uri := tab.languageClient(), tab.lspURI
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
@@ -272,7 +247,7 @@ func (a *App) openQuickFixes() {
 			diags = append(diags, d)
 		}
 	}
-	client, uri := tab.lspWorkspace.client, tab.lspURI
+	client, uri := tab.languageClient(), tab.lspURI
 	timeout := lspRequestTimeout(tab)
 	a.quickFixTab = tab
 	a.quickFixVer = version

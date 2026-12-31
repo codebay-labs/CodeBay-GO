@@ -33,6 +33,9 @@ var lspMethodSpecs = map[string]lspMethodSpec{
 	protocol.MethodLSPInstallStatus:    {localOnly: true, mutating: false, idempotent: true},
 	protocol.MethodLSPReload:           {localOnly: true, mutating: true, idempotent: true},
 	protocol.MethodLSPConfigSet:        {localOnly: true, mutating: true, idempotent: true},
+	// External formatter commands run as child processes and are only
+	// reachable through local-only desktop helpers.
+	protocol.MethodLSPFormatCommand: {localOnly: true, mutating: true, idempotent: false},
 
 	// Read-only inventory and editor queries: scoped workspace:read.
 	protocol.MethodLSPWorkspaceList:     {mutating: false, idempotent: true},

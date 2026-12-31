@@ -12,6 +12,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/ai"
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
+	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/diffnotes"
 	"github.com/codebay-labs/codebay-go/internal/diffnotesapi"
 	"github.com/codebay-labs/codebay-go/internal/files"
@@ -163,6 +164,7 @@ func newTestDaemon(dir string) (*testDaemon, error) {
 		return nil, err
 	}
 	reg := rpc.NewRegistry()
+	filesapi.RegisterDesktop(reg)
 	reg.Use(rpc.AuthMiddleware(reg, nil))
 
 	settingsAPI := settingsapi.New(settings.Open(paths.SettingsFile()))
@@ -223,16 +225,35 @@ func newTestDaemon(dir string) (*testDaemon, error) {
 	reg.RegisterWithMeta(protocol.MethodFilesCopy, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite).HostRouted(), filesAPI.Copy)
 	reg.RegisterWithMeta(protocol.MethodFilesPreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Preview)
 
+	registerTestGitRPCs(reg)
+
 	d := &testDaemon{reg: reg, index: index, dir: indexDir, quotaDir: dir}
 	d.cache = newTestCacheStub()
 	d.registerCache(reg)
 	d.registerQuota(reg)
 	registerTestAI(reg, dir)
+	registerTestBili(reg)
 	if err := reg.ValidateAllMeta(); err != nil {
 		_ = os.RemoveAll(indexDir)
 		return nil, err
 	}
 	return d, nil
+}
+
+// registerTestBili registers the daemon's bili.* RPCs with a deterministic
+// unavailable runtime so UI tests do not depend on the host's Node.js setup.
+func registerTestBili(reg *rpc.Registry) {
+	reg.RegisterWithMeta(protocol.MethodBiliStatus, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead),
+		func(context.Context, json.RawMessage) (any, error) {
+			return bilicontext.Status{}, nil
+		})
+	reg.RegisterWithMeta(protocol.MethodBiliInstall, rpc.LocalOnlyMeta(true, false),
+		func(context.Context, json.RawMessage) (any, error) {
+			return map[string]any{
+				"status": bilicontext.Status{Ready: true, NodeInstalled: true, BiliInstalled: true},
+				"logs":   []string{},
+			}, nil
+		})
 }
 
 // registerTestAI registers the daemon's ai.* RPCs with a key store rooted in

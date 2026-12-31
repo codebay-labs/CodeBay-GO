@@ -8,11 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/codebay-labs/codebay-go/internal/gitgraph"
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 const (
@@ -22,30 +19,30 @@ const (
 )
 
 type cachedWBRepo struct {
-	Project     projects.Project     `json:"project"`
-	Root        string               `json:"root"`
-	Branch      string               `json:"branch"`
-	DetachedOID string               `json:"detachedOID,omitempty"`
-	Upstream    string               `json:"upstream,omitempty"`
-	Ahead       int                  `json:"ahead,omitempty"`
-	Behind      int                  `json:"behind,omitempty"`
-	Changes     []gitread.FileChange `json:"changes,omitempty"`
-	Op          gitread.Operation    `json:"op,omitempty"`
-	Remotes     []gitread.Remote     `json:"remotes,omitempty"`
-	Stashes     []gitwrite.Stash     `json:"stashes,omitempty"`
+	Project     projects.Project         `json:"project"`
+	Root        string                   `json:"root"`
+	Branch      string                   `json:"branch"`
+	DetachedOID string                   `json:"detachedOID,omitempty"`
+	Upstream    string                   `json:"upstream,omitempty"`
+	Ahead       int                      `json:"ahead,omitempty"`
+	Behind      int                      `json:"behind,omitempty"`
+	Changes     []protocol.GitFileChange `json:"changes,omitempty"`
+	Op          protocol.GitOperation    `json:"op,omitempty"`
+	Remotes     []protocol.GitRemote     `json:"remotes,omitempty"`
+	Stashes     []protocol.GitStash      `json:"stashes,omitempty"`
 }
 
 type cachedWBLogEntry struct {
-	RepoKey string        `json:"repoKey"`
-	Commit  gitlog.Commit `json:"commit"`
+	RepoKey string             `json:"repoKey"`
+	Commit  protocol.GitCommit `json:"commit"`
 }
 
 type cachedWBLog struct {
-	Entries  []cachedWBLogEntry `json:"entries"`
-	Branches []gitread.Branch   `json:"branches,omitempty"`
-	Tags     []gitread.Tag      `json:"tags,omitempty"`
-	HasMore  bool               `json:"hasMore,omitempty"`
-	Trunc    bool               `json:"trunc,omitempty"`
+	Entries  []cachedWBLogEntry   `json:"entries"`
+	Branches []protocol.GitBranch `json:"branches,omitempty"`
+	Tags     []protocol.GitTag    `json:"tags,omitempty"`
+	HasMore  bool                 `json:"hasMore,omitempty"`
+	Trunc    bool                 `json:"trunc,omitempty"`
 }
 
 func wbSeedsHaveRemote(seeds []projects.Project) bool {
@@ -220,12 +217,12 @@ func (a *App) wbLoadCachedLog(key string, targets []*wbRepo, log *wbLog) bool {
 	log.trunc = payload.Trunc
 	log.loaded = true
 	if !log.multi {
-		commits := make([]gitlog.Commit, len(entries))
+		commits := make([]protocol.GitCommit, len(entries))
 		for i, e := range entries {
 			commits[i] = e.commit
 		}
 		log.commits = commits
-		log.rows = gitgraph.Lanes(commits)
+		log.rows = protocol.GitLanes(commits)
 		log.graphWidth = wbGraphWidth(log.rows)
 	}
 	return true

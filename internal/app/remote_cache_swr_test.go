@@ -7,9 +7,8 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 func TestRemotePanelsDirAndFilesCacheRoundTrip(tst *testing.T) {
@@ -78,7 +77,7 @@ func TestRemoteWorkbenchReposAndLogCacheRoundTrip(tst *testing.T) {
 	r1 := &wbRepo{
 		project: p1, root: p1.Path, branch: "feature-sched", upstream: "origin/feature-sched",
 		ahead: 1, behind: 2, loaded: true,
-		changes: []gitread.FileChange{{Path: "docs/a.md", Kind: gitread.Untracked, Area: gitread.UntrackedArea}},
+		changes: []protocol.GitFileChange{{Path: "docs/a.md", Kind: protocol.GitChangeUntracked, Area: protocol.GitAreaUntracked}},
 	}
 	r2 := &wbRepo{
 		project: p2, root: p2.Path, branch: "main", upstream: "origin/main",
@@ -98,11 +97,11 @@ func TestRemoteWorkbenchReposAndLogCacheRoundTrip(tst *testing.T) {
 	srcLog := &wbLog{
 		multi: true,
 		entries: []wbLogEntry{
-			{repo: r1, commit: gitlog.Commit{Hash: "aaa1111", Subject: "feat: sched", AuthorName: "alice", CommittedAt: now}},
-			{repo: r2, commit: gitlog.Commit{Hash: "bbb2222", Subject: "fix: dy", AuthorName: "bob", CommittedAt: now.Add(-time.Minute)}},
+			{repo: r1, commit: protocol.GitCommit{Hash: "aaa1111", Subject: "feat: sched", AuthorName: "alice", CommittedAt: now}},
+			{repo: r2, commit: protocol.GitCommit{Hash: "bbb2222", Subject: "fix: dy", AuthorName: "bob", CommittedAt: now.Add(-time.Minute)}},
 		},
-		branches: []gitread.Branch{{Name: "feature-sched"}},
-		tags:     []gitread.Tag{{Name: "v1.0.0"}},
+		branches: []protocol.GitBranch{{Name: "feature-sched"}},
+		tags:     []protocol.GitTag{{Name: "v1.0.0"}},
 		hasMore:  true,
 	}
 	a1.wbSaveCachedLog(logKey, srcLog)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,9 +13,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/lsp"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -371,7 +372,17 @@ func TestProjectAndPasswordDialogsDismissAndReopen(t *testing.T) {
 	const host = "password-host.invalid"
 	passwordTitle := tr("SSH 密码", "SSH password")
 	for i := 0; i < 2; i++ {
-		a.pwModalHost = host
+		payload, err := json.Marshal(hostAuthPayload{
+			Host:        host,
+			Attempt:     uint64(i + 1),
+			ChallengeID: "challenge-" + strconv.Itoa(i+1),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !a.applyHostEvent(protocol.Event{Type: protocol.EventHostAuthRequired, Payload: payload}) {
+			t.Fatal("host auth challenge was not handled")
+		}
 		checkVisible(passwordTitle, true)
 		if !tt.HasText(host) {
 			t.Fatalf("password dialog lost host %q; texts = %v", host, tt.Texts())
@@ -668,8 +679,8 @@ func TestGitWorkbenchChevronAndRebaseArrowClicks(t *testing.T) {
 		root:   "",
 		branch: "main",
 		loaded: true,
-		changes: []gitread.FileChange{{
-			Path: "main.go", Kind: gitread.Modified, Area: gitread.Unstaged,
+		changes: []protocol.GitFileChange{{
+			Path: "main.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged,
 		}},
 	}
 	a.activeProject = "some-other-project"
@@ -788,61 +799,61 @@ func TestGitWorkbenchChevronAndRebaseArrowClicks(t *testing.T) {
 func TestGitWorkbenchCheckboxImmediateOptimisticUpdate(t *testing.T) {
 	// Pure optimistic transitions: stage unstaged, stage untracked, keep
 	// conflicts/non-matching rows, and deduplicate both directions.
-	input := []gitread.FileChange{
-		{Path: "a.go", Kind: gitread.Modified, Area: gitread.Unstaged},
-		{Path: "new.txt", Kind: gitread.Untracked, Area: gitread.UntrackedArea},
-		{Path: "conflict.go", Kind: gitread.Unmerged, Area: gitread.Conflicted},
-		{Path: "b.go", Kind: gitread.Modified, Area: gitread.Unstaged},
+	input := []protocol.GitFileChange{
+		{Path: "a.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged},
+		{Path: "new.txt", Kind: protocol.GitChangeUntracked, Area: protocol.GitAreaUntracked},
+		{Path: "conflict.go", Kind: protocol.GitChangeUnmerged, Area: protocol.GitAreaConflicted},
+		{Path: "b.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged},
 	}
 	staged := wbApplyOptimisticStage(input, []string{"a.go", "new.txt", "conflict.go"}, true)
-	byPath := map[string]gitread.FileChange{}
+	byPath := map[string]protocol.GitFileChange{}
 	for _, ch := range staged {
 		byPath[ch.Path] = ch
 	}
-	if got := byPath["a.go"]; got.Area != gitread.Staged || got.Kind != gitread.Modified {
+	if got := byPath["a.go"]; got.Area != protocol.GitAreaStaged || got.Kind != protocol.GitChangeModified {
 		t.Fatalf("staged a.go = %+v, want Staged Modified", got)
 	}
-	if got := byPath["new.txt"]; got.Area != gitread.Staged || got.Kind != gitread.Added {
+	if got := byPath["new.txt"]; got.Area != protocol.GitAreaStaged || got.Kind != protocol.GitChangeAdded {
 		t.Fatalf("staged new.txt = %+v, want Staged Added", got)
 	}
-	if got := byPath["conflict.go"]; got.Area != gitread.Conflicted {
+	if got := byPath["conflict.go"]; got.Area != protocol.GitAreaConflicted {
 		t.Fatalf("conflict.go = %+v, want untouched Conflicted", got)
 	}
-	if got := byPath["b.go"]; got.Area != gitread.Unstaged {
+	if got := byPath["b.go"]; got.Area != protocol.GitAreaUnstaged {
 		t.Fatalf("b.go = %+v, want untouched Unstaged", got)
 	}
-	if input[0].Area != gitread.Unstaged {
+	if input[0].Area != protocol.GitAreaUnstaged {
 		t.Fatal("wbApplyOptimisticStage mutated its input slice")
 	}
 
-	dedupStage := wbApplyOptimisticStage([]gitread.FileChange{
-		{Path: "a.go", Kind: gitread.Modified, Area: gitread.Staged},
-		{Path: "a.go", Kind: gitread.Modified, Area: gitread.Unstaged},
+	dedupStage := wbApplyOptimisticStage([]protocol.GitFileChange{
+		{Path: "a.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaStaged},
+		{Path: "a.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged},
 	}, []string{"a.go"}, true)
-	if len(dedupStage) != 1 || dedupStage[0].Area != gitread.Staged {
+	if len(dedupStage) != 1 || dedupStage[0].Area != protocol.GitAreaStaged {
 		t.Fatalf("staged dedup = %+v, want one Staged row", dedupStage)
 	}
 
-	unstaged := wbApplyOptimisticStage([]gitread.FileChange{
-		{Path: "a.go", Kind: gitread.Added, Area: gitread.Staged},
-		{Path: "b.go", Kind: gitread.Modified, Area: gitread.Staged},
+	unstaged := wbApplyOptimisticStage([]protocol.GitFileChange{
+		{Path: "a.go", Kind: protocol.GitChangeAdded, Area: protocol.GitAreaStaged},
+		{Path: "b.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaStaged},
 	}, []string{"a.go"}, false)
-	byPath = map[string]gitread.FileChange{}
+	byPath = map[string]protocol.GitFileChange{}
 	for _, ch := range unstaged {
 		byPath[ch.Path] = ch
 	}
-	if got := byPath["a.go"]; got.Area != gitread.Unstaged {
+	if got := byPath["a.go"]; got.Area != protocol.GitAreaUnstaged {
 		t.Fatalf("unstaged a.go = %+v, want Unstaged", got)
 	}
-	if got := byPath["b.go"]; got.Area != gitread.Staged {
+	if got := byPath["b.go"]; got.Area != protocol.GitAreaStaged {
 		t.Fatalf("b.go = %+v, want untouched Staged", got)
 	}
 
-	dedupUnstage := wbApplyOptimisticStage([]gitread.FileChange{
-		{Path: "a.go", Kind: gitread.Modified, Area: gitread.Staged},
-		{Path: "a.go", Kind: gitread.Modified, Area: gitread.Unstaged},
+	dedupUnstage := wbApplyOptimisticStage([]protocol.GitFileChange{
+		{Path: "a.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaStaged},
+		{Path: "a.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged},
 	}, []string{"a.go"}, false)
-	if len(dedupUnstage) != 1 || dedupUnstage[0].Area != gitread.Unstaged {
+	if len(dedupUnstage) != 1 || dedupUnstage[0].Area != protocol.GitAreaUnstaged {
 		t.Fatalf("unstaged dedup = %+v, want one Unstaged row", dedupUnstage)
 	}
 
@@ -858,9 +869,9 @@ func TestGitWorkbenchCheckboxImmediateOptimisticUpdate(t *testing.T) {
 		project: project,
 		branch:  "main",
 		loaded:  true,
-		changes: []gitread.FileChange{
-			{Path: "a.go", Kind: gitread.Modified, Area: gitread.Unstaged},
-			{Path: "b.go", Kind: gitread.Modified, Area: gitread.Unstaged},
+		changes: []protocol.GitFileChange{
+			{Path: "a.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged},
+			{Path: "b.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged},
 		},
 	}
 	a.activeProject = "some-other-project"
@@ -915,10 +926,10 @@ func TestGitWorkbenchCheckboxImmediateOptimisticUpdate(t *testing.T) {
 	if wb.busy {
 		t.Fatal("staging set st.busy, which remounts the sidebar and drops rapid clicks")
 	}
-	if got := repo.changes[0]; got.Path != "a.go" || got.Area != gitread.Staged {
+	if got := repo.changes[0]; got.Path != "a.go" || got.Area != protocol.GitAreaStaged {
 		t.Fatalf("a.go not immediately staged: %+v", repo.changes)
 	}
-	if got := repo.changes[1]; got.Path != "b.go" || got.Area != gitread.Unstaged {
+	if got := repo.changes[1]; got.Path != "b.go" || got.Area != protocol.GitAreaUnstaged {
 		t.Fatalf("b.go changed prematurely: %+v", repo.changes)
 	}
 	if !rowCheckbox("a.go").Checked {
@@ -931,7 +942,7 @@ func TestGitWorkbenchCheckboxImmediateOptimisticUpdate(t *testing.T) {
 		t.Fatalf("changes = %+v, want two staged rows", repo.changes)
 	}
 	for _, ch := range repo.changes {
-		if ch.Area != gitread.Staged {
+		if ch.Area != protocol.GitAreaStaged {
 			t.Fatalf("%s = %+v, want Staged", ch.Path, ch)
 		}
 	}
@@ -993,7 +1004,7 @@ func TestGitWorkbenchFolderGroupFilterAndTooltips(tst *testing.T) {
 			project: projects.Project{ID: "r-" + rel, Name: filepath.Base(path), Path: path},
 			branch:  "main",
 			loaded:  true,
-			changes: []gitread.FileChange{{Path: "a.go", Kind: gitread.Modified, Area: gitread.Unstaged}},
+			changes: []protocol.GitFileChange{{Path: "a.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged}},
 		}
 	}
 	kebanAdmin := makeRepo("keban/keban-admin")
@@ -1268,7 +1279,7 @@ func TestBranchesPopoverRepoFilter(tst *testing.T) {
 		name := repo.displayName()
 		dock.branches[branchCacheKey(repo.project.ID, repo.root)] = &branchPanel{
 			loaded: true,
-			branches: []gitread.Branch{
+			branches: []protocol.GitBranch{
 				{Name: "main"},
 				{Name: "feat/" + name},
 			},

@@ -9,7 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // wbRebaseActions are the verbs the workbench offers, in menu order.
@@ -314,9 +314,9 @@ func (a *App) wbRebaseStart(plan *wbRebasePlan) {
 	if st == nil || st.busy {
 		return
 	}
-	entries := make([]gitwrite.RebaseEntry, 0, len(plan.entries))
+	entries := make([]protocol.GitRebaseEntry, 0, len(plan.entries))
 	for _, entry := range plan.entries {
-		entries = append(entries, gitwrite.RebaseEntry{
+		entries = append(entries, protocol.GitRebaseEntry{
 			Action:  entry.Action,
 			Hash:    entry.Hash,
 			Subject: entry.Subject,
@@ -329,10 +329,11 @@ func (a *App) wbRebaseStart(plan *wbRebasePlan) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			err = writer.InteractiveRebase(ctx, plan.root, plan.base, entries)
+		gateway := a.git()
+		if repo := a.wbRepoByRoot(plan.root); repo != nil {
+			gateway = a.gitForProject(repo.project)
 		}
+		err := gateway.InteractiveRebase(ctx, plan.root, plan.base, entries)
 		a.post(func() {
 			if a.workbench != st {
 				return

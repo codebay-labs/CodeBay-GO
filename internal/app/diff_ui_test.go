@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"github.com/codebay-labs/codebay-go/internal/gitdiff"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // TestEditorPatch pins the conversion the diff viewer depends on: the hunk
@@ -15,18 +15,18 @@ import (
 // from are the sides' own.
 func TestEditorPatch(t *testing.T) {
 	oldStart, newStart := 10, 10
-	patch := &gitdiff.Patch{
+	patch := &protocol.GitDiffPatch{
 		Path: "a.go",
-		Hunks: []gitdiff.Hunk{{
+		Hunks: []protocol.GitDiffHunk{{
 			OldStart: &oldStart,
 			NewStart: &newStart,
 			Section:  "func main()",
-			Lines: []gitdiff.Line{
-				{Kind: gitdiff.Context, Text: " one"},
-				{Kind: gitdiff.Removed, Text: "-two"},
-				{Kind: gitdiff.Added, Text: "+TWO"},
-				{Kind: gitdiff.NoNewline, Text: "\\ No newline at end of file"},
-				{Kind: gitdiff.Context, Text: " three"},
+			Lines: []protocol.GitDiffLine{
+				{Kind: protocol.GitDiffContext, Text: " one"},
+				{Kind: protocol.GitDiffRemoved, Text: "-two"},
+				{Kind: protocol.GitDiffAdded, Text: "+TWO"},
+				{Kind: protocol.GitDiffNoNewline, Text: "\\ No newline at end of file"},
+				{Kind: protocol.GitDiffContext, Text: " three"},
 			},
 		}},
 	}
@@ -59,15 +59,15 @@ func TestEditorPatch(t *testing.T) {
 // one hunk, and the ranges git recomputes from the lines.
 func TestWBHunkPatch(t *testing.T) {
 	oldStart, newStart := 10, 10
-	patch := &gitdiff.Patch{Path: "a.go", Hunks: []gitdiff.Hunk{{
+	patch := &protocol.GitDiffPatch{Path: "a.go", Hunks: []protocol.GitDiffHunk{{
 		OldStart: &oldStart,
 		NewStart: &newStart,
 		Section:  "func main()",
-		Lines: []gitdiff.Line{
-			{Kind: gitdiff.Context, Text: " one"},
-			{Kind: gitdiff.Removed, Text: "-two"},
-			{Kind: gitdiff.Added, Text: "+TWO"},
-			{Kind: gitdiff.Context, Text: " three"},
+		Lines: []protocol.GitDiffLine{
+			{Kind: protocol.GitDiffContext, Text: " one"},
+			{Kind: protocol.GitDiffRemoved, Text: "-two"},
+			{Kind: protocol.GitDiffAdded, Text: "+TWO"},
+			{Kind: protocol.GitDiffContext, Text: " three"},
 		},
 	}}}
 	got, err := wbHunkPatch(patch, 0)
@@ -87,10 +87,10 @@ func TestWBHunkPatch(t *testing.T) {
 // TestWBHunkPatchQuotesPaths covers the header a path with a space needs.
 func TestWBHunkPatchQuotesPaths(t *testing.T) {
 	oldStart, newStart := 1, 1
-	patch := &gitdiff.Patch{Path: "a b.go", Hunks: []gitdiff.Hunk{{
+	patch := &protocol.GitDiffPatch{Path: "a b.go", Hunks: []protocol.GitDiffHunk{{
 		OldStart: &oldStart,
 		NewStart: &newStart,
-		Lines:    []gitdiff.Line{{Kind: gitdiff.Context, Text: " x"}},
+		Lines:    []protocol.GitDiffLine{{Kind: protocol.GitDiffContext, Text: " x"}},
 	}}}
 	got, err := wbHunkPatch(patch, 0)
 	if err != nil {
@@ -104,8 +104,8 @@ func TestWBHunkPatchQuotesPaths(t *testing.T) {
 // TestEditorPatchWithoutStarts covers a hunk with no ranges: the viewer needs
 // a start of at least 1 to number from.
 func TestEditorPatchWithoutStarts(t *testing.T) {
-	patch := &gitdiff.Patch{Path: "new.go", Hunks: []gitdiff.Hunk{{Lines: []gitdiff.Line{
-		{Kind: gitdiff.Added, Text: "+x"},
+	patch := &protocol.GitDiffPatch{Path: "new.go", Hunks: []protocol.GitDiffHunk{{Lines: []protocol.GitDiffLine{
+		{Kind: protocol.GitDiffAdded, Text: "+x"},
 	}}}}
 	got := editorPatch(patch)
 	if got.Hunks[0].OldStart != 1 || got.Hunks[0].NewStart != 1 {
@@ -150,7 +150,7 @@ func TestDiffControlsFollowClicks(tst *testing.T) {
 		}
 		a.diffErr = ""
 		one := 1
-		a.diff = &gitdiff.Patch{Path: a.diffTitle, Hunks: []gitdiff.Hunk{{OldStart: &one, NewStart: &one, Lines: []gitdiff.Line{{Kind: gitdiff.Removed, Text: "-old"}, {Kind: gitdiff.Added, Text: "+new"}}}}}
+		a.diff = &protocol.GitDiffPatch{Path: a.diffTitle, Hunks: []protocol.GitDiffHunk{{OldStart: &one, NewStart: &one, Lines: []protocol.GitDiffLine{{Kind: protocol.GitDiffRemoved, Text: "-old"}, {Kind: protocol.GitDiffAdded, Text: "+new"}}}}}
 		tt.Frame()
 		click := func(label string) {
 			tst.Helper()

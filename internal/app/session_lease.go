@@ -7,8 +7,9 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/sessionlock"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
+	"path/filepath"
 )
 
 // sessionLeaseSweep is how often the rail asks the kernel which conversations
@@ -39,11 +40,11 @@ func (a *App) leaseDir(s agentsession.AgentSession) (string, bool) {
 	if s.Agent != agentsession.DeepSeek || s.FileURL == nil || s.FileURLIsSharedStore() {
 		return "", false
 	}
-	dir := sessionlock.DirForTranscript(s.FileURL.Path())
+	dir := s.FileURL.Path()
 	if dir == "" {
 		return "", false
 	}
-	return dir, true
+	return filepath.Dir(dir), true
 }
 
 // probeLease asks whether another process holds the conversation's write lease.
@@ -51,7 +52,9 @@ func (a *App) probeLease(dir string) (bool, error) {
 	if a.sessionLeaseProbe != nil {
 		return a.sessionLeaseProbe(dir)
 	}
-	return sessionlock.Locked(dir)
+	var held bool
+	err := a.daemonCallNow(protocol.MethodSessionLocked, map[string]string{"directory": dir}, &held)
+	return held, err
 }
 
 // sessionLeaseHeld is the sweep's cached answer, the one the rail draws from:

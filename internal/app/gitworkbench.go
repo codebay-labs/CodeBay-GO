@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"path/filepath"
@@ -16,10 +15,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // The workbench's own measures: a top bar, the commit column, the details
@@ -61,10 +58,10 @@ type wbRepo struct {
 	upstream    string
 	ahead       int
 	behind      int
-	changes     []gitread.FileChange
-	op          gitread.Operation
-	remotes     []gitread.Remote
-	stashes     []gitwrite.Stash
+	changes     []protocol.GitFileChange
+	op          protocol.GitOperation
+	remotes     []protocol.GitRemote
+	stashes     []protocol.GitStash
 	loading     bool
 	loaded      bool
 	err         string
@@ -117,7 +114,7 @@ func (r *wbRepo) repoColor(p Palette) s.Color {
 
 func (r *wbRepo) hasStaged() bool {
 	for _, ch := range r.changes {
-		if ch.Area == gitread.Staged {
+		if ch.Area == protocol.GitAreaStaged {
 			return true
 		}
 	}
@@ -126,7 +123,7 @@ func (r *wbRepo) hasStaged() bool {
 
 func (r *wbRepo) hasConflicts() bool {
 	for _, ch := range r.changes {
-		if ch.Area == gitread.Conflicted {
+		if ch.Area == protocol.GitAreaConflicted {
 			return true
 		}
 	}
@@ -309,7 +306,7 @@ func (a *App) persistGitSettings(values map[string]any) {
 }
 
 func (a *App) wbLogPageSize() int {
-	size := settingsInt(a.settingsValues, gitlog.DefaultLimit, "git", "logPageSize")
+	size := settingsInt(a.settingsValues, gitDefaultLogLimit, "git", "logPageSize")
 	if size < 20 {
 		return 20
 	}
@@ -570,9 +567,6 @@ func (a *App) refreshWorkbench() {
 			}
 		}
 
-		reader, readErr := a.gitReader()
-		writer, writeErr := a.gitWriter()
-
 		// Bound concurrency to 4 parallel git scans so large multi-project scopes stay snappy.
 		sem := make(chan struct{}, 4)
 		out := make([]*wbRepo, len(list))
@@ -601,15 +595,10 @@ func (a *App) refreshWorkbench() {
 					}
 					a.updateBgTask(taskID, repoName, n, len(seeds), line)
 				}()
-				if readErr != nil {
-					repo.err = readErr.Error()
-					repoErr = readErr
-					recordScanErr(readErr)
-					return
-				}
-				status, err := reader.ReadStatus(ctx, project.Path)
+				gateway := a.gitForProject(project)
+				status, err := gateway.ReadStatus(ctx, project.Path)
 				if err != nil {
-					if strings.Contains(err.Error(), "not a repository") {
+					if gitReasonIs(err, protocol.GitReasonNotRepository) || strings.Contains(err.Error(), "not a repository") {
 						repo = nil
 					} else {
 						repo.err = err.Error()
@@ -625,16 +614,14 @@ func (a *App) refreshWorkbench() {
 				repo.ahead = status.Ahead
 				repo.behind = status.Behind
 				repo.changes = status.Changes
-				if op, opErr := reader.Operation(ctx, project.Path); opErr == nil {
+				if op, opErr := gateway.Operation(ctx, project.Path); opErr == nil {
 					repo.op = op
 				}
-				if remotes, remErr := reader.Remotes(ctx, status.RepositoryRoot); remErr == nil {
+				if remotes, remErr := gateway.Remotes(ctx, status.RepositoryRoot); remErr == nil {
 					repo.remotes = remotes
 				}
-				if writeErr == nil {
-					if stashes, sErr := writer.StashList(ctx, status.RepositoryRoot); sErr == nil {
-						repo.stashes = stashes
-					}
+				if stashes, sErr := gateway.StashList(ctx, status.RepositoryRoot); sErr == nil {
+					repo.stashes = stashes
 				}
 			}(i, project)
 		}
@@ -943,7 +930,7 @@ func (a *App) wbCommitTree() {
 
 	// 1. Paused operations (merge/rebase/cherry-pick/revert) and Conflicts.
 	for _, repo := range st.repos {
-		conflicts := wbFilterChanges(changesInArea(repo.changes, gitread.Conflicted), repo.displayName(), query)
+		conflicts := wbFilterChanges(changesInArea(repo.changes, protocol.GitAreaConflicted), repo.displayName(), query)
 		if !repo.op.InProgress && len(conflicts) == 0 {
 			continue
 		}
@@ -975,12 +962,12 @@ func (a *App) wbCommitTree() {
 	a.wbStagingGroup("unstaged", t("未暂存 / 未跟踪", "Unstaged / Untracked"), false, multiRepo, query)
 }
 
-func wbFilterChanges(changes []gitread.FileChange, repoName, query string) []gitread.FileChange {
+func wbFilterChanges(changes []protocol.GitFileChange, repoName, query string) []protocol.GitFileChange {
 	if query == "" {
 		return changes
 	}
 	repoMatch := strings.Contains(strings.ToLower(repoName), query)
-	var out []gitread.FileChange
+	var out []protocol.GitFileChange
 	for _, ch := range changes {
 		if repoMatch || strings.Contains(strings.ToLower(ch.Path), query) {
 			out = append(out, ch)
@@ -1033,17 +1020,17 @@ func (a *App) wbStagingGroup(groupKey, title string, isStaged, multiRepo bool, q
 
 	type repoBucket struct {
 		repo  *wbRepo
-		files []gitread.FileChange
+		files []protocol.GitFileChange
 	}
 	var buckets []repoBucket
 	totalFiles := 0
 	for _, repo := range st.repos {
-		var raw []gitread.FileChange
+		var raw []protocol.GitFileChange
 		if isStaged {
-			raw = changesInArea(repo.changes, gitread.Staged)
+			raw = changesInArea(repo.changes, protocol.GitAreaStaged)
 		} else {
-			raw = append(raw, changesInArea(repo.changes, gitread.Unstaged)...)
-			raw = append(raw, changesInArea(repo.changes, gitread.UntrackedArea)...)
+			raw = append(raw, changesInArea(repo.changes, protocol.GitAreaUnstaged)...)
+			raw = append(raw, changesInArea(repo.changes, protocol.GitAreaUntracked)...)
 		}
 		filtered := wbFilterChanges(raw, repo.displayName(), query)
 		if len(filtered) > 0 {
@@ -1178,10 +1165,10 @@ func (a *App) wbStagingGroup(groupKey, title string, isStaged, multiRepo bool, q
 	}
 }
 
-func (a *App) wbRenderFilesByDir(repo *wbRepo, rKey string, files []gitread.FileChange, isStaged bool, depth int) {
+func (a *App) wbRenderFilesByDir(repo *wbRepo, rKey string, files []protocol.GitFileChange, isStaged bool, depth int) {
 	st := a.workbench
 	p := a.palette
-	byDir := map[string][]gitread.FileChange{}
+	byDir := map[string][]protocol.GitFileChange{}
 	var dirs []string
 	for _, ch := range files {
 		dir := filepath.Dir(ch.Path)
@@ -1267,7 +1254,7 @@ func (a *App) wbSelectRepo(repo *wbRepo) {
 }
 
 // wbConflictRow draws one conflicted file with inline IDEA resolution actions.
-func (a *App) wbConflictRow(repo *wbRepo, change gitread.FileChange) {
+func (a *App) wbConflictRow(repo *wbRepo, change protocol.GitFileChange) {
 	p := a.palette
 	ui.Column().Style(s.Padding(2, 4), s.Gap(3), s.Radius(panelRowRadius)).Children(func() {
 		row := ui.Row().Style(s.Height(panelCompactHeight), s.Gap(5), s.Align(s.Center))
@@ -1283,10 +1270,10 @@ func (a *App) wbConflictRow(repo *wbRepo, change gitread.FileChange) {
 		})
 		ui.Row().Style(s.PaddingStart(16), s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			ui.Button(t("我方", "Ours")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(a.workbench.busy).OnClick(func() {
-				a.wbResolve(repo, change, gitwrite.Ours)
+				a.wbResolve(repo, change, protocol.GitConflictOurs)
 			})
 			ui.Button(t("对方", "Theirs")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(a.workbench.busy).OnClick(func() {
-				a.wbResolve(repo, change, gitwrite.Theirs)
+				a.wbResolve(repo, change, protocol.GitConflictTheirs)
 			})
 			ui.Button(t("三方合并…", "3-Way Merge…")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).Disabled(a.workbench.busy).OnClick(func() {
 				a.openWBConflictModal(repo, change)
@@ -1318,7 +1305,7 @@ func (a *App) wbCommitStagedFacts() (stagedFiles, repos int, hasConflict bool) {
 	targets := a.wbCommitTargets()
 	repos = len(targets)
 	for _, repo := range targets {
-		stagedFiles += len(wbPathsInArea(repo.changes, gitread.Staged))
+		stagedFiles += len(wbPathsInArea(repo.changes, protocol.GitAreaStaged))
 		if repo.hasConflicts() {
 			hasConflict = true
 		}
@@ -1534,11 +1521,7 @@ func (a *App) wbOnToggleAmend() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		reader, err := a.gitLog()
-		if err != nil {
-			return
-		}
-		commit, err := reader.Show(ctx, root, "HEAD")
+		commit, err := a.gitForProject(repo.project).Show(ctx, root, "HEAD")
 		if err != nil {
 			return
 		}
@@ -1658,10 +1641,10 @@ func (a *App) wbRepoSectionView(repo *wbRepo) {
 			continue
 		}
 		ui.Row().Style(s.Height(panelToolHeight), s.Padding(0, 4), s.Gap(5), s.Align(s.Center)).Children(func() {
-			if area != gitread.Conflicted {
-				box := ui.Checkbox(ui.NewSignal(area == gitread.Staged), "")
+			if area != protocol.GitAreaConflicted {
+				box := ui.Checkbox(ui.NewSignal(area == protocol.GitAreaStaged), "")
 				box.OnChange(func() {
-					if area != gitread.Staged {
+					if area != protocol.GitAreaStaged {
 						a.wbStageAll(repo, area)
 					} else {
 						a.wbUnstageAll(repo)
@@ -1672,11 +1655,11 @@ func (a *App) wbRepoSectionView(repo *wbRepo) {
 			ui.Textf("%d", len(changes)).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.PaddingStart(4))
 			ui.Spacer()
 			switch area {
-			case gitread.Staged:
+			case protocol.GitAreaStaged:
 				ui.Button(t("全部取消", "Unstage All")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 					a.wbUnstageAll(repo)
 				})
-			case gitread.Unstaged, gitread.UntrackedArea:
+			case protocol.GitAreaUnstaged, protocol.GitAreaUntracked:
 				ui.Button(t("全部暂存", "Stage All")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 					a.wbStageAll(repo, area)
 				})
@@ -1688,16 +1671,16 @@ func (a *App) wbRepoSectionView(repo *wbRepo) {
 	}
 }
 
-func (a *App) wbChangeRow(repo *wbRepo, change gitread.FileChange) {
+func (a *App) wbChangeRow(repo *wbRepo, change protocol.GitFileChange) {
 	a.wbChangeRowAt(repo, change, 0, false)
 }
 
 // wbChangeRowAt renders one changed file row: uniform leaf spacer + checkbox for
 // staging, status mark, file icon, counts, hover quick actions, click -> Preview
 // Diff, double-click -> Full Diff Tab.
-func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, nested bool) {
+func (a *App) wbChangeRowAt(repo *wbRepo, change protocol.GitFileChange, depth int, nested bool) {
 	p := a.palette
-	staged := change.Area == gitread.Staged
+	staged := change.Area == protocol.GitAreaStaged
 	selected := a.workbench != nil && a.workbench.mainView == wbViewPreviewDiff &&
 		a.diffStage != nil && a.diffStage.change.Path == change.Path &&
 		a.diffStage.change.Area == change.Area &&
@@ -1711,7 +1694,7 @@ func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, 
 	actionClicked := false
 	row.Children(func() {
 		wbTreeLeafSpacer()
-		if change.Area == gitread.Conflicted {
+		if change.Area == protocol.GitAreaConflicted {
 			ui.Text("!").Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Red), s.Width(16), s.TextAlign(s.Center))
 		} else {
 			box := ui.Checkbox(ui.NewSignal(staged), "")
@@ -1739,9 +1722,9 @@ func (a *App) wbChangeRowAt(repo *wbRepo, change gitread.FileChange, depth int, 
 			ui.Spacer()
 		}
 		ui.Dynamic(func() {
-			if hovered.Get() && change.Area != gitread.Conflicted {
+			if hovered.Get() && change.Area != protocol.GitAreaConflicted {
 				tip := t("丢弃改动…", "Discard…")
-				if change.Area == gitread.UntrackedArea {
+				if change.Area == protocol.GitAreaUntracked {
 					tip = t("删除未跟踪文件…", "Delete untracked…")
 				}
 				a.iconButton("trash", tip, func() {
@@ -1964,14 +1947,14 @@ func (a *App) wbRepoPickerRow(name, branch string) {
 	})
 }
 
-func wbAreaCounts(changes []gitread.FileChange) (staged, changed, untracked int) {
+func wbAreaCounts(changes []protocol.GitFileChange) (staged, changed, untracked int) {
 	for _, change := range changes {
 		switch change.Area {
-		case gitread.Staged:
+		case protocol.GitAreaStaged:
 			staged++
-		case gitread.Unstaged:
+		case protocol.GitAreaUnstaged:
 			changed++
-		case gitread.UntrackedArea:
+		case protocol.GitAreaUntracked:
 			untracked++
 		}
 	}
@@ -1982,7 +1965,7 @@ func wbStagedCount(repos []*wbRepo) int {
 	count := 0
 	for _, repo := range repos {
 		for _, change := range repo.changes {
-			if change.Area == gitread.Staged {
+			if change.Area == protocol.GitAreaStaged {
 				count++
 			}
 		}
@@ -1990,7 +1973,7 @@ func wbStagedCount(repos []*wbRepo) int {
 	return count
 }
 
-func wbPathsOf(changes []gitread.FileChange) []string {
+func wbPathsOf(changes []protocol.GitFileChange) []string {
 	seen := map[string]bool{}
 	var paths []string
 	for _, ch := range changes {
@@ -2013,7 +1996,7 @@ func wbChangePathKey(p string) string {
 // wbApplyOptimisticStage optimistically stages (stage=true) or unstages (stage=false)
 // the matching paths in a repository's change list without touching git, so
 // checkbox clicks render immediately while the serialized write catches up.
-func wbApplyOptimisticStage(changes []gitread.FileChange, paths []string, stage bool) []gitread.FileChange {
+func wbApplyOptimisticStage(changes []protocol.GitFileChange, paths []string, stage bool) []protocol.GitFileChange {
 	if len(changes) == 0 || len(paths) == 0 {
 		return changes
 	}
@@ -2026,17 +2009,17 @@ func wbApplyOptimisticStage(changes []gitread.FileChange, paths []string, stage 
 	if len(wanted) == 0 {
 		return changes
 	}
-	out := make([]gitread.FileChange, 0, len(changes))
+	out := make([]protocol.GitFileChange, 0, len(changes))
 	if stage {
 		staged := make(map[string]bool)
 		for _, ch := range changes {
-			if ch.Area == gitread.Staged {
+			if ch.Area == protocol.GitAreaStaged {
 				staged[wbChangePathKey(ch.Path)] = true
 			}
 		}
 		for _, ch := range changes {
 			key := wbChangePathKey(ch.Path)
-			if !wanted[key] || ch.Area == gitread.Conflicted || ch.Area == gitread.Staged {
+			if !wanted[key] || ch.Area == protocol.GitAreaConflicted || ch.Area == protocol.GitAreaStaged {
 				out = append(out, ch)
 				continue
 			}
@@ -2046,9 +2029,9 @@ func wbApplyOptimisticStage(changes []gitread.FileChange, paths []string, stage 
 				continue
 			}
 			moved := ch
-			moved.Area = gitread.Staged
-			if moved.Kind == gitread.Untracked {
-				moved.Kind = gitread.Added
+			moved.Area = protocol.GitAreaStaged
+			if moved.Kind == protocol.GitChangeUntracked {
+				moved.Kind = protocol.GitChangeAdded
 			}
 			staged[key] = true
 			out = append(out, moved)
@@ -2057,13 +2040,13 @@ func wbApplyOptimisticStage(changes []gitread.FileChange, paths []string, stage 
 	}
 	unstaged := make(map[string]bool)
 	for _, ch := range changes {
-		if ch.Area == gitread.Unstaged {
+		if ch.Area == protocol.GitAreaUnstaged {
 			unstaged[wbChangePathKey(ch.Path)] = true
 		}
 	}
 	for _, ch := range changes {
 		key := wbChangePathKey(ch.Path)
-		if ch.Area != gitread.Staged || !wanted[key] {
+		if ch.Area != protocol.GitAreaStaged || !wanted[key] {
 			out = append(out, ch)
 			continue
 		}
@@ -2073,18 +2056,18 @@ func wbApplyOptimisticStage(changes []gitread.FileChange, paths []string, stage 
 			continue
 		}
 		moved := ch
-		moved.Area = gitread.Unstaged
+		moved.Area = protocol.GitAreaUnstaged
 		unstaged[key] = true
 		out = append(out, moved)
 	}
 	return out
 }
 
-func (a *App) wbStage(repo *wbRepo, change gitread.FileChange) {
+func (a *App) wbStage(repo *wbRepo, change protocol.GitFileChange) {
 	a.wbStagePaths(repo, []string{change.Path})
 }
 
-func (a *App) wbUnstage(repo *wbRepo, change gitread.FileChange) {
+func (a *App) wbUnstage(repo *wbRepo, change protocol.GitFileChange) {
 	a.wbUnstagePaths(repo, []string{change.Path})
 }
 
@@ -2102,13 +2085,13 @@ func (a *App) wbUnstagePaths(repo *wbRepo, paths []string) {
 	a.wbStageOp(repo, paths, false)
 }
 
-func (a *App) wbStageAll(repo *wbRepo, area gitread.Area) {
+func (a *App) wbStageAll(repo *wbRepo, area protocol.GitArea) {
 	paths := wbPathsInArea(repo.changes, area)
 	a.wbStagePaths(repo, paths)
 }
 
 func (a *App) wbUnstageAll(repo *wbRepo) {
-	paths := wbPathsInArea(repo.changes, gitread.Staged)
+	paths := wbPathsInArea(repo.changes, protocol.GitAreaStaged)
 	a.wbUnstagePaths(repo, paths)
 }
 
@@ -2121,7 +2104,7 @@ type wbStageTask struct {
 type wbStageResult struct {
 	repo    *wbRepo
 	seq     uint64
-	status  gitread.Status
+	status  protocol.GitStatus
 	readErr error
 	opErr   error
 }
@@ -2141,21 +2124,15 @@ func (a *App) wbExecStageTask(task wbStageTask, stage bool) wbStageResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	res := wbStageResult{repo: task.repo, seq: task.seq}
-	writer, err := a.gitWriter()
-	if err == nil {
-		if stage {
-			err = writer.Stage(ctx, task.repo.project.Path, task.paths)
-		} else {
-			err = writer.Unstage(ctx, task.repo.project.Path, task.paths)
-		}
+	gateway := a.gitForProject(task.repo.project)
+	var err error
+	if stage {
+		err = gateway.Stage(ctx, task.repo.project.Path, task.paths)
+	} else {
+		err = gateway.Unstage(ctx, task.repo.project.Path, task.paths)
 	}
 	res.opErr = err
-	reader, readErr := a.gitReader()
-	if readErr != nil {
-		res.readErr = readErr
-		return res
-	}
-	res.status, res.readErr = reader.ReadStatus(ctx, task.repo.project.Path)
+	res.status, res.readErr = gateway.ReadStatus(ctx, task.repo.project.Path)
 	return res
 }
 
@@ -2227,10 +2204,10 @@ func (a *App) wbStageAllReposOp(stage bool) {
 	for _, repo := range st.repos {
 		var paths []string
 		if stage {
-			paths = append(paths, wbPathsInArea(repo.changes, gitread.Unstaged)...)
-			paths = append(paths, wbPathsInArea(repo.changes, gitread.UntrackedArea)...)
+			paths = append(paths, wbPathsInArea(repo.changes, protocol.GitAreaUnstaged)...)
+			paths = append(paths, wbPathsInArea(repo.changes, protocol.GitAreaUntracked)...)
 		} else {
-			paths = wbPathsInArea(repo.changes, gitread.Staged)
+			paths = wbPathsInArea(repo.changes, protocol.GitAreaStaged)
 		}
 		if len(paths) == 0 {
 			continue
@@ -2284,7 +2261,7 @@ func (a *App) wbOperationBanner(repo *wbRepo) {
 			a.workbench.abortAt = ""
 			a.wbOperation(repo, "continue")
 		})
-		if op.Kind != gitread.OperationMerge {
+		if op.Kind != protocol.GitOperationMerge {
 			ui.Button(t("跳过", "Skip")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), s.Radius(panelControlRadius)).OnClick(func() {
 				a.workbench.abortAt = ""
 				a.wbOperation(repo, "skip")
@@ -2308,21 +2285,21 @@ func (a *App) wbOperationBanner(repo *wbRepo) {
 	})
 }
 
-func wbOperationTitle(op gitread.Operation) string {
+func wbOperationTitle(op protocol.GitOperation) string {
 	var label string
 	switch op.Kind {
-	case gitread.OperationMerge:
+	case protocol.GitOperationMerge:
 		label = t("合并中", "Merging")
-	case gitread.OperationRebase:
+	case protocol.GitOperationRebase:
 		label = t("变基中", "Rebasing")
-	case gitread.OperationCherryPick:
+	case protocol.GitOperationCherryPick:
 		label = t("拣选中", "Cherry-picking")
-	case gitread.OperationRevert:
+	case protocol.GitOperationRevert:
 		label = t("还原中", "Reverting")
 	default:
 		return t("操作中", "In progress")
 	}
-	if op.Kind == gitread.OperationRebase && op.Total > 0 {
+	if op.Kind == protocol.GitOperationRebase && op.Total > 0 {
 		label += fmt.Sprintf(" %d/%d", op.Step, op.Total)
 	}
 	return label
@@ -2333,7 +2310,7 @@ func (a *App) wbOperation(repo *wbRepo, step string) {
 		return
 	}
 	failure := t("操作失败", "Operation failed")
-	a.wbWrite(repo, failure, func(ctx context.Context, writer *gitwrite.Writer) error {
+	a.wbWrite(repo, failure, func(ctx context.Context, writer *gitGateway) error {
 		switch step {
 		case "continue":
 			_, err := writer.OperationContinue(ctx, repo.project.Path, repo.op.Kind)
@@ -2349,16 +2326,16 @@ func (a *App) wbOperation(repo *wbRepo, step string) {
 	})
 }
 
-func (a *App) wbChangeMenu(m *ui.Menu, repo *wbRepo, change gitread.FileChange) {
-	if change.Area == gitread.Conflicted {
+func (a *App) wbChangeMenu(m *ui.Menu, repo *wbRepo, change protocol.GitFileChange) {
+	if change.Area == protocol.GitAreaConflicted {
 		m.Item(t("三方合并对比…", "3-Way Merge…")).OnClick(func() {
 			a.openWBConflictModal(repo, change)
 		})
 		m.Item(t("保留我方版本", "Keep Ours")).OnClick(func() {
-			a.wbResolve(repo, change, gitwrite.Ours)
+			a.wbResolve(repo, change, protocol.GitConflictOurs)
 		})
 		m.Item(t("保留对方版本", "Keep Theirs")).OnClick(func() {
-			a.wbResolve(repo, change, gitwrite.Theirs)
+			a.wbResolve(repo, change, protocol.GitConflictTheirs)
 		})
 		m.Item(t("标记为已解决", "Mark Resolved")).OnClick(func() {
 			a.wbStage(repo, change)
@@ -2373,7 +2350,7 @@ func (a *App) wbChangeMenu(m *ui.Menu, repo *wbRepo, change gitread.FileChange) 
 		a.wbSelectRepo(repo)
 		a.openDiffWithChain(repo.project, change)
 	})
-	if canOpenChangeSource(repo.project, change) {
+	if a.canOpenChangeSource(repo.project, change) {
 		m.Item(t("跳转源文件", "Jump to Source")).OnClick(func() {
 			a.openPreviewAt(repo.project.ID, a.projectRelPath(repo.project, change.Path), 0)
 		})
@@ -2388,7 +2365,7 @@ func (a *App) wbChangeMenu(m *ui.Menu, repo *wbRepo, change gitread.FileChange) 
 		})
 	}
 	m.Separator()
-	if change.Area == gitread.Staged {
+	if change.Area == protocol.GitAreaStaged {
 		m.Item(t("取消暂存", "Unstage")).OnClick(func() {
 			a.wbUnstage(repo, change)
 		})
@@ -2402,11 +2379,11 @@ func (a *App) wbChangeMenu(m *ui.Menu, repo *wbRepo, change gitread.FileChange) 
 	})
 	m.Separator()
 	switch change.Area {
-	case gitread.UntrackedArea:
+	case protocol.GitAreaUntracked:
 		m.Item(t("删除未跟踪文件…", "Delete Untracked File…")).Danger().OnClick(func() {
 			a.discardOne(repo.project, change)
 		})
-	case gitread.Staged:
+	case protocol.GitAreaStaged:
 		m.Item(t("丢弃暂存的改动…", "Discard Staged Changes…")).Danger().OnClick(func() {
 			a.discardOne(repo.project, change)
 		})
@@ -2417,8 +2394,8 @@ func (a *App) wbChangeMenu(m *ui.Menu, repo *wbRepo, change gitread.FileChange) 
 	}
 }
 
-func (a *App) wbResolve(repo *wbRepo, change gitread.FileChange, side gitwrite.ConflictSide) {
-	a.wbWrite(repo, t("解决冲突失败", "Resolving the conflict failed"), func(ctx context.Context, writer *gitwrite.Writer) error {
+func (a *App) wbResolve(repo *wbRepo, change protocol.GitFileChange, side protocol.GitConflictSide) {
+	a.wbWrite(repo, t("解决冲突失败", "Resolving the conflict failed"), func(ctx context.Context, writer *gitGateway) error {
 		return writer.ResolveConflict(ctx, repo.project.Path, change.Path, side)
 	})
 }
@@ -2444,49 +2421,44 @@ func (a *App) wbFetchAllRepos() {
 	)
 	go func() {
 		defer cancel()
-		writer, err := a.gitWriter()
 		var failed []string
 		var firstErr error
-		if err != nil {
-			firstErr = err
-		} else {
-			sem := make(chan struct{}, 4)
-			var mu sync.Mutex
-			var wg sync.WaitGroup
-			doneCount := 0
-			for _, repo := range repos {
-				wg.Add(1)
-				go func(r *wbRepo) {
-					defer wg.Done()
-					sem <- struct{}{}
-					defer func() { <-sem }()
-					ferr := writer.FetchAll(ctx, r.project.Path)
-					mu.Lock()
-					if ferr != nil {
-						failed = append(failed, r.displayName())
-						if firstErr == nil {
-							firstErr = ferr
-						}
+		sem := make(chan struct{}, 4)
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		doneCount := 0
+		for _, repo := range repos {
+			wg.Add(1)
+			go func(r *wbRepo) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				ferr := a.gitForProject(r.project).FetchAll(ctx, r.project.Path)
+				mu.Lock()
+				if ferr != nil {
+					failed = append(failed, r.displayName())
+					if firstErr == nil {
+						firstErr = ferr
 					}
-					doneCount++
-					cur := doneCount
-					mu.Unlock()
-					name := r.displayName()
-					if ferr != nil {
-						a.updateBgTask(taskID, name, cur, total, fmt.Sprintf("[%s] ✗ %s", name, wbNetworkError(ferr)))
-					} else {
-						a.updateBgTask(taskID, name, cur, total, fmt.Sprintf("[%s] ✓ %s", name, t("已抓取", "Fetched")))
+				}
+				doneCount++
+				cur := doneCount
+				mu.Unlock()
+				name := r.displayName()
+				if ferr != nil {
+					a.updateBgTask(taskID, name, cur, total, fmt.Sprintf("[%s] ✗ %s", name, wbNetworkError(ferr)))
+				} else {
+					a.updateBgTask(taskID, name, cur, total, fmt.Sprintf("[%s] ✓ %s", name, t("已抓取", "Fetched")))
+				}
+				a.post(func() {
+					if a.workbench != st {
+						return
 					}
-					a.post(func() {
-						if a.workbench != st {
-							return
-						}
-						a.notifyProgressToast("wb-fetch", fmt.Sprintf(t("正在抓取仓库 (%d/%d)…", "Fetching repositories (%d/%d)…"), cur, total), name)
-					})
-				}(repo)
-			}
-			wg.Wait()
+					a.notifyProgressToast("wb-fetch", fmt.Sprintf(t("正在抓取仓库 (%d/%d)…", "Fetching repositories (%d/%d)…"), cur, total), name)
+				})
+			}(repo)
 		}
+		wg.Wait()
 		status := bgTaskDone
 		summary, errText := "", ""
 		switch {
@@ -2538,22 +2510,22 @@ func (a *App) wbNetwork(kind string) {
 }
 
 func wbNetworkError(err error) string {
-	switch {
-	case errors.Is(err, gitwrite.ErrNoUpstream):
+	switch gitReason(err) {
+	case protocol.GitReasonNoUpstream:
 		return t("当前分支没有上游，先发布分支。", "This branch has no upstream; publish it first.")
-	case errors.Is(err, gitwrite.ErrNonFastForward):
+	case protocol.GitReasonNonFastForward:
 		return t("远程有本地没有的提交，先拉取。", "The remote has commits you do not; pull first.")
-	case errors.Is(err, gitwrite.ErrAuthFailed):
+	case protocol.GitReasonAuthFailed:
 		return t("认证失败，检查凭据或 SSH 密钥。", "Authentication failed; check credentials or the SSH key.")
-	case errors.Is(err, gitwrite.ErrNetwork):
+	case protocol.GitReasonNetwork:
 		return t("网络不可达，稍后重试。", "The remote is unreachable; try again later.")
-	case errors.Is(err, gitwrite.ErrDirtyWorktree):
+	case protocol.GitReasonDirtyWorktree:
 		return t("工作区有未提交的改动，先提交或开启 Autostash。", "Commit your changes or enable Autostash.")
 	}
 	return err.Error()
 }
 
-func wbPathsInArea(changes []gitread.FileChange, area gitread.Area) []string {
+func wbPathsInArea(changes []protocol.GitFileChange, area protocol.GitArea) []string {
 	var paths []string
 	for _, change := range changes {
 		if change.Area == area {
@@ -2590,7 +2562,7 @@ func (a *App) refreshWorkbenchAfterChange(project projects.Project, changedPath 
 		return strings.TrimRight(filepath.ToSlash(filepath.Clean(strings.TrimSpace(p))), "/")
 	}
 	want := norm(changedPath)
-	kept := make([]gitread.FileChange, 0, len(target.changes))
+	kept := make([]protocol.GitFileChange, 0, len(target.changes))
 	for _, ch := range target.changes {
 		got := norm(ch.Path)
 		if got == want || (want != "" && strings.HasPrefix(got, want+"/")) {
@@ -2623,21 +2595,14 @@ func (a *App) refreshWorkbenchAfterChange(project projects.Project, changedPath 
 	go func(repo *wbRepo, proj projects.Project) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		reader, readErr := a.gitReader()
-		if readErr != nil {
-			return
-		}
-		status, err := reader.ReadStatus(ctx, proj.Path)
+		gateway := a.gitForProject(proj)
+		status, err := gateway.ReadStatus(ctx, proj.Path)
 		if err != nil {
 			return
 		}
-		op, opErr := reader.Operation(ctx, proj.Path)
-		remotes, remErr := reader.Remotes(ctx, status.RepositoryRoot)
-		var stashes []gitwrite.Stash
-		var sErr error
-		if writer, wErr := a.gitWriter(); wErr == nil {
-			stashes, sErr = writer.StashList(ctx, status.RepositoryRoot)
-		}
+		op, opErr := gateway.Operation(ctx, proj.Path)
+		remotes, remErr := gateway.Remotes(ctx, status.RepositoryRoot)
+		stashes, sErr := gateway.StashList(ctx, status.RepositoryRoot)
 		a.post(func() {
 			if a.workbench != st {
 				return
@@ -2667,7 +2632,7 @@ func (a *App) refreshWorkbenchAfterChange(project projects.Project, changedPath 
 	}(target, project)
 }
 
-func (a *App) wbWrite(repo *wbRepo, failure string, run func(context.Context, *gitwrite.Writer) error) {
+func (a *App) wbWrite(repo *wbRepo, failure string, run func(context.Context, *gitGateway) error) {
 	st := a.workbench
 	if st == nil || st.busy {
 		return
@@ -2678,10 +2643,7 @@ func (a *App) wbWrite(repo *wbRepo, failure string, run func(context.Context, *g
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			err = run(ctx, writer)
-		}
+		err := run(ctx, a.gitForProject(repo.project))
 		a.post(func() {
 			if a.workbench != st {
 				return
@@ -2750,38 +2712,32 @@ func (a *App) wbCommitRepos(targets []*wbRepo, andPush bool) {
 	go func(targets []*wbRepo) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
 		var committedKeys []string
 		var committedLabels []string
 		var failed []*wbRepo
 		var failedNames []string
 		var firstErr error
 
-		if err == nil {
-			for _, repo := range targets {
-				res, commitErr := writer.CommitWith(ctx, repo.project.Path, gitwrite.CommitOptions{
-					Message: message,
-					Amend:   amend,
-					SignOff: signOff,
-				})
-				if commitErr != nil {
-					failed = append(failed, repo)
-					failedNames = append(failedNames, repo.displayName())
-					if firstErr == nil {
-						firstErr = commitErr
-					}
-					continue
+		for _, repo := range targets {
+			res, commitErr := a.gitForProject(repo.project).CommitWith(ctx, repo.project.Path, protocol.GitCommitOptions{
+				Message: message,
+				Amend:   amend,
+				SignOff: signOff,
+			})
+			if commitErr != nil {
+				failed = append(failed, repo)
+				failedNames = append(failedNames, repo.displayName())
+				if firstErr == nil {
+					firstErr = commitErr
 				}
-				committedKeys = append(committedKeys, repo.key())
-				label := repo.displayName()
-				if res.Hash != "" {
-					label += " (" + wbShortHash(res.Hash) + ")"
-				}
-				committedLabels = append(committedLabels, label)
+				continue
 			}
-		} else {
-			firstErr = err
-			failed = targets
+			committedKeys = append(committedKeys, repo.key())
+			label := repo.displayName()
+			if res.Hash != "" {
+				label += " (" + wbShortHash(res.Hash) + ")"
+			}
+			committedLabels = append(committedLabels, label)
 		}
 
 		a.post(func() {

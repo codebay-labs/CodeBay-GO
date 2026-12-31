@@ -715,6 +715,11 @@ func (r *Router) connectHost(ctx context.Context, host string, attempt uint64, r
 	if err != nil {
 		return nil, nil, err
 	}
+	if home, herr := r.sshOutputRetry(ctx, host, cfg, `printf '%s\n' "$HOME"`); herr == nil {
+		r.setHostHome(host, strings.TrimSpace(home))
+	} else {
+		r.appendLog(host, attempt, "read home directory: %v", herr)
+	}
 	report(0.7, "starting")
 	if err := r.ensureRemoteDaemonRunning(ctx, host, cfg, arch, attempt); err != nil {
 		return nil, nil, err

@@ -9,10 +9,17 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/contextengine"
 	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
+	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/vfsagent"
 )
 
 func main() {
+	// ssh askpass: ssh execs this binary with no tty to read one password.
+	// Branch before argument dispatch so remote hosts need no window binary.
+	if sock := os.Getenv("CODEBAY_SSH_ASKPASS_SOCK"); sock != "" {
+		hostrouter.RunAskpass(sock)
+		return
+	}
 	if len(os.Args) == 4 && os.Args[1] == "--vfs-agent" {
 		if err := vfsagent.Run(os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintln(os.Stderr, "cbvfsagent:", err)

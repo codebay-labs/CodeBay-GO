@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"hash/fnv"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -761,7 +760,7 @@ func (a *App) sessionRow(project projects.Project, session agentsession.AgentSes
 	}
 	// A conversation running in a tab is live whatever its record says: the tab
 	// is the conversation, and the row is the way back to it.
-	gone := running == nil && sessionRecordGone(project, session)
+	gone := running == nil && a.sessionRecordGone(project, session)
 	// A lease another process holds shuts the row: openSession refuses it, so
 	// the row says why before the click.
 	held := running == nil && !gone && a.sessionLeaseHeld(session)
@@ -855,7 +854,7 @@ func (a *App) sessionRow(project projects.Project, session agentsession.AgentSes
 }
 
 // sessionRecordGone reports whether the transcript a history row names is gone.
-func sessionRecordGone(project projects.Project, session agentsession.AgentSession) bool {
+func (a *App) sessionRecordGone(project projects.Project, session agentsession.AgentSession) bool {
 	if session.FileURL == nil {
 		return true
 	}
@@ -864,7 +863,7 @@ func sessionRecordGone(project projects.Project, session agentsession.AgentSessi
 		// it. The daemon's scan only lists files that exist over there.
 		return false
 	}
-	_, err := os.Stat(session.FileURL.Path())
+	_, err := a.localInfo(session.FileURL.Path())
 	return err != nil
 }
 

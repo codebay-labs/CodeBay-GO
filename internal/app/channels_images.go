@@ -1,10 +1,10 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"hash/crc32"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -98,7 +98,7 @@ func (dst channelImageTarget) addFiles(paths []string) {
 		}
 		dst.load(func() agentAttachment {
 			att := agentAttachment{Path: path, Name: filepath.Base(path)}
-			if data, err := os.ReadFile(path); err == nil {
+			if data, err := dst.app.readBytes(context.Background(), "", path, 64<<20); err == nil {
 				data, mime := compressImage(data, mime)
 				if len(data) <= files.MaxAttachmentBytes {
 					att.IsImage, att.MimeType = true, mime

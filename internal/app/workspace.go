@@ -10,7 +10,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -243,7 +242,7 @@ func (a *App) restoreWorkspace(id string) {
 	a.restoreReaders(id)
 	if state.Diff != "" {
 		if project, ok := a.project(id); ok {
-			a.openDiff(project, gitread.FileChange{Path: state.Diff, Area: gitread.Area(state.DiffArea)})
+			a.openDiff(project, protocol.GitFileChange{Path: state.Diff, Area: protocol.GitArea(state.DiffArea)})
 		}
 	} else {
 		// This project had no patch open: the one from the project being

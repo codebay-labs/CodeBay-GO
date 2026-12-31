@@ -1,8 +1,8 @@
 package app
 
 import (
+	"context"
 	"fmt"
-	"os/exec"
 	"runtime"
 	"slices"
 	"sort"
@@ -207,7 +207,10 @@ func (a *App) disconnectMachine(host string) {
 		for _, id := range unmountIDs {
 			a.unmountProjectVFS(id)
 		}
-		_ = exec.Command("ssh", "-o", "ControlPath="+sshControlPath(host), "-O", "exit", host).Run()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		var status protocol.HostStatus
+		_ = a.daemonCall(ctx, protocol.MethodHostsDisconnect, protocol.HostsHostParams{Host: host}, &status)
 	}()
 }
 
@@ -538,7 +541,7 @@ func (a *App) addMachine(host string) error {
 func (a *App) machineDialog() {
 	st := a.uiSt()
 	editing := st.machineEditHost != ""
-	hosts := readSSHConfigHosts()
+	hosts := a.readSSHConfigHosts()
 	modalUI(&st.machineOpen, func() {
 		panelForm(390).Children(func() {
 			title := t("添加远程机器", "Add remote machine")

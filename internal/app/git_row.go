@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"os"
 	pathpkg "path"
 	"path/filepath"
 	"strings"
@@ -11,30 +10,29 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // stageOne stages one row's change.
-func (a *App) stageOne(project projects.Project, change gitread.FileChange) {
+func (a *App) stageOne(project projects.Project, change protocol.GitFileChange) {
 	path := change.Path
-	a.dockWrite(t("暂存失败", "Staging failed"), fmt.Sprintf(t("已暂存 %s", "Staged %s"), path), project, func(ctx context.Context, w *gitwrite.Writer) error {
+	a.dockWrite(t("暂存失败", "Staging failed"), fmt.Sprintf(t("已暂存 %s", "Staged %s"), path), project, func(ctx context.Context, w *gitGateway) error {
 		return w.Stage(ctx, project.Path, []string{path})
 	}, a.afterGitChange)
 }
 
 // unstageOne takes one row out of the index.
-func (a *App) unstageOne(project projects.Project, change gitread.FileChange) {
+func (a *App) unstageOne(project projects.Project, change protocol.GitFileChange) {
 	path := change.Path
-	a.dockWrite(t("取消暂存失败", "Unstaging failed"), fmt.Sprintf(t("已取消暂存 %s", "Unstaged %s"), path), project, func(ctx context.Context, w *gitwrite.Writer) error {
+	a.dockWrite(t("取消暂存失败", "Unstaging failed"), fmt.Sprintf(t("已取消暂存 %s", "Unstaged %s"), path), project, func(ctx context.Context, w *gitGateway) error {
 		return w.Unstage(ctx, project.Path, []string{path})
 	}, a.afterGitChange)
 }
 
 // discardOne opens the confirmation dialog immediately without blocking on
 // remote SSH round trips; the plan+apply runs only after the user confirms.
-func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
+func (a *App) discardOne(project projects.Project, change protocol.GitFileChange) {
 	st := a.dockSt()
 	switch {
 	case st.confirm.open:
@@ -44,7 +42,7 @@ func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
 		st.status, st.failed = t("上一个操作还没完成。", "The previous operation is still running."), true
 		return
 	}
-	untracked := change.Area == gitread.UntrackedArea
+	untracked := change.Area == protocol.GitAreaUntracked
 	path := change.Path
 	confirm := dockConfirm{
 		open:          true,
@@ -58,9 +56,9 @@ func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
 		progressTitle: t("正在丢弃改动…", "Discarding changes…"),
 		progressDesc:  path,
 		after:         func() { a.refreshWorkbenchAfterChange(project, path) },
-		run: func(ctx context.Context, writer *gitwrite.Writer) (string, error) {
+		run: func(ctx context.Context, writer *gitGateway) (string, error) {
 			var (
-				plan gitwrite.Plan
+				plan protocol.GitPlan
 				err  error
 			)
 			if untracked {
@@ -94,6 +92,13 @@ func (a *App) discardOne(project projects.Project, change gitread.FileChange) {
 // afterGitChange keeps the workbench honest when the dock writes: both views
 // read the same index, and the one that is open should not show a stale one.
 func (a *App) afterGitChange() {
+	if project, ok := a.project(a.activeProject); ok {
+		forgetBranch(project.Path)
+	}
+	if repo := a.wbActiveRepo(); repo != nil {
+		forgetBranch(repo.root)
+		forgetBranch(repo.project.Path)
+	}
 	if a.workbench != nil {
 		a.refreshWorkbench()
 	}
@@ -102,16 +107,16 @@ func (a *App) afterGitChange() {
 // canOpenChangeSource reports whether a change's source file can be opened in
 // the reader. Local checkouts stat disk; remote checkouts are read over SSH so
 // we never call local os.Stat on a remote path.
-func canOpenChangeSource(project projects.Project, change gitread.FileChange) bool {
-	if change.Kind == gitread.Deleted || strings.HasSuffix(change.Path, "/") {
+func (a *App) canOpenChangeSource(project projects.Project, change protocol.GitFileChange) bool {
+	if change.Kind == protocol.GitChangeDeleted || strings.HasSuffix(change.Path, "/") {
 		return false
 	}
 	if project.Remote != "" {
 		return true
 	}
 	full := filepath.Join(project.Path, change.Path)
-	info, err := os.Stat(full)
-	return err == nil && !info.IsDir()
+	info, err := a.localInfo(full)
+	return err == nil && !info.Dir
 }
 
 // projectRelPath maps a repository-relative path into a path relative to its
@@ -142,8 +147,8 @@ func (a *App) projectRelPath(repoProject projects.Project, relPath string) strin
 
 // gitRowMenu is the row's secondary click: preview, copy path, optional local
 // reveal, then the writes a non-conflicted path allows.
-func (a *App) gitRowMenu(m *ui.Menu, project projects.Project, change gitread.FileChange) {
-	if canOpenChangeSource(project, change) {
+func (a *App) gitRowMenu(m *ui.Menu, project projects.Project, change protocol.GitFileChange) {
+	if a.canOpenChangeSource(project, change) {
 		m.Item(t("打开预览", "Open Preview")).OnClick(func() {
 			a.openPreviewAt(project.ID, a.projectRelPath(project, change.Path), 0)
 		})
@@ -157,16 +162,16 @@ func (a *App) gitRowMenu(m *ui.Menu, project projects.Project, change gitread.Fi
 			mygo.Shell.ShowItemInFolder(full)
 		})
 	}
-	if change.Area == gitread.Conflicted {
+	if change.Area == protocol.GitAreaConflicted {
 		return
 	}
 	m.Separator()
 	switch change.Area {
-	case gitread.Staged:
+	case protocol.GitAreaStaged:
 		m.Item(t("取消暂存", "Unstage")).OnClick(func() {
 			a.unstageOne(project, change)
 		})
-	case gitread.UntrackedArea:
+	case protocol.GitAreaUntracked:
 		m.Item(t("暂存", "Stage")).OnClick(func() {
 			a.stageOne(project, change)
 		})
@@ -177,11 +182,11 @@ func (a *App) gitRowMenu(m *ui.Menu, project projects.Project, change gitread.Fi
 	}
 	m.Separator()
 	switch change.Area {
-	case gitread.UntrackedArea:
+	case protocol.GitAreaUntracked:
 		m.Item(t("删除未跟踪文件…", "Delete Untracked File…")).Danger().OnClick(func() {
 			a.discardOne(project, change)
 		})
-	case gitread.Staged:
+	case protocol.GitAreaStaged:
 		m.Item(t("丢弃暂存的改动…", "Discard Staged Changes…")).Danger().OnClick(func() {
 			a.discardOne(project, change)
 		})

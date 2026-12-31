@@ -10,6 +10,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/aiapi"
 	"github.com/codebay-labs/codebay-go/internal/diffnotes"
 	"github.com/codebay-labs/codebay-go/internal/diffnotesapi"
+	"github.com/codebay-labs/codebay-go/internal/filesapi"
 	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/indexdb"
 	"github.com/codebay-labs/codebay-go/internal/ipc"
@@ -58,6 +59,7 @@ func NewInProcess() (*InProcess, error) {
 		return nil, err
 	}
 	reg := rpc.NewRegistry()
+	filesapi.RegisterDesktop(reg)
 	noBroadcast := func(string, any) {}
 
 	system := systemapi.NewWithInstance(reg, rpc.NewHub(), ipc.ProtocolVersion, protocol.NewInstanceID())

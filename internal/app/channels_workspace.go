@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"os"
@@ -669,7 +670,7 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 			var data []byte
 			_, data, err = gw.Artifact(topic, f.ID, f.Version)
 			if err == nil {
-				err = os.WriteFile(dest, data, 0o600)
+				err = a.writeBytes(context.Background(), "", dest, data)
 			}
 			if err == nil {
 				a.post(func() { a.status = t("已保存到 ", "Saved to ") + dest })
@@ -699,7 +700,7 @@ func (a *App) openTopicArtifactExternal(topic string, f channels.Artifact) {
 			return
 		}
 		tmpPath := filepath.Join(dir, cleanArtifactFilename(f.Name))
-		if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+		if err := a.writeBytes(context.Background(), "", tmpPath, data); err != nil {
 			a.post(func() { a.err = err.Error() })
 			return
 		}

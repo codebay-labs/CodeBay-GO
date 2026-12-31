@@ -14,18 +14,15 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"github.com/codebay-labs/codebay-go/internal/gitdiff"
-	"github.com/codebay-labs/codebay-go/internal/gitgraph"
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // wbLogEntry binds one commit to the repository it belongs to, enabling both
 // single-repo lane graphs and multi-repo time-merged histories.
 type wbLogEntry struct {
 	repo   *wbRepo
-	commit gitlog.Commit
+	commit protocol.GitCommit
 }
 
 // wbLog holds the wide IDEA Git Log state: filters, branch tree, rows, and detail+inline diff.
@@ -35,8 +32,8 @@ type wbLog struct {
 	multi   bool
 
 	entries []wbLogEntry
-	commits []gitlog.Commit // populated in single-repo mode for graph & rebase
-	rows    []gitgraph.Row
+	commits []protocol.GitCommit // populated in single-repo mode for graph & rebase
+	rows    []protocol.GitGraphRow
 	hasMore bool
 	trunc   bool
 	loading bool
@@ -56,8 +53,8 @@ type wbLog struct {
 	showBranches  bool
 	showDetails   bool
 
-	branches []gitread.Branch
-	tags     []gitread.Tag
+	branches []protocol.GitBranch
+	tags     []protocol.GitTag
 
 	selected   int
 	listState  *listStateUI
@@ -69,13 +66,13 @@ type wbLog struct {
 type wbCommitDetail struct {
 	repo     *wbRepo
 	hash     string
-	files    []gitread.CommitFile
+	files    []protocol.GitCommitFile
 	loading  bool
 	err      string
 	selected int
 
 	inlinePath    string
-	inlinePatch   *gitdiff.Patch
+	inlinePatch   *protocol.GitDiffPatch
 	inlineDiff    *editor.DiffState
 	inlineLoading bool
 	inlineErr     string
@@ -236,7 +233,7 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 	}
 
 	since := wbSinceForPreset(datePreset)
-	opts := gitlog.Options{
+	opts := protocol.GitLogOptions{
 		Limit:      limit,
 		Grep:       strings.TrimSpace(filter),
 		IgnoreCase: !caseSensitive,
@@ -251,88 +248,87 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 	go func(targets []*wbRepo) {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		reader, err := a.gitLog()
-		gitReader, readErr := a.gitReader()
+		var err error
 
 		var entries []wbLogEntry
 		var hasMore, trunc bool
-		var branches []gitread.Branch
-		var tags []gitread.Tag
+		var branches []protocol.GitBranch
+		var tags []protocol.GitTag
 
-		if err == nil {
-			if len(targets) == 1 {
-				r := targets[0]
-				page, lerr := reader.Log(ctx, r.root, opts)
-				if lerr != nil {
-					err = lerr
-				} else {
+		if len(targets) == 1 {
+			r := targets[0]
+			gateway := a.gitForProject(r.project)
+			page, lerr := gateway.Log(ctx, r.root, opts)
+			if lerr != nil {
+				err = lerr
+			} else {
+				for _, cm := range page.Commits {
+					entries = append(entries, wbLogEntry{repo: r, commit: cm})
+				}
+				hasMore = page.HasMore
+				trunc = page.Truncated
+			}
+			if err == nil {
+				branches, _ = gateway.Branches(ctx, r.root, "HEAD")
+				tags, _ = gateway.Tags(ctx, r.root)
+			}
+		} else {
+			// Multi-repo aggregated log: read in parallel with bounded concurrency and merge by timestamp desc.
+			perRepoLimit := limit
+			if perRepoLimit > 100 {
+				perRepoLimit = 100
+			}
+			mOpts := opts
+			mOpts.Limit = perRepoLimit
+			sem := make(chan struct{}, 6)
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			var firstErr error
+			for _, r := range targets {
+				wg.Add(1)
+				go func(r *wbRepo) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					page, lerr := a.gitForProject(r.project).Log(ctx, r.root, mOpts)
+					mu.Lock()
+					defer mu.Unlock()
+					if lerr != nil {
+						if firstErr == nil {
+							firstErr = lerr
+						}
+						return
+					}
 					for _, cm := range page.Commits {
 						entries = append(entries, wbLogEntry{repo: r, commit: cm})
 					}
-					hasMore = page.HasMore
-					trunc = page.Truncated
-				}
-				if err == nil && readErr == nil {
-					branches, _ = gitReader.Branches(ctx, r.root, "HEAD")
-					tags, _ = gitReader.Tags(ctx, r.root)
-				}
-			} else {
-				// Multi-repo aggregated log: read in parallel with bounded concurrency and merge by timestamp desc.
-				perRepoLimit := limit
-				if perRepoLimit > 100 {
-					perRepoLimit = 100
-				}
-				mOpts := opts
-				mOpts.Limit = perRepoLimit
-				sem := make(chan struct{}, 6)
-				var mu sync.Mutex
-				var wg sync.WaitGroup
-				var firstErr error
-				for _, r := range targets {
-					wg.Add(1)
-					go func(r *wbRepo) {
-						defer wg.Done()
-						sem <- struct{}{}
-						defer func() { <-sem }()
-						page, lerr := reader.Log(ctx, r.root, mOpts)
-						mu.Lock()
-						defer mu.Unlock()
-						if lerr != nil {
-							if firstErr == nil {
-								firstErr = lerr
-							}
-							return
-						}
-						for _, cm := range page.Commits {
-							entries = append(entries, wbLogEntry{repo: r, commit: cm})
-						}
-						if page.HasMore {
-							hasMore = true
-						}
-						if page.Truncated {
-							trunc = true
-						}
-					}(r)
-				}
-				wg.Wait()
-				if len(entries) == 0 && firstErr != nil {
-					err = firstErr
-				}
-				sort.SliceStable(entries, func(i, j int) bool {
-					ti := entries[i].commit.CommittedAt
-					if ti.IsZero() {
-						ti = entries[i].commit.AuthoredAt
+					if page.HasMore {
+						hasMore = true
 					}
-					tj := entries[j].commit.CommittedAt
-					if tj.IsZero() {
-						tj = entries[j].commit.AuthoredAt
+					if page.Truncated {
+						trunc = true
 					}
-					return ti.After(tj)
-				})
-				if readErr == nil && len(targets) > 0 {
-					branches, _ = gitReader.Branches(ctx, targets[0].root, "HEAD")
-					tags, _ = gitReader.Tags(ctx, targets[0].root)
+				}(r)
+			}
+			wg.Wait()
+			if len(entries) == 0 && firstErr != nil {
+				err = firstErr
+			}
+			sort.SliceStable(entries, func(i, j int) bool {
+				ti := entries[i].commit.CommittedAt
+				if ti.IsZero() {
+					ti = entries[i].commit.AuthoredAt
 				}
+				tj := entries[j].commit.CommittedAt
+				if tj.IsZero() {
+					tj = entries[j].commit.AuthoredAt
+				}
+				return ti.After(tj)
+			})
+			if len(targets) > 0 {
+				gateway := a.gitForProject(targets[0].project)
+				branches, _ = gateway.Branches(ctx, targets[0].root, "HEAD")
+				tags, _ = gateway.Tags(ctx, targets[0].root)
 			}
 		}
 
@@ -353,12 +349,12 @@ func (a *App) loadWorkbenchLog(keepSelection bool) {
 			log.trunc = trunc
 
 			if !log.multi {
-				commits := make([]gitlog.Commit, len(entries))
+				commits := make([]protocol.GitCommit, len(entries))
 				for i, e := range entries {
 					commits[i] = e.commit
 				}
 				log.commits = commits
-				log.rows = gitgraph.Lanes(commits)
+				log.rows = protocol.GitLanes(commits)
 				log.graphWidth = wbGraphWidth(log.rows)
 			}
 			if isDefaultLog && hasRemoteTargets {
@@ -400,11 +396,7 @@ func (a *App) loadWorkbenchCommit(log *wbLog, repo *wbRepo, hash string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		var files []gitread.CommitFile
-		if err == nil {
-			files, err = reader.CommitFiles(ctx, root, hash)
-		}
+		files, err := a.gitForProject(repo.project).CommitFiles(ctx, root, hash)
 		a.post(func() {
 			if a.workbench != st || st == nil || st.log != log || log.detail != detail {
 				return
@@ -441,11 +433,7 @@ func (a *App) loadWorkbenchInlineCommitDiff(log *wbLog, detail *wbCommitDetail, 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		var patch gitdiff.Patch
-		if err == nil {
-			patch, err = reader.CommitPatch(ctx, root, hash, path)
-		}
+		patch, err := a.gitForProject(detail.repo.project).CommitPatch(ctx, root, hash, path)
 		a.post(func() {
 			if a.workbench != st || st == nil || st.log != log || log.detail != detail || detail.inlinePath != path {
 				return
@@ -472,7 +460,7 @@ func (a *App) loadWorkbenchInlineCommitDiff(log *wbLog, detail *wbCommitDetail, 
 	}()
 }
 
-func wbGraphWidth(rows []gitgraph.Row) float32 {
+func wbGraphWidth(rows []protocol.GitGraphRow) float32 {
 	lanes := 1
 	for _, row := range rows {
 		if row.LaneCount > lanes {
@@ -951,7 +939,7 @@ func (a *App) wbRefPill(ref string) {
 	})
 }
 
-func wbCommitDate(commit gitlog.Commit) string {
+func wbCommitDate(commit protocol.GitCommit) string {
 	at := commit.CommittedAt
 	if at.IsZero() {
 		at = commit.AuthoredAt
@@ -962,7 +950,7 @@ func wbCommitDate(commit gitlog.Commit) string {
 	return at.Local().Format("01/02 15:04")
 }
 
-func (a *App) drawWBGraphRow(p *ui.Painter, r ui.Rect, row gitgraph.Row) {
+func (a *App) drawWBGraphRow(p *ui.Painter, r ui.Rect, row protocol.GitGraphRow) {
 	pal := a.palette
 	laneX := func(lane int) float32 {
 		return r.X + 10 + float32(lane)*12
@@ -1155,7 +1143,7 @@ func (a *App) wbCommitDetails(log *wbLog) bool {
 	return true
 }
 
-func (a *App) wbCommitFileRow(project projects.Project, commit gitlog.Commit, file gitread.CommitFile) {
+func (a *App) wbCommitFileRow(project projects.Project, commit protocol.GitCommit, file protocol.GitCommitFile) {
 	p := a.palette
 	row := ui.Row().Style(s.Height(26), s.Padding(0, 6), s.Gap(5), s.Radius(panelRowRadius), s.Align(s.Center))
 	row.Style(s.Hover(s.Background(p.Hover)))
@@ -1186,31 +1174,31 @@ func (a *App) wbCommitFileRow(project projects.Project, commit gitlog.Commit, fi
 	})
 }
 
-func wbCommitMark(kind gitread.ChangeKind) string {
+func wbCommitMark(kind protocol.GitChangeKind) string {
 	switch kind {
-	case gitread.Added:
+	case protocol.GitChangeAdded:
 		return "A"
-	case gitread.Deleted:
+	case protocol.GitChangeDeleted:
 		return "D"
-	case gitread.Renamed:
+	case protocol.GitChangeRenamed:
 		return "R"
-	case gitread.Copied:
+	case protocol.GitChangeCopied:
 		return "C"
-	case gitread.TypeChanged:
+	case protocol.GitChangeTypeChanged:
 		return "T"
-	case gitread.Unmerged:
+	case protocol.GitChangeUnmerged:
 		return "!"
 	}
 	return "M"
 }
 
-func wbCommitColor(p Palette, kind gitread.ChangeKind) s.Color {
+func wbCommitColor(p Palette, kind protocol.GitChangeKind) s.Color {
 	switch kind {
-	case gitread.Added:
+	case protocol.GitChangeAdded:
 		return p.Green
-	case gitread.Deleted, gitread.Unmerged:
+	case protocol.GitChangeDeleted, protocol.GitChangeUnmerged:
 		return p.Red
-	case gitread.Renamed, gitread.Copied:
+	case protocol.GitChangeRenamed, protocol.GitChangeCopied:
 		return p.Cyan
 	}
 	return p.Amber

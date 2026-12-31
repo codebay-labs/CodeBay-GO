@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,9 +16,9 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/lsp"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -278,41 +279,52 @@ func TestExternalTextMatchesTheReaderCeiling(t *testing.T) {
 }
 
 // TestDiagnosticsFollowTheirVersion proves a problem is drawn on the text the
-// server analysed: offsets are UTF-16 from the published version, and an older
-// publish is dropped rather than landing on newer text.
+// server analysed: daemon diagnostics carry byte offsets for the published
+// version, and an older publish is dropped rather than landing on newer text.
 func TestDiagnosticsFollowTheirVersion(t *testing.T) {
 	text := "package x\n"
 	state := &editor.State{Buffer: editor.NewBuffer(text)}
-	version := state.Buffer.Version()
+	// Bump the buffer past its first edit so an older publish can be
+	// distinguished from the current one.
+	state.Select(len(text), len(text))
+	state.Insert("\n")
+	state.Insert("\n")
+	version := int(state.Buffer.Version())
+	if version < 2 {
+		t.Fatalf("buffer version = %d, want at least 2", version)
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "a.go")
 	tab := &readerTab{
-		path: "a.go", state: state, lspOpen: true, lspURI: "file:///tmp/a.go",
-		lspVersion: version, lspText: text,
+		path: path, state: state, lspOpen: true, lspURI: lsp.DocumentURI(path),
+		lspVersion: state.Buffer.Version(), lspText: state.Buffer.String(), lspDaemonVersion: version,
 	}
 	a := &App{readerTabs: []*readerTab{tab}}
-	published := int(version)
-	a.onLSPDiagnostics(lsp.PublishDiagnosticsParams{
-		URI:     tab.lspURI,
-		Version: &published,
-		Diagnostics: []lsp.Diagnostic{{
-			Range:    lsp.Range{Start: lsp.Position{Line: 0, Character: 8}, End: lsp.Position{Line: 0, Character: 9}},
-			Severity: 1,
-			Message:  "unknown",
-			Source:   "gopls",
-		}},
-	})
+	publish := func(daemonVersion int, start, end int, message string) {
+		payload, err := json.Marshal(protocol.LSPDiagnosticsEvent{
+			Workspace: root, URI: tab.lspURI, Path: path, Version: daemonVersion,
+			Diagnostics: []protocol.LSPDiagnostic{{
+				Range:    protocol.LSPRange{Start: protocol.LSPPosition{Line: 0, Character: start}, End: protocol.LSPPosition{Line: 0, Character: end}},
+				Severity: 1, Message: message, Source: "gopls", StartOffset: start, EndOffset: end,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !a.applyLSPEvent(protocol.Event{Type: protocol.EventLSPDiagnostics, Payload: payload}) {
+			t.Fatal("diagnostics event was not handled")
+		}
+	}
+	publish(version, 8, 9, "unknown")
 	diagnostics := state.Diagnostics()
 	if len(diagnostics) != 1 {
 		t.Fatalf("diagnostics = %d, want 1", len(diagnostics))
 	}
-	if got := diagnostics[0]; got.Start != 8 || got.End != 9 || got.Severity != editor.SeverityError {
+	if got := diagnostics[0]; got.Start != 8 || got.End != 9 || got.Severity != editor.SeverityError || got.Message != "unknown" {
 		t.Fatalf("diagnostic = %+v, want bytes 8-9 as an error", got)
 	}
-	stale := published - 1
-	a.onLSPDiagnostics(lsp.PublishDiagnosticsParams{
-		URI: tab.lspURI, Version: &stale,
-		Diagnostics: []lsp.Diagnostic{{Range: lsp.Range{Start: lsp.Position{}, End: lsp.Position{Line: 5}}}},
-	})
-	if len(state.Diagnostics()) != 1 {
+	publish(version-1, 1, 2, "stale")
+	if len(state.Diagnostics()) != 1 || state.Diagnostics()[0].Message != "unknown" {
 		t.Fatal("a publish for an older document version was applied")
 	}
 }
@@ -414,7 +426,7 @@ func TestBlameReadsTheLineUnderThePointer(t *testing.T) {
 	when := time.Date(2024, 12, 10, 9, 30, 0, 0, time.UTC)
 	a := &App{
 		projectList: []projects.Project{{ID: "p", Name: "CodeBay", Path: "/tmp/work"}},
-		blame: &blameState{tab: tab, rel: "a.go", byLine: map[int]gitread.BlameLine{
+		blame: &blameState{tab: tab, rel: "a.go", byLine: map[int]protocol.GitBlameLine{
 			2: {Line: 2, Hash: "0123456789abcdef0123456789abcdef01234567",
 				Author: "guoxiaozhi", Time: when, Summary: "change the second line"},
 		}},

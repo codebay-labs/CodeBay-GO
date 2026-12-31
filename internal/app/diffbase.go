@@ -24,11 +24,7 @@ func (a *App) ensureDiffBase(tab *readerTab) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		if err != nil {
-			return
-		}
-		text, err := reader.FileAtHEAD(ctx, project.Path, abs)
+		text, err := a.gitForProject(project).FileAtHEAD(ctx, project.Path, abs)
 		if err != nil {
 			return
 		}

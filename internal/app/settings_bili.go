@@ -3,13 +3,11 @@ package app
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/bilicontext"
-	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -175,7 +173,7 @@ func (a *App) ensureBiliStatus(host string, force bool) {
 			if checkLocal != nil {
 				status = checkLocal(ctx)
 			} else {
-				status = bilicontext.NewManager(filepath.Join(paths.DataDir(), "bili")).Status(ctx)
+				err = a.daemonCall(ctx, protocol.MethodBiliStatus, nil, &status)
 			}
 		} else {
 			b := cachedRemote
@@ -256,10 +254,11 @@ func (a *App) installBiliOnHost(host string) {
 			if installLocal != nil {
 				status, err = installLocal(ctx, proxyEnv, onProgress)
 			} else {
-				status, err = bilicontext.NewManager(filepath.Join(paths.DataDir(), "bili")).InstallWithOptions(ctx, bilicontext.InstallOptions{
-					Env:    proxyEnv,
-					Mirror: mirror,
-				}, onProgress)
+				var result struct {
+					Status bilicontext.Status `json:"status"`
+				}
+				err = a.daemonCall(ctx, protocol.MethodBiliInstall, bilicontext.InstallOptions{Env: proxyEnv, Mirror: mirror}, &result)
+				status = result.Status
 			}
 		} else {
 			var b *remoteBackend

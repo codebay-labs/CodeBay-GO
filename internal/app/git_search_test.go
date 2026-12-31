@@ -6,8 +6,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // TestGitChangeSearchFiltersTheList types into the unified change-search well
@@ -17,9 +17,9 @@ func TestGitChangeSearchFiltersTheList(t *testing.T) {
 	state.palette = Light()
 	project := projects.Project{ID: "p1", Name: "P", Path: t.TempDir()}
 	repo := &wbRepo{project: project, root: project.Path, branch: "main", loaded: true,
-		changes: []gitread.FileChange{
-			{Path: "main.go", Area: gitread.Unstaged},
-			{Path: "notes.txt", Area: gitread.Unstaged},
+		changes: []protocol.GitFileChange{
+			{Path: "main.go", Area: protocol.GitAreaUnstaged},
+			{Path: "notes.txt", Area: protocol.GitAreaUnstaged},
 		}}
 	state.workbench = &workbench{repos: []*wbRepo{repo}}
 	tt := ui.NewTester(func() {

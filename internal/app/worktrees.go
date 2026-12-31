@@ -13,8 +13,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // worktreesFace is dock face 0: the project's own checkout and its worktrees.
@@ -365,7 +365,7 @@ func (a *App) newWorktreeDialog() {
 							"Worktrees go in the .worktrees folder beside the repository.")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 						return
 					}
-					ui.Text(availableWorktreePath(root, name)).
+					ui.Text(worktreePath(root, name)).
 						Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Ellipsis("…"))
 				})
 			}
@@ -403,11 +403,12 @@ func (a *App) createWorktree(project projects.Project, name, branch string) {
 			"Could not create the worktree: not a git repository."), true)
 		return
 	}
-	path := availableWorktreePath(root, name)
+	var path string
 	a.dockWrite(t("新建工作树失败", "Could not create the worktree"),
 		fmt.Sprintf(t("已新建工作树 %s。", "Created worktree %s."), name), project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			_, err := writer.AddWorktree(ctx, gitwrite.AddWorktreeOptions{
+		func(ctx context.Context, gateway *gitGateway) error {
+			path = a.availableWorktreePath(project.Remote, root, name)
+			_, err := gateway.AddWorktree(ctx, protocol.GitAddWorktreeOptions{
 				RepositoryRoot: root, Path: path, Branch: branch,
 			})
 			return err
@@ -423,8 +424,8 @@ func (a *App) pruneWorktrees(project projects.Project) {
 	}
 	a.dockWrite(t("清理失败", "Could not prune"),
 		t("已清理失效的工作树记录。", "Pruned records of worktrees that are gone."), project,
-		func(ctx context.Context, writer *gitwrite.Writer) error {
-			_, err := writer.PruneWorktrees(ctx, root)
+		func(ctx context.Context, gateway *gitGateway) error {
+			_, err := gateway.PruneWorktrees(ctx, root)
 			return err
 		}, nil)
 }
@@ -445,15 +446,12 @@ func (a *App) askRemoveWorktree(project projects.Project, path string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		var plan gitwrite.Plan
+		gateway := a.gitForProject(project)
+		plan, err := gateway.PlanRemoveWorktree(ctx, root, path, false)
 		forced := false
-		if err == nil {
-			plan, err = writer.PlanRemoveWorktree(ctx, root, path, false)
-			if errors.Is(err, gitwrite.ErrDirtyWorktree) {
-				plan, err = writer.PlanRemoveWorktree(ctx, root, path, true)
-				forced = err == nil
-			}
+		if gitReasonIs(err, protocol.GitReasonDirtyWorktree) {
+			plan, err = gateway.PlanRemoveWorktree(ctx, root, path, true)
+			forced = err == nil
 		}
 		if err != nil {
 			a.post(func() {
@@ -468,7 +466,7 @@ func (a *App) askRemoveWorktree(project projects.Project, path string) {
 			action:  t("确认删除", "Delete"),
 			details: worktreeImpactLines(plan.Impact),
 			token:   plan.Token,
-			writer:  writer,
+			writer:  gateway,
 			project: project,
 			done:    t("已删除工作树。", "Worktree deleted."),
 			failure: t("删除工作树失败", "Could not delete the worktree"),
@@ -492,7 +490,7 @@ func (a *App) askRemoveWorktree(project projects.Project, path string) {
 }
 
 // worktreeImpactLines is what the removal confirmation says the plan found.
-func worktreeImpactLines(impact gitwrite.Impact) []string {
+func worktreeImpactLines(impact protocol.GitImpact) []string {
 	lines := []string{t("路径：", "Path: ") + shorten(impact.WorktreePath)}
 	branch := impact.WorktreeBranch
 	if branch == "" {
@@ -516,7 +514,7 @@ func worktreeImpactLines(impact gitwrite.Impact) []string {
 
 // dockWorktreeError keeps git's words unless this app has a plainer sentence.
 func dockWorktreeError(err error) string {
-	if errors.Is(err, gitwrite.ErrMainWorktree) {
+	if gitReasonIs(err, protocol.GitReasonMainWorktree) {
 		return t("主工作树不能删除。", "The main worktree cannot be removed.")
 	}
 	return err.Error()
@@ -548,9 +546,9 @@ func worktreeGroupRoot(projectPath, name string) string {
 
 // groupMemberOptions names each member's checkout under the group root; two
 // repositories can share a last component, so the second gets a suffix.
-func groupMemberOptions(members []projects.Project) []gitwrite.GroupMember {
+func groupMemberOptions(members []projects.Project) []protocol.GitGroupMember {
 	taken := map[string]bool{}
-	options := make([]gitwrite.GroupMember, 0, len(members))
+	options := make([]protocol.GitGroupMember, 0, len(members))
 	for _, member := range members {
 		base := filepath.Base(filepath.Clean(member.Path))
 		directory := base
@@ -558,7 +556,7 @@ func groupMemberOptions(members []projects.Project) []gitwrite.GroupMember {
 			directory = fmt.Sprintf("%s-%d", base, suffix)
 		}
 		taken[directory] = true
-		options = append(options, gitwrite.GroupMember{
+		options = append(options, protocol.GitGroupMember{
 			RepositoryRoot: member.Path, Directory: directory,
 		})
 	}
@@ -722,7 +720,7 @@ func (a *App) createWorktreeGroup(project projects.Project, name, startPoint str
 		return
 	}
 	root := worktreeGroupRoot(project.Path, name)
-	options := gitwrite.GroupOptions{
+	options := protocol.GitGroupOptions{
 		Root: root, Branch: name, StartPoint: strings.TrimSpace(startPoint),
 		Members: groupMemberOptions(members),
 	}
@@ -732,11 +730,8 @@ func (a *App) createWorktreeGroup(project projects.Project, name, startPoint str
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		var plan gitwrite.Plan
-		if err == nil {
-			plan, err = writer.PlanWorktreeGroup(ctx, options)
-		}
+		gateway := a.gitForProject(project)
+		plan, err := gateway.PlanWorktreeGroup(ctx, options)
 		if err != nil {
 			a.post(func() {
 				a.dockFinish(t("新建工作树组失败：", "Could not create the worktree group: ")+err.Error(), true)
@@ -750,7 +745,7 @@ func (a *App) createWorktreeGroup(project projects.Project, name, startPoint str
 			action:  t("确认创建", "Create"),
 			details: worktreeGroupImpactLines(plan.Impact, root, name),
 			token:   plan.Token,
-			writer:  writer,
+			writer:  gateway,
 			project: project,
 			done:    t("已新建工作树组。", "Worktree group created."),
 			failure: t("新建工作树组失败", "Could not create the worktree group"),
@@ -765,7 +760,7 @@ func (a *App) createWorktreeGroup(project projects.Project, name, startPoint str
 }
 
 // worktreeGroupImpactLines is what a creation confirmation says the plan found.
-func worktreeGroupImpactLines(impact gitwrite.Impact, root, branch string) []string {
+func worktreeGroupImpactLines(impact protocol.GitImpact, root, branch string) []string {
 	lines := []string{
 		t("组目录：", "Group folder: ") + shorten(root),
 		t("分支：", "Branch: ") + branch,
@@ -785,26 +780,11 @@ type worktreeGroupRemoval struct {
 	root    string
 	details []string
 	warning string
-	plans   []gitwrite.Plan
-	writer  *gitwrite.Writer
+	plans   []protocol.GitPlan
+	writer  *gitGateway
 }
 
 var groupRemoval worktreeGroupRemoval
-
-// groupMemberRoot names the repository a checkout belongs to: git lists a
-// repository's main worktree first, and a removal must name that one.
-func groupMemberRoot(ctx context.Context, writer *gitwrite.Writer, fallback, path string, remote bool) string {
-	if !remote {
-		if _, err := os.Stat(path); err != nil {
-			return fallback
-		}
-	}
-	table, err := writer.ListWorktrees(ctx, path)
-	if err != nil || len(table) == 0 || table[0].Path == "" {
-		return fallback
-	}
-	return table[0].Path
-}
 
 // askRemoveWorktreeGroup plans every member's removal and asks one confirmation
 // for all of them. A dirty member is planned again with force and warned about.
@@ -812,34 +792,16 @@ func (a *App) askRemoveWorktreeGroup(project projects.Project, groupRoot string,
 	if len(paths) == 0 {
 		return
 	}
-	// A folder project has no repository of its own; each member names its own.
-	fallback := a.panelsFor(project.ID).root
 	if !a.dockBegin(t("正在准备移除…", "Preparing the removal…")) {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		plans := make([]gitwrite.Plan, 0, len(paths))
-		dirty := 0
-		if err == nil {
-			for _, path := range paths {
-				repositoryRoot := groupMemberRoot(ctx, writer, fallback, path, project.Remote != "")
-				plan, planErr := writer.PlanRemoveWorktree(ctx, repositoryRoot, path, false)
-				if errors.Is(planErr, gitwrite.ErrDirtyWorktree) {
-					plan, planErr = writer.PlanRemoveWorktree(ctx, repositoryRoot, path, true)
-					if planErr == nil {
-						dirty++
-					}
-				}
-				if planErr != nil {
-					err = planErr
-					break
-				}
-				plans = append(plans, plan)
-			}
-		}
+		gateway := a.gitForProject(project)
+		planned, err := gateway.PlanWorktreeGroupRemove(ctx, groupRoot, paths, false)
+		plans := planned.Plans
+		dirty := planned.Dirty
 		if err != nil {
 			a.post(func() {
 				a.dockFinish(t("移除工作树组失败：",
@@ -861,7 +823,7 @@ func (a *App) askRemoveWorktreeGroup(project projects.Project, groupRoot string,
 			details: worktreeGroupRemovalLines(groupRoot, plans),
 			warning: warning,
 			plans:   plans,
-			writer:  writer,
+			writer:  gateway,
 		}
 		a.post(func() {
 			st := a.dockSt()
@@ -873,7 +835,7 @@ func (a *App) askRemoveWorktreeGroup(project projects.Project, groupRoot string,
 }
 
 // worktreeGroupRemovalLines is what the removal confirmation says would go.
-func worktreeGroupRemovalLines(groupRoot string, plans []gitwrite.Plan) []string {
+func worktreeGroupRemovalLines(groupRoot string, plans []protocol.GitPlan) []string {
 	lines := []string{
 		t("组目录：", "Group folder: ") + shorten(groupRoot),
 		fmt.Sprintf(t("工作树：%d 个", "Worktrees: %d"), len(plans)),
@@ -939,16 +901,11 @@ func (a *App) applyWorktreeGroupRemoval() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		var failure error
+		tokens := make([]string, 0, len(pending.plans))
 		for _, plan := range pending.plans {
-			if _, err := pending.writer.Apply(ctx, plan.Token); err != nil {
-				failure = err
-				break
-			}
+			tokens = append(tokens, plan.Token)
 		}
-		if failure == nil && pending.root != "" {
-			_ = os.Remove(pending.root)
-		}
+		_, failure := pending.writer.ApplyWorktreeGroupRemove(ctx, pending.root, tokens)
 		a.post(func() {
 			if failure != nil {
 				a.dockFinish(t("移除工作树组失败：",
@@ -991,22 +948,22 @@ func worktreePath(root, name string) string {
 }
 
 // availableWorktreePath is worktreePath with a free suffix when it is taken.
-func availableWorktreePath(root, name string) string {
+func (a *App) availableWorktreePath(host, root, name string) string {
 	first := worktreePath(root, name)
-	if !pathTaken(first) {
+	if !a.pathTaken(host, first) {
 		return first
 	}
 	for suffix := 2; suffix <= 99; suffix++ {
 		candidate := worktreePath(root, fmt.Sprintf("%s-%d", name, suffix))
-		if !pathTaken(candidate) {
+		if !a.pathTaken(host, candidate) {
 			return candidate
 		}
 	}
 	return first
 }
 
-func pathTaken(path string) bool {
-	_, err := os.Stat(path)
+func (a *App) pathTaken(host, path string) bool {
+	_, err := a.inspectFile(context.Background(), host, path, false)
 	return !errors.Is(err, os.ErrNotExist)
 }
 

@@ -11,27 +11,25 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
 func TestBranchMeta(t *testing.T) {
 	cases := []struct {
 		name    string
-		branch  gitread.Branch
+		branch  protocol.GitBranch
 		current bool
 		want    string
 	}{
-		{"current wins", gitread.Branch{Name: "main", Ahead: 2}, true, "当前"},
-		{"drift is drawn, not written", gitread.Branch{Name: "feat/x", Ahead: 2, Behind: 1}, false, ""},
-		{"upstream gone", gitread.Branch{Name: "feat/x", UpstreamGone: true}, false, "上游已删除"},
-		{"checked out elsewhere", gitread.Branch{Name: "feat/x", CheckedOutAt: "/tmp/wt"}, false, "已检出"},
-		{"merged", gitread.Branch{Name: "feat/x", MergedIntoTarget: true}, false, "已合并"},
-		{"remote stays quiet", gitread.Branch{Name: "origin/feat/x", Remote: true}, false, ""},
-		{"still unmerged", gitread.Branch{Name: "feat/x"}, false, "未合并"},
+		{"current wins", protocol.GitBranch{Name: "main", Ahead: 2}, true, "当前"},
+		{"drift is drawn, not written", protocol.GitBranch{Name: "feat/x", Ahead: 2, Behind: 1}, false, ""},
+		{"upstream gone", protocol.GitBranch{Name: "feat/x", UpstreamGone: true}, false, "上游已删除"},
+		{"checked out elsewhere", protocol.GitBranch{Name: "feat/x", CheckedOutAt: "/tmp/wt"}, false, "已检出"},
+		{"merged", protocol.GitBranch{Name: "feat/x", MergedIntoTarget: true}, false, "已合并"},
+		{"remote stays quiet", protocol.GitBranch{Name: "origin/feat/x", Remote: true}, false, ""},
+		{"still unmerged", protocol.GitBranch{Name: "feat/x"}, false, "未合并"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,11 +41,11 @@ func TestBranchMeta(t *testing.T) {
 }
 
 func TestBranchImpactLines(t *testing.T) {
-	merged := strings.Join(branchImpactLines(gitread.Branch{Name: "feat/x", Subject: "Add the thing"}, false), "\n")
+	merged := strings.Join(branchImpactLines(protocol.GitBranch{Name: "feat/x", Subject: "Add the thing"}, false), "\n")
 	if !strings.Contains(merged, "分支：feat/x") || !strings.Contains(merged, "已全部进入") || !strings.Contains(merged, "Add the thing") {
 		t.Fatalf("merged impact = %q", merged)
 	}
-	forced := strings.Join(branchImpactLines(gitread.Branch{Name: "feat/x"}, true), "\n")
+	forced := strings.Join(branchImpactLines(protocol.GitBranch{Name: "feat/x"}, true), "\n")
 	if !strings.Contains(forced, "全部进入") || !strings.Contains(forced, "还没有") {
 		t.Fatalf("forced impact = %q", forced)
 	}
@@ -63,9 +61,9 @@ func TestDockBranchFlows(t *testing.T) {
 	})
 	dockWaitPanels(t, state, project, root, "main")
 
-	state.checkoutBranch(project, gitread.Branch{Name: "feat/x"})
+	state.checkoutBranch(project, protocol.GitBranch{Name: "feat/x"})
 	dockWait(t, "the checkout", func() bool {
-		branch, ok := gitread.CurrentBranch(root)
+		branch, ok := testCurrentBranch(t, state, root)
 		return ok && branch == "feat/x"
 	})
 	dockWaitPanels(t, state, project, root, "feat/x")
@@ -77,14 +75,14 @@ func TestDockBranchFlows(t *testing.T) {
 	}
 	dockGit(t, root, "add", "-A")
 	dockGit(t, root, "commit", "-m", "feature work")
-	state.checkoutBranch(project, gitread.Branch{Name: "main"})
+	state.checkoutBranch(project, protocol.GitBranch{Name: "main"})
 	dockWait(t, "the checkout back to main", func() bool {
-		branch, ok := gitread.CurrentBranch(root)
+		branch, ok := testCurrentBranch(t, state, root)
 		return ok && branch == "main"
 	})
 	dockWaitPanels(t, state, project, root, "main")
 
-	state.askDeleteBranch(project, gitread.Branch{Name: "feat/x", Subject: "feature work"})
+	state.askDeleteBranch(project, protocol.GitBranch{Name: "feat/x", Subject: "feature work"})
 	dockWait(t, "the deletion confirmation", func() bool { return state.dockSt().confirm.open })
 	confirm := state.dockSt().confirm
 	if confirm.title != "删除分支？" || confirm.action != "确认删除" {
@@ -107,9 +105,9 @@ func TestRemoteBranchChecksOutLocalTrackingBranch(t *testing.T) {
 	dockGit(t, root, "update-ref", "refs/remotes/origin/feat/x", "HEAD")
 	state := dockTestApp(t, project, root)
 
-	state.checkoutBranch(project, gitread.Branch{Name: "origin/feat/x", Remote: true})
+	state.checkoutBranch(project, protocol.GitBranch{Name: "origin/feat/x", Remote: true})
 	dockWait(t, "the tracking checkout", func() bool {
-		branch, ok := gitread.CurrentBranch(root)
+		branch, ok := testCurrentBranch(t, state, root)
 		return ok && branch == "feat/x"
 	})
 	if upstream := strings.TrimSpace(dockGit(t, root, "rev-parse", "--abbrev-ref", "feat/x@{upstream}")); upstream != "origin/feat/x" {
@@ -122,30 +120,35 @@ func TestDockConfirmTokenExpiry(t *testing.T) {
 	state := dockTestApp(t, project, root)
 	dockGit(t, root, "branch", "feat/expire")
 
-	writer, err := gitwrite.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer.PlanTTL = time.Millisecond
-	plan, err := writer.PlanDeleteBranch(context.Background(), root, "feat/expire", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(10 * time.Millisecond)
-
 	st := state.dockSt()
 	st.confirm = dockConfirm{
-		token: plan.Token, writer: writer, project: project,
+		// A token the daemon never issued stands in for an expired or already
+		// consumed confirmation; the daemon answers token_unknown and the UI
+		// must ask for a fresh action without touching the repository.
+		token: "stale-plan-token", writer: state.gitForProject(project), project: project,
 		done: "已删除分支。", failure: "删除分支失败",
 	}
 	state.applyDockConfirm()
-	dockWait(t, "the expiry notice", func() bool {
+	dockWait(t, "the stale plan notice", func() bool {
 		st := state.dockSt()
-		return !st.busy && st.failed && strings.Contains(st.status, "过期")
+		return !st.busy && st.failed && strings.Contains(st.status, "失效")
 	})
 	if !dockGitOK(root, "show-ref", "--verify", "refs/heads/feat/expire") {
-		t.Fatal("an expired plan deleted the branch anyway")
+		t.Fatal("a stale plan deleted the branch anyway")
 	}
+}
+
+// testCurrentBranch asks the daemon for the checked-out branch, mirroring what
+// the UI reads after a checkout.
+func testCurrentBranch(t *testing.T, a *App, dir string) (string, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	branch, ok, err := a.git().CurrentBranch(ctx, dir)
+	if err != nil {
+		return "", false
+	}
+	return branch, ok
 }
 
 // TestDockFacesSmoke walks the two faces the way the user does, with the git
@@ -155,13 +158,13 @@ func TestDockFacesSmoke(t *testing.T) {
 	state := dockTestApp(t, project, root)
 	state.panels[project.ID] = &panelData{
 		loaded: true, root: root, branch: "main",
-		worktrees: []gitread.Worktree{
+		worktrees: []protocol.GitWorktree{
 			{Path: root, Branch: "main"},
 			{Path: "/tmp/demo-wt", Branch: "feat/wt"},
 		},
 	}
 	st := state.dockSt()
-	st.branches[project.ID] = &branchPanel{loaded: true, branches: []gitread.Branch{
+	st.branches[project.ID] = &branchPanel{loaded: true, branches: []protocol.GitBranch{
 		{Name: "main", CheckedOutAt: root, MergedIntoTarget: true},
 		{Name: "feat/x", Ahead: 2, Behind: 1, Upstream: "origin/feat/x"},
 	}}
@@ -299,9 +302,9 @@ func TestCodeDockShowsAgent(t *testing.T) {
 	second := projects.Project{ID: "second", Name: "second", Path: root + "-second"}
 	state.workbench = &workbench{loaded: true, repos: []*wbRepo{
 		{project: project, root: root, branch: "main", loaded: true,
-			changes: []gitread.FileChange{{Path: "a.go", Area: gitread.Unstaged, Kind: gitread.Modified}}},
+			changes: []protocol.GitFileChange{{Path: "a.go", Area: protocol.GitAreaUnstaged, Kind: protocol.GitChangeModified}}},
 		{project: second, root: second.Path, branch: "dev", loaded: true,
-			changes: []gitread.FileChange{{Path: "b.go", Area: gitread.Staged, Kind: gitread.Modified}}},
+			changes: []protocol.GitFileChange{{Path: "b.go", Area: protocol.GitAreaStaged, Kind: protocol.GitChangeModified}}},
 	}}
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
@@ -357,7 +360,7 @@ func TestDockFollowsFrontTab(t *testing.T) {
 	}
 
 	state.switchMode(workspace.Git)
-	state.openDiff(project, gitread.FileChange{Path: "README.md", Kind: gitread.Modified, Area: gitread.Unstaged})
+	state.openDiff(project, protocol.GitFileChange{Path: "README.md", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged})
 	dockWait(t, "the file history", func() bool {
 		tt.Frame()
 		return tt.HasText("init")
@@ -426,11 +429,7 @@ func TestCommitAndBranchTabs(t *testing.T) {
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
 
-	log, err := state.gitLog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, err := log.Log(context.Background(), root, gitlog.Options{Limit: 1})
+	page, err := state.gitForProject(project).Log(context.Background(), root, protocol.GitLogOptions{Limit: 1})
 	if err != nil || len(page.Commits) == 0 {
 		t.Fatalf("no seed commit: %v", err)
 	}
@@ -449,7 +448,7 @@ func TestCommitAndBranchTabs(t *testing.T) {
 		t.Fatalf("front = %q, want commit", state.frontKind())
 	}
 
-	state.openBranchTab(project, gitread.Branch{Name: "main"})
+	state.openBranchTab(project, protocol.GitBranch{Name: "main"})
 	dockWait(t, "the branch tab's log", func() bool {
 		tt.Frame()
 		return tt.HasText("提交记录") && tt.HasText("init")
@@ -524,8 +523,8 @@ func TestMultiRepoSameBranchNameIndependentTabsAndCheckout(t *testing.T) {
 	// its own branch; panels only know the workspace group's shared branch.
 	a.panelsFor("ws-1").branch = "main"
 
-	a.openBranchTab(repoA.project, gitread.Branch{Name: "main"})
-	a.openBranchTab(repoB.project, gitread.Branch{Name: "main"})
+	a.openBranchTab(repoA.project, protocol.GitBranch{Name: "main"})
+	a.openBranchTab(repoB.project, protocol.GitBranch{Name: "main"})
 	dockWait(t, "the branch tab loads", func() bool {
 		return len(a.branchTabs) == 2 && !a.branchTabs[0].loading && !a.branchTabs[1].loading
 	})
@@ -584,11 +583,7 @@ func TestWorkbenchIsATab(t *testing.T) {
 		t.Fatalf("no workbench chip; texts = %v", tt.Texts())
 	}
 
-	log, err := state.gitLog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, err := log.Log(context.Background(), root, gitlog.Options{Limit: 1})
+	page, err := state.gitForProject(project).Log(context.Background(), root, protocol.GitLogOptions{Limit: 1})
 	if err != nil || len(page.Commits) == 0 {
 		t.Fatalf("no seed commit: %v", err)
 	}

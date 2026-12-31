@@ -11,6 +11,16 @@
 - 所有示例统一使用通用中性占位名（如 `backend/api`、`frontend/web`、`my-app`、`dev-server`）。
 - 修改文案或新增示例时注意扫描非测试源码确认无泄漏。
 
+## Daemon 单源与薄客户端（Phase 3/4 规则）
+
+- **Daemon 是唯一业务核心**：本机与 SSH 远端共用同一套 `internal/hostrouter`、`git.*`/`files.*`/`lsp.*`/`vfs.*`/`channels.*`/`quota.*`/`ai.*` RPC；`internal/app` 只做 UI 状态、视图与 RPC 客户端，禁止直连 SQLite/Store/Hub、直接起 SSH/PTY/LSP/文件进程，或直接读写项目业务文件。新增能力先设计协议 DTO + RPC 方法 + 元数据，再实现 daemon 服务，最后接 UI。
+- **所有 RPC 必须显式声明元数据**：用 `RegisterWithMeta`（`LocalOnlyMeta` / `PublicMeta` / `ScopedMeta` / `ScopedAnyMeta`，按需 `.HostRouted()`），`newHandler` 末尾必须 `ValidateAllMeta() == nil`。新增/修改方法后同步更新 `meta_test.go` 的 public/high-risk 列表；非 LocalOnly 方法会进入 `docs/openrpc.json` 与 Android `GeneratedRpc.kt`，变更契约后用 `UPDATE_V2=1 go test ./internal/daemoncmd -run TestV2Contract` 重生并在提交中带上生成物。
+- **Middleware 顺序固定为 `AuthMiddleware → HostRouteMiddleware → IdempotencyMiddleware`**（`chain[0]` 最外层）。`AuthMiddleware` 默认拒绝（缺 `CallerContext`/未声明元数据 `unauthorized`，非本机 `LocalOnly` `local_only`，配对设备缺 scope 或 `scope_rev` 不匹配 `forbidden_scope`）；本机桌面经 Unix Socket 为 `CallerLocalIPC`，远端 tunnel 走 `--daemon-stdio`（远端亦为 `CallerLocalIPC`），`CallerOptionalToken` 仅用于兼容旧 loopback/WS 链路，不能作为配对设备直连身份。
+- **`host` 参数与 routing**：只有声明 `.HostRouted()` 的方法由 `HostRouteMiddleware` 剥离 `params.host` 并转发到远端 daemon（空 host = 本机）；自行解释 `host` 的方法（如 `quota.snapshot`、`agent.options`）不得标 `HostRouted`。本机专属管理动作（`hosts.*`、`vfs.*`、配对管理、凭据/密钥写入、`git.run`）保持 `LocalOnly`。断连/远端不可达/重连中一律映射 `host_unavailable`（`data.reason` 说明），不得伪装成功或回退直读本地。
+- **HostRouter**：SSH master、远端 daemon 同步/安装/重启、密码质询与 keychain、心跳/退避重连、进度/日志事件、channel 远端能力、隧道统一在 `internal/hostrouter`；晚到回调按 `attempt` 过滤，`events.subscribe` ACK 后才派发，密码质询按 `challenge_id` 校验、取消后不重弹（`declined`），直到显式 `hosts.connect/retry`。不要在其他包再写第二套 SSH/转发/密码逻辑。
+- **LSP/VFS/文件/Git**：语言服务器进程与安装、远端共享目录挂载均由 daemon 管理（`lsp.*`、`vfs.*`）；app 只通过 RPC、`lsp.*`/`vfs.status.changed` 事件和 `protocol` 类型工作。远端产生的 `lsp.*` 事件由 HostRouter 带 `payload.host` 转发到本机事件总线。
+- **arch_guard 棘轮只紧不松**：`internal/app/arch_guard_test.go` 中的禁止 import / 禁止调用 / 字面量 / `legacyImportCaps` / `os.*` 与 `exec.Command` 上限只能随迁移下降，新增/放宽必须在评审说明理由。迁移一个包后立即把其从 cap 清零并加入 banned，不要留双轨（复盘 011）。
+
 ## 编译（硬性）
 
 - **每次改动之后都要把 app 编译好**：执行 `make build`，确认 `build/<os>-<arch>/` 里的包是最新的。
@@ -44,7 +54,7 @@
 
 ## 故障复盘（Postmortem，强制）
 
-- **改前必查**：修改 `internal/app`、`internal/channels`、`internal/acpservice`、`internal/remotessh`、`cmd/render` 等核心模块前，必须先查阅 [docs/postmortem/INDEX.md](docs/postmortem/INDEX.md) 并阅读对应领域的复盘文档，避免重复引入历史事故。
+- **改前必查**：修改 `internal/app`、`internal/daemoncmd`、`internal/hostrouter`、`internal/lspapi`、`internal/vfsapi`、`internal/channelsapi`、`internal/channels`、`internal/acpservice`、`internal/gitapi`/`gitwriteapi`、`cmd/render` 等核心模块前，必须先查阅 [docs/postmortem/INDEX.md](docs/postmortem/INDEX.md) 并阅读对应领域的复盘文档（至少 002/003/004/005/006/007/011/012/013/015/025），避免重复引入历史事故。
 - **修后必写**：凡修复 P0/P1 竞态、状态丢失、崩溃或 CI 随机失败（flake），提交前必须按 [docs/postmortem/TEMPLATE.md](docs/postmortem/TEMPLATE.md) 新增或更新复盘文档并登记到 `INDEX.md`。
 - **禁止重复造组件或功能（见复盘 `011`）**：新增 UI 入口、弹窗、表单或业务流程前，必须先检索仓库里是否已有同类实现；优先通过模式/配置参数扩展复用单一实现，避免同一能力出现两套 UI 或两套状态路径。
 

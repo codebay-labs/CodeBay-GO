@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/lsp"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // lspInstallTimeout is one install command's whole budget. npm and pip are
@@ -51,7 +52,7 @@ func (a *App) openLSPInstall(tab *readerTab, spec *lsp.ServerSpec) {
 	a.lspInstallSpec = spec
 	a.lspInstallTab = tab
 	a.lspInstallCommand = nil
-	if argv, ok := lsp.InstallPlan(spec); ok {
+	if argv, ok := a.lspInstallPlan(a.lspTabHost(tab), spec); ok {
 		a.lspInstallCommand = argv
 	}
 	a.lspInstallOpen = true
@@ -96,7 +97,7 @@ func (a *App) installLSP() {
 		return
 	}
 	spec, tab := a.lspInstallSpec, a.lspInstallTab
-	argv := append([]string(nil), a.lspInstallCommand...)
+
 	a.lspInstallBusy = true
 	a.lspInstallFailed = false
 	// The download is a background job: the dialog closes at once and the
@@ -105,26 +106,29 @@ func (a *App) installLSP() {
 	a.lspInstallOpen = false
 	a.lspInstallStatus = t("正在后台安装 ", "Installing in the background: ") + spec.Name
 	a.status = a.lspInstallStatus
-	ctx, cancel := context.WithTimeout(context.Background(), lspInstallTimeout)
-	taskID := a.startBgTask(t("安装语言服务", "Install language server"), spec.Name, 0, cancel, withBgTaskLog(strings.Join(argv, " ")))
+	host := a.lspTabHost(tab)
+	a.lspInstallHost = host
 	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		err := lsp.Install(ctx, argv)
-		status := bgTaskDone
-		summary, errText := t("语言服务已安装。", "Language server installed."), ""
-		switch {
-		case ctx.Err() == context.Canceled:
-			status = bgTaskCanceled
-			summary = t("已取消安装。", "Install canceled.")
-		case err != nil:
-			status = bgTaskFailed
-			summary, errText = "", err.Error()
-		}
-		// finishBgTask posts its own UI update, so calling it outside the
-		// callback below avoids a nested post lock.
-		a.finishBgTask(taskID, status, summary, errText)
-		a.post(func() { a.finishLSPInstall(tab, spec, err) })
+		var out protocol.LSPInstallParamsResult
+		err := a.lspRPC(ctx, host, protocol.MethodLSPInstall, map[string]any{"spec_id": spec.ID}, &out)
+		a.post(func() {
+			if !a.lspInstallBusy || a.lspInstallSpec != spec {
+				return
+			}
+			if err != nil {
+				a.finishLSPInstall(tab, spec, err)
+				return
+			}
+			out.Install.Host = host
+			a.applyLSPInstallState(out.Install)
+		})
 	}()
+}
+func (a *App) finishLSPInstallEvent(_ string, err error) {
+	a.finishLSPInstall(a.lspInstallTab, a.lspInstallSpec, err)
+	a.syncLSPStates()
 }
 
 // finishLSPInstall reports the command's result and, on success, lets the
@@ -161,19 +165,6 @@ func (a *App) finishLSPInstall(tab *readerTab, spec *lsp.ServerSpec, err error) 
 		if a.settingsShown && a.settingsWin != nil {
 			a.settingsWin.Invalidate()
 		}
-		return
-	}
-	if _, ok := lsp.Find(spec); !ok {
-		a.lspInstallFailed = true
-		a.lspInstallStatus = t("安装完成，但找不到命令；请检查 PATH 后重开文件。",
-			"Installed, but the command is not on PATH. Check PATH and reopen the file.")
-		a.lspInstallOpen = true
-		tab.lspHint = a.lspInstallStatus
-		tab.lspMissing = true
-		if a.readerActive == tab {
-			a.lspHint = a.lspInstallStatus
-		}
-		a.status = a.lspInstallStatus
 		return
 	}
 	a.lspInstallOpen = false
@@ -303,4 +294,21 @@ func (a *App) lspInstallDialogView() {
 		a.lspInstallStatus = ""
 		a.lspInstallFailed = false
 	}
+}
+
+func (a *App) lspInstallPlan(host string, spec *lsp.ServerSpec) ([]string, bool) {
+	if spec == nil {
+		return nil, false
+	}
+	if info := a.lspServerInfo(host, spec.ID); info != nil {
+		return info.InstallCommand, len(info.InstallCommand) > 0
+	}
+	// Display configured commands while the first inventory is in flight.
+	// The daemon resolves the installer again before starting it.
+	for current := spec; current != nil; current = current.Fallback {
+		if len(current.InstallCommand) > 0 {
+			return current.InstallCommand, true
+		}
+	}
+	return nil, false
 }

@@ -60,15 +60,18 @@ type readerTab struct {
 
 	// LSP state: the workspace this file was opened in, the document URI the
 	// server knows it by, and the buffer version of the last synced change.
-	lspWorkspace   *lspWorkspace
-	lspURI         string
-	lspLanguage    string
-	lspStarting    bool
-	lspOpen        bool
-	lspVersion     uint64
-	lspText        string
-	lspHint        string
-	lspDiagnostics []lsp.Diagnostic
+	lspDoc           *rpcDocument
+	lspAttempt       uint64
+	lspDaemonVersion int
+	lspWorkspace     *lspWorkspace
+	lspURI           string
+	lspLanguage      string
+	lspStarting      bool
+	lspOpen          bool
+	lspVersion       uint64
+	lspText          string
+	lspHint          string
+	lspDiagnostics   []lsp.Diagnostic
 	// lspRetryAt delays automatic retry after a transient failure (such as an
 	// SSH drop) so a broken connection does not spin on every frame, while
 	// still recovering automatically once the connection comes back.
@@ -690,7 +693,7 @@ func (a *App) closeLSPDocument(tab *readerTab) {
 	if tab == nil || !tab.lspOpen || tab.lspWorkspace == nil {
 		return
 	}
-	client, uri := tab.lspWorkspace.client, tab.lspURI
+	client, uri := tab.languageClient(), tab.lspURI
 	tab.lspOpen = false
 	go func() { _ = client.DidClose(uri) }()
 }

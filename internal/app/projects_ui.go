@@ -16,7 +16,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
@@ -239,7 +238,7 @@ func (a *App) projectForm(onSubmit func()) {
 			if st.remoteOpen && st.machineProject {
 				ui.Text("SSH  ·  "+st.setHost).Style(s.FontSize(12), s.TextColor(p.Muted))
 			} else {
-				hosts := readSSHConfigHosts()
+				hosts := a.readSSHConfigHosts()
 				ui.Text(t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).Style(s.FontSize(12))
 				hostSig := bindUI(&st.setHost)
 				hostInput := ui.TextInput(hostSig).Placeholder(t("用户名@主机:端口 或 SSH 别名", "user@host:port or SSH alias"))
@@ -321,7 +320,7 @@ func (a *App) mirrorPreviewHint(raw, name, excludeID string) (string, bool) {
 			return t("留空时保存会用项目名在 ~/CodeBayMirrors 下自动创建目录。", "Leave empty to create a folder from the project name under ~/CodeBayMirrors when saving."), false
 		}
 		path := a.uniqueDefaultMirror(name, excludeID)
-		if info, err := os.Stat(path); err == nil && info.IsDir() {
+		if info, err := a.localInfo(path); err == nil && info.Dir {
 			return t("留空将使用默认目录：", "Empty uses the default folder: ") + path, false
 		}
 		return t("留空将在保存时自动创建默认目录：", "Empty creates the default folder on save: ") + path, false
@@ -335,7 +334,7 @@ func (a *App) mirrorPreviewHint(raw, name, excludeID string) (string, bool) {
 	if owner := a.projectUsingMirror(m, excludeID); owner != "" {
 		return t("该目录已被项目占用：", "This folder is already used by project: ") + owner, true
 	}
-	info, err := os.Stat(m)
+	info, err := a.inspectFile(context.Background(), "", m, true)
 	if errors.Is(err, os.ErrNotExist) {
 		if name != "" && filepath.Clean(m) == filepath.Clean(a.uniqueDefaultMirror(name, excludeID)) {
 			return t("默认目录尚不存在，保存时会自动创建。", "Default folder does not exist yet; it will be created on save."), false
@@ -345,15 +344,11 @@ func (a *App) mirrorPreviewHint(raw, name, excludeID string) (string, bool) {
 	if err != nil {
 		return t("无法读取该目录：", "Cannot read this folder: ") + err.Error(), true
 	}
-	if !info.IsDir() {
+	if !info.Dir {
 		return t("该路径不是文件夹，请重新选择。", "This path is not a folder; choose another."), true
 	}
-	if f, err := os.Open(m); err == nil {
-		names, _ := f.Readdirnames(1)
-		_ = f.Close()
-		if len(names) == 0 {
-			return t("该 Mac 目录为空：挂载后服务器看到的就是空目录。", "This Mac folder is empty: the mount shows an empty folder on the server."), true
-		}
+	if info.Empty {
+		return t("该 Mac 目录为空：挂载后服务器看到的就是空目录。", "This Mac folder is empty: the mount shows an empty folder on the server."), true
 	}
 	return "", false
 }
@@ -447,7 +442,7 @@ func (a *App) commitRemoteProject() bool {
 		Remote:      host,
 		Shared:      shared,
 		LocalMirror: mirror,
-		GitRepos:    gitread.ParseCustomRepos(st.setGitRepos),
+		GitRepos:    protocol.ParseCustomRepos(st.setGitRepos),
 		CreatedAt:   time.Now().UTC(),
 	}
 	if err := a.addProjectRPC(project); err != nil {
@@ -515,7 +510,7 @@ func (a *App) commitProjectSettings() bool {
 	id := st.settingsID
 	name, host, path := strings.TrimSpace(st.setName), strings.TrimSpace(st.setHost), strings.TrimSpace(st.setPath)
 	mirror, shared := strings.TrimSpace(st.setMirror), st.setShared
-	gitRepos := gitread.ParseCustomRepos(st.setGitRepos)
+	gitRepos := protocol.ParseCustomRepos(st.setGitRepos)
 	current, ok := a.project(id)
 	if id == "" || !ok {
 		a.err = t("项目已不存在", "The project no longer exists")

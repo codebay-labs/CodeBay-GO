@@ -27,8 +27,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/completion"
 	"github.com/codebay-labs/codebay-go/internal/files"
-	"github.com/codebay-labs/codebay-go/internal/gitdiff"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/lsp"
 	"github.com/codebay-labs/codebay-go/internal/paths"
@@ -373,10 +371,12 @@ type App struct {
 	// lspSpaces are the language servers shared by every open file, keyed by
 	// server id and workspace root; lspHint is the reader header's last LSP
 	// message (a missing server, a failed start, ...).
-	lspSpaces map[string]*lspWorkspace
-	lspMu     sync.Mutex
-	lspClosed bool
-	lspHint   string
+	lspInv         map[string]lspInventory
+	lspInstallHost string
+	lspSpaces      map[string]*lspWorkspace
+	lspMu          sync.Mutex
+	lspClosed      bool
+	lspHint        string
 	// completionHistory stores project-wide cross-file recent edits for NES.
 	completionHistory map[string][]completion.Edit
 	// Quick Fix (⌘.) popover state.
@@ -486,7 +486,7 @@ type App struct {
 	diffFocus      bool
 
 	// Diff reader.
-	diff      *gitdiff.Patch
+	diff      *protocol.GitDiffPatch
 	diffTitle string
 	diffErr   string
 	// diffStage is the working-tree change the open patch belongs to, nil for
@@ -1601,12 +1601,20 @@ func (a *App) toggleProject(id string) {
 }
 
 func (a *App) loadSessions(projectID string) {
+	if a.loading == nil {
+		a.loading = map[string]bool{}
+	}
+	if a.sessions == nil {
+		a.sessions = map[string][]agentsession.AgentSession{}
+	}
 	if p, ok := a.project(projectID); ok && p.Remote != "" {
 		// The cached history shows at once; the scan below refreshes it.
-		if raw, ok := a.remoteCache.Get("sessions", projectID); ok {
-			var cached []agentsession.AgentSession
-			if json.Unmarshal([]byte(raw), &cached) == nil && a.sessions[projectID] == nil {
-				a.sessions[projectID] = cached
+		if a.remoteCache != nil {
+			if raw, ok := a.remoteCache.Get("sessions", projectID); ok {
+				var cached []agentsession.AgentSession
+				if json.Unmarshal([]byte(raw), &cached) == nil && a.sessions[projectID] == nil {
+					a.sessions[projectID] = cached
+				}
 			}
 		}
 		a.loading[projectID] = true
@@ -2101,8 +2109,8 @@ func (a *App) openTerminalLink(link string) bool {
 	if err != nil || strings.HasPrefix(relative, "..") {
 		return false
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	info, err := a.localInfo(path)
+	if err != nil || info.Dir {
 		return false
 	}
 	a.post(func() { a.openPreviewAt(project.ID, relative, line) })
@@ -2756,16 +2764,13 @@ func (a *App) worktreeForLaunch(p projects.Project, prompt string, then func(dir
 		return
 	}
 	name := launchWorktreeName(prompt)
-	path := availableWorktreePath(root, name)
 	go func() {
+		path := a.availableWorktreePath(p.Remote, root, name)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			_, err = writer.AddWorktree(ctx, gitwrite.AddWorktreeOptions{
-				RepositoryRoot: root, Path: path, Branch: name,
-			})
-		}
+		_, err := a.gitForProject(p).AddWorktree(ctx, protocol.GitAddWorktreeOptions{
+			RepositoryRoot: root, Path: path, Branch: name,
+		})
 		if err != nil {
 			a.post(func() { a.err = t("新建工作树失败：", "Could not create the worktree: ") + err.Error() })
 			return

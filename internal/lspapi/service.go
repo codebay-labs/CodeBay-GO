@@ -456,7 +456,7 @@ func (s *Service) Completion(ctx context.Context, raw json.RawMessage) (any, err
 		if strings.TrimSpace(item.Label) == "" {
 			continue
 		}
-		result.Items = append(result.Items, toProtocolCompletionItem(item))
+		result.Items = append(result.Items, lsp.WireCompletion(item))
 	}
 	return result, nil
 }
@@ -476,11 +476,11 @@ func (s *Service) CompletionResolve(ctx context.Context, raw json.RawMessage) (a
 	if err != nil {
 		return nil, s.m.mapError(err, w)
 	}
-	resolved, err := client.ResolveCompletionItem(qctx, toInternalCompletionItem(params.Item))
+	resolved, err := client.ResolveCompletionItem(qctx, lsp.EditorCompletion(params.Item))
 	if err != nil {
 		return nil, s.m.mapError(fmt.Errorf("completion resolve: %w", err), w)
 	}
-	return protocol.LSPCompletionResolveResult{Item: toProtocolCompletionItem(resolved)}, nil
+	return protocol.LSPCompletionResolveResult{Item: lsp.WireCompletion(resolved)}, nil
 }
 
 // Hover implements lsp.hover.
@@ -864,109 +864,6 @@ func toProtocolTextEdits(edits []lsp.TextEdit) []protocol.LSPTextEdit {
 	out := make([]protocol.LSPTextEdit, 0, len(edits))
 	for _, edit := range edits {
 		out = append(out, toProtocolTextEdit(edit))
-	}
-	return out
-}
-
-// toProtocolCompletionItem converts a completion item, flattening
-// documentation and snippet details into fields an editor can consume without
-// parsing LSP JSON.
-func toProtocolCompletionItem(item lsp.CompletionItem) protocol.LSPCompletionItem {
-	out := protocol.LSPCompletionItem{
-		Label:               item.Label,
-		Kind:                item.Kind,
-		Tags:                append([]int(nil), item.Tags...),
-		Detail:              lsp.CompletionDetail(item),
-		Documentation:       lsp.CompletionDocumentation(item),
-		Deprecated:          item.Deprecated,
-		Preselect:           item.Preselect,
-		SortText:            item.SortText,
-		FilterText:          item.FilterText,
-		InsertText:          item.InsertText,
-		InsertTextFormat:    item.InsertTextFormat,
-		Text:                lsp.CompletionText(item),
-		Data:                append(json.RawMessage(nil), item.Data...),
-		AdditionalTextEdits: toProtocolTextEdits(item.AdditionalTextEdits),
-	}
-	if snippet, ok := lsp.CompletionSnippetRaw(item); ok {
-		out.Snippet = snippet
-	}
-	if item.LabelDetails.Detail != "" || item.LabelDetails.Description != "" {
-		out.LabelDetails = &protocol.LSPCompletionLabelDetails{
-			Detail:      item.LabelDetails.Detail,
-			Description: item.LabelDetails.Description,
-		}
-	}
-	if edit := completionTextEdit(item.TextEdit); edit != nil {
-		out.TextEdit = edit
-	}
-	return out
-}
-
-// completionTextEdit decodes a completion item's text edit, which may be a
-// plain TextEdit or an InsertReplaceEdit.
-func completionTextEdit(raw json.RawMessage) *protocol.LSPTextEdit {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil
-	}
-	var plain struct {
-		Range   *lsp.Range `json:"range"`
-		NewText string     `json:"newText"`
-	}
-	if err := json.Unmarshal(trimmed, &plain); err == nil && plain.Range != nil {
-		edit := protocol.LSPTextEdit{Range: toProtocolRange(*plain.Range), NewText: plain.NewText}
-		return &edit
-	}
-	var insertReplace struct {
-		NewText string     `json:"newText"`
-		Insert  *lsp.Range `json:"insert"`
-		Replace *lsp.Range `json:"replace"`
-	}
-	if err := json.Unmarshal(trimmed, &insertReplace); err == nil {
-		rng := insertReplace.Replace
-		if rng == nil {
-			rng = insertReplace.Insert
-		}
-		if rng != nil {
-			edit := protocol.LSPTextEdit{Range: toProtocolRange(*rng), NewText: insertReplace.NewText}
-			return &edit
-		}
-	}
-	return nil
-}
-
-// toInternalCompletionItem converts a wire item back for completion resolve.
-func toInternalCompletionItem(item protocol.LSPCompletionItem) lsp.CompletionItem {
-	out := lsp.CompletionItem{
-		Label:            item.Label,
-		Kind:             item.Kind,
-		Tags:             append([]int(nil), item.Tags...),
-		Detail:           item.Detail,
-		Deprecated:       item.Deprecated,
-		Preselect:        item.Preselect,
-		SortText:         item.SortText,
-		FilterText:       item.FilterText,
-		InsertText:       item.InsertText,
-		InsertTextFormat: item.InsertTextFormat,
-		Data:             append(json.RawMessage(nil), item.Data...),
-	}
-	if out.InsertText == "" && item.Text != "" {
-		out.InsertText = item.Text
-	}
-	if out.InsertTextFormat == 0 && item.Snippet != "" {
-		out.InsertTextFormat = 2
-	}
-	if item.TextEdit != nil {
-		if raw, err := json.Marshal(struct {
-			Range   lsp.Range `json:"range"`
-			NewText string    `json:"newText"`
-		}{Range: toLSPRange(item.TextEdit.Range), NewText: item.TextEdit.NewText}); err == nil {
-			out.TextEdit = raw
-		}
-	}
-	for _, edit := range item.AdditionalTextEdits {
-		out.AdditionalTextEdits = append(out.AdditionalTextEdits, toInternalTextEdit(edit))
 	}
 	return out
 }

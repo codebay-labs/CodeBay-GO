@@ -101,7 +101,7 @@ func (a *App) setSettingsValues(values map[string]any) {
 		values = map[string]any{}
 	}
 	a.settingsValues = values
-	currentRemoteSettings = values
+
 	snap := values
 	a.settingsSnapshot.Store(&snap)
 }

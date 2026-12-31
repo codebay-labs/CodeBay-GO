@@ -133,12 +133,12 @@ func (a *App) prepareSharedMirror(raw, name, excludeID string) (string, error) {
 	if owner := a.projectUsingMirror(m, excludeID); owner != "" {
 		return "", fmt.Errorf("%s%s", t("该共享目录已被项目占用：", "That shared folder is already used by project: "), owner)
 	}
-	info, err := os.Stat(m)
+	info, err := a.localInfo(m)
 	if errors.Is(err, os.ErrNotExist) {
 		if m != defaultPath {
 			return "", fmt.Errorf("%s%s", t("共享目录不存在：", "Shared folder does not exist: "), m)
 		}
-		if err := os.MkdirAll(m, 0o755); err != nil {
+		if err := a.daemonCallNow(protocol.MethodFilesMkdir, map[string]string{"directory": homeDir(), "path": strings.TrimPrefix(m, homeDir()+string(filepath.Separator))}, nil); err != nil {
 			return "", fmt.Errorf("%s%v", t("无法创建共享目录：", "Cannot create the shared folder: "), err)
 		}
 		return m, nil
@@ -146,7 +146,7 @@ func (a *App) prepareSharedMirror(raw, name, excludeID string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s%v", t("无法读取共享目录：", "Cannot read the shared folder: "), err)
 	}
-	if !info.IsDir() {
+	if !info.Dir {
 		return "", fmt.Errorf("%s%s", t("共享目录不是文件夹：", "Shared path is not a folder: "), m)
 	}
 	return m, nil

@@ -41,8 +41,8 @@ func TestProbeRemoteServer(t *testing.T) {
 	}
 	req := launch.Request{
 		Agent:     agent,
-		Project:   launch.Project{Name: "probe", Path: "/home/wujianhua"},
-		Directory: "/home/wujianhua",
+		Project:   launch.Project{Name: "probe", Path: "/home/dev"},
+		Directory: "/home/dev",
 		Settings:  launch.Settings{ExecutablePath: "/bin/sh"},
 	}
 	argv, err := a.resolveRemoteACP(b, req)
@@ -54,42 +54,41 @@ func TestProbeRemoteServer(t *testing.T) {
 		t.Fatalf("remote ACP did not resolve on the server: %#v", argv)
 	}
 	var tree files.Tree
-	if err := b.transport.rpc(ctx, protocol.MethodFilesList, map[string]any{"directory": "/home/wujianhua"}, &tree); err != nil {
+	if err := b.transport.rpc(ctx, protocol.MethodFilesList, map[string]any{"directory": "/home/dev"}, &tree); err != nil {
 		t.Fatalf("remote files.list: %v", err)
 	}
 	t.Logf("remote files: %d paths", len(tree.Paths))
 	var text files.Text
-	if err := b.transport.rpc(ctx, protocol.MethodFilesRead, map[string]any{"directory": "/home/wujianhua", "path": ".bashrc"}, &text); err != nil {
+	if err := b.transport.rpc(ctx, protocol.MethodFilesRead, map[string]any{"directory": "/home/dev", "path": ".bashrc"}, &text); err != nil {
 		t.Logf("remote files.read .bashrc: %v", err)
 	} else {
 		t.Logf("remote .bashrc: %d bytes", text.Bytes)
 	}
-	a.remoteRoots.rebuild([]projects.Project{{ID: "probe", Path: "/home/wujianhua/xiaoduo", Remote: host}})
-	repos, err := a.wbDiscoverRepos(ctx, projects.Project{ID: "probe", Path: "/home/wujianhua/xiaoduo", Remote: host})
+	a.remoteRoots.rebuild([]projects.Project{{ID: "probe", Path: "/home/dev/my-app", Remote: host}})
+	repos, err := a.wbDiscoverRepos(ctx, projects.Project{ID: "probe", Path: "/home/dev/my-app", Remote: host})
 	if err != nil {
 		t.Fatalf("remote git.repos: %v", err)
 	}
-	t.Logf("remote repos under xiaoduo: %d", len(repos))
+	t.Logf("remote repos under my-app: %d", len(repos))
 	if len(repos) > 0 {
-		reader, rerr := a.gitReader()
-		if rerr != nil {
-			t.Fatal(rerr)
-		}
-		status, serr := reader.ReadStatus(ctx, repos[0].Path)
+		status, serr := a.gitForProject(repos[0]).ReadStatus(ctx, repos[0].Path)
 		if serr != nil {
 			t.Fatalf("remote git status on %s: %v", repos[0].Path, serr)
 		}
 		t.Logf("remote repo %s branch %s changes %d", repos[0].Name, status.Branch, len(status.Changes))
 	}
-	a.restartRemoteDaemon(host)
-	// The restart retires the backend that was just exercised; reconnect to
-	// prove the replacement daemon and tunnel come up on the same port.
+	// Drop the local tunnel pipes and rebuild through the daemon host router
+	// to prove a second tunnel comes up on the same host.
+	a.remotesMu.Lock()
+	delete(a.remotes, host)
+	a.remotesMu.Unlock()
+	b.closePipes()
 	b, err = a.ensureRemoteBackend(host)
 	if err != nil {
-		t.Fatalf("reconnect after restart: %v", err)
+		t.Fatalf("reconnect after drop: %v", err)
 	}
 	var scanOut any
-	if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, map[string]any{"project_id": "probe", "project_path": "/home/wujianhua/xiaoduo"}, &scanOut); err != nil {
+	if err := b.transport.rpc(ctx, protocol.MethodAgentsScan, map[string]any{"project_id": "probe", "project_path": "/home/dev/my-app"}, &scanOut); err != nil {
 		t.Fatalf("remote agents.scan: %v", err)
 	}
 	var sess struct {
@@ -105,7 +104,7 @@ func TestProbeRemoteServer(t *testing.T) {
 	if len(sess.Sessions) == 0 {
 		t.Fatal("remote history empty after scan")
 	}
-	conn, id, err := b.transport.spawn(ctx, launch.Spec{Argv: []string{"sh", "-c", "echo hello-from-server; pwd; uname -s; sleep 3"}, WorkspacePath: "/home/wujianhua"})
+	conn, id, err := b.transport.spawn(ctx, launch.Spec{Argv: []string{"sh", "-c", "echo hello-from-server; pwd; uname -s; sleep 3"}, WorkspacePath: "/home/dev"})
 	if err != nil {
 		t.Fatalf("remote spawn: %v", err)
 	}

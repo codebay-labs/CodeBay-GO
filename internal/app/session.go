@@ -17,8 +17,8 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/attention"
 	"github.com/codebay-labs/codebay-go/internal/files"
-	"github.com/codebay-labs/codebay-go/internal/gitdiff"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // TabKind tells what a tab shows: a shell terminal or an ACP conversation.
@@ -94,7 +94,7 @@ type Tab struct {
 	agentInspectorExpanded bool
 	agentSplitDiffPath     string
 	agentSplitDiffArea     string
-	agentSplitDiff         *gitdiff.Patch
+	agentSplitDiff         *protocol.GitDiffPatch
 	agentSplitDiffState    *editor.DiffState
 	agentSplitDiffErr      string
 	agentSplitDiffBusy     bool

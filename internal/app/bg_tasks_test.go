@@ -9,8 +9,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -368,7 +368,7 @@ func TestSingleUnifiedFooterAcrossModes(tst *testing.T) {
 		for i := range entries {
 			entries[i] = wbLogEntry{
 				repo: repo,
-				commit: gitlog.Commit{
+				commit: protocol.GitCommit{
 					Hash:       fmt.Sprintf("%040x", i),
 					Subject:    fmt.Sprintf("commit-item-%02d", i),
 					AuthorName: "tester",

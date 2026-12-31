@@ -15,6 +15,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/contextengine"
 	"github.com/codebay-labs/codebay-go/internal/daemoncmd"
 	"github.com/codebay-labs/codebay-go/internal/giteditor"
+	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/lock"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/shellenv"
@@ -49,7 +50,7 @@ func main() {
 	// ssh askpass: ssh execs this binary with no tty to read one password.
 	// Branch before any window, lock or platform setup.
 	if sock := os.Getenv("CODEBAY_SSH_ASKPASS_SOCK"); sock != "" {
-		app.RunSSHAskpass(sock)
+		hostrouter.RunAskpass(sock)
 		return
 	}
 

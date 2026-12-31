@@ -15,7 +15,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 	s "github.com/egoist/mygo/style"
@@ -189,8 +188,6 @@ func (a *App) terminalFooterRightItems(tab *Tab) {
 	branch := ""
 	if tab != nil && tab.IsAgent() && tab.agentBranch != "" {
 		branch = tab.agentBranch
-	} else if path != "" {
-		branch, _ = gitread.CurrentBranch(path)
 	}
 	if tab != nil && tab.IsAgent() && !tab.cover {
 		watchUI(func() string {
@@ -227,6 +224,15 @@ func (a *App) terminalFooterRightItems(tab *Tab) {
 	}
 	if branch != "" {
 		ui.Text(branch).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.NoShrink(true))
+	} else if path != "" {
+		// The branch comes from git.currentBranch behind a cache: the footer
+		// draws every frame and must never block on the daemon.
+		watchUI(func() string { return a.cachedBranchOf(path, "") }, func(branch string) {
+			if branch == "" {
+				return
+			}
+			ui.Text(branch).Style(s.FontSize(homeFooterFont), s.TextColor(p.Muted), s.SingleLine(true), s.NoShrink(true))
+		})
 	}
 	a.remoteProgressFooterItemFor(project.Remote)
 }
@@ -952,7 +958,7 @@ func (a *App) pasteClipboardAttachments(text string) bool {
 		if project, ok := a.project(a.activeProject); ok && project.Remote == "" {
 			projectPath = project.Path
 		}
-		paths = existingFilePaths(text, projectPath)
+		paths = a.existingFilePaths(text, projectPath)
 	}
 	if len(paths) == 0 {
 		return false
@@ -983,7 +989,7 @@ func (a *App) pasteClipboardAttachments(text string) bool {
 
 // existingFilePaths keeps the words of text that name a file: the fallback for
 // clipboards that carry paths as plain text.
-func existingFilePaths(text, base string) []string {
+func (a *App) existingFilePaths(text, base string) []string {
 	paths := make([]string, 0)
 	for _, field := range strings.FieldsFunc(text, func(r rune) bool {
 		return r == ' ' || r == '\n' || r == '\r' || r == '\t'
@@ -1000,7 +1006,7 @@ func existingFilePaths(text, base string) []string {
 		if !filepath.IsAbs(field) && base != "" {
 			field = filepath.Join(base, field)
 		}
-		if info, err := os.Stat(field); err == nil && !info.IsDir() {
+		if info, err := a.localInfo(field); err == nil && !info.Dir {
 			paths = append(paths, field)
 		}
 	}

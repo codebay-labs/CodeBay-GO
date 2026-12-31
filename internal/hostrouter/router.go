@@ -96,6 +96,7 @@ type hostState struct {
 	progress  protocol.HostProgress
 	installed bool
 	arch      string
+	home      string
 	version   string
 	err       *protocol.HostError
 	auth      protocol.HostAuth
@@ -453,6 +454,17 @@ func (r *Router) stateLocked(host string) *hostState {
 	return st
 }
 
+// setHostHome records the login home directory of a connected host. It is
+// cached so attachment paths and later probes avoid another SSH round trip.
+func (r *Router) setHostHome(host, home string) {
+	if home == "" {
+		return
+	}
+	r.mu.Lock()
+	r.stateLocked(host).home = home
+	r.mu.Unlock()
+}
+
 func (r *Router) routerLocked(host string) *channelmcp.Router {
 	router := r.routers[host]
 	if router == nil {
@@ -518,6 +530,7 @@ func (r *Router) statusLocked(host string, st *hostState, providerKnown bool) pr
 		out.Error = nil
 		out.Installed = st.installed
 		out.Arch = st.arch
+		out.Home = st.home
 		out.Version = st.version
 		return out
 	}
@@ -530,6 +543,7 @@ func (r *Router) statusLocked(host string, st *hostState, providerKnown bool) pr
 	out.Progress = st.progress
 	out.Installed = st.installed
 	out.Arch = st.arch
+	out.Home = st.home
 	out.Version = st.version
 	out.Tunnel = tunnelPathOf(st.tunnel)
 	out.Auth = st.auth

@@ -8,8 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"github.com/codebay-labs/codebay-go/internal/gitdiff"
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // TestWindowGroundIsThePalettesDesk proves the desk under the cards comes from
@@ -202,7 +201,7 @@ func TestDiffViewersFollowDarkAppearanceSwitch(t *testing.T) {
 	state.appearance = "light"
 	state.palette = PaletteFor("light", false).onGround(state.terminalGround())
 
-	parsed := gitdiff.ParseUnified("AGENTS.md", "@@ -1,1 +1,1 @@\n-old\n+new\n")
+	parsed := protocol.ParseGitUnified("AGENTS.md", "@@ -1,1 +1,1 @@\n-old\n+new\n")
 	patch := &parsed
 
 	// Seed all three cached DiffStates while in light mode.
@@ -223,7 +222,7 @@ func TestDiffViewersFollowDarkAppearanceSwitch(t *testing.T) {
 	wb := &workbench{
 		log: &wbLog{
 			selected: 0,
-			entries:  []wbLogEntry{{repo: &wbRepo{}, commit: gitlog.Commit{Hash: "492e364", Subject: "test"}}},
+			entries:  []wbLogEntry{{repo: &wbRepo{}, commit: protocol.GitCommit{Hash: "492e364", Subject: "test"}}},
 			detail: &wbCommitDetail{
 				hash:        "492e364",
 				inlinePath:  "AGENTS.md",

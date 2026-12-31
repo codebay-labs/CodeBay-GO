@@ -10,9 +10,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -271,9 +270,9 @@ func TestCommitTreeUniformIndent(t *testing.T) {
 				root:    r.Path,
 				branch:  "main",
 				loaded:  true,
-				changes: []gitread.FileChange{
-					{Path: "assets/2026-Q4/doc.md", Kind: gitread.Untracked, Area: gitread.UntrackedArea},
-					{Path: "README.md", Kind: gitread.Modified, Area: gitread.Unstaged},
+				changes: []protocol.GitFileChange{
+					{Path: "assets/2026-Q4/doc.md", Kind: protocol.GitChangeUntracked, Area: protocol.GitAreaUntracked},
+					{Path: "README.md", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged},
 				},
 			},
 		},
@@ -310,16 +309,16 @@ func TestGitLogListScrollsAndKeepsFooterVisible(t *testing.T) {
 	for i := range entries {
 		entries[i] = wbLogEntry{
 			repo: repo,
-			commit: gitlog.Commit{
+			commit: protocol.GitCommit{
 				Hash:       strings.Repeat("a", 36) + string(rune('a'+(i/26))) + string(rune('a'+(i%26))) + "00",
 				Subject:    "commit-item-" + string(rune('0'+(i/10))) + string(rune('0'+(i%10))),
 				AuthorName: "tester",
 			},
 		}
 	}
-	branches := make([]gitread.Branch, 60)
+	branches := make([]protocol.GitBranch, 60)
 	for i := range branches {
-		branches[i] = gitread.Branch{
+		branches[i] = protocol.GitBranch{
 			Name:   "origin/feature-branch-" + string(rune('0'+(i/10))) + string(rune('0'+(i%10))),
 			Remote: true,
 		}
@@ -411,7 +410,7 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 			multi:  true,
 			loaded: true,
 			entries: []wbLogEntry{
-				{repo: r1, commit: gitlog.Commit{Hash: "1111111", Subject: "init", AuthorName: "Alice"}},
+				{repo: r1, commit: protocol.GitCommit{Hash: "1111111", Subject: "init", AuthorName: "Alice"}},
 			},
 			showBranches: true,
 			showDetails:  true,
@@ -470,8 +469,8 @@ func TestGitLogClickSelectsCommitAndInlineDiff(t *testing.T) {
 			state.activeProject = p.ID
 			repo := &wbRepo{project: p, root: root, branch: "main", loaded: true}
 			log := &wbLog{multi: multi, loaded: true, selected: 0, showDetails: true, showBranches: true, graphWidth: 32, entries: []wbLogEntry{
-				{repo: repo, commit: gitlog.Commit{Hash: head, Subject: "newer"}},
-				{repo: repo, commit: gitlog.Commit{Hash: old, Subject: "older", Refs: []string{"feature/example"}, AuthorName: "author-two"}},
+				{repo: repo, commit: protocol.GitCommit{Hash: head, Subject: "newer"}},
+				{repo: repo, commit: protocol.GitCommit{Hash: old, Subject: "older", Refs: []string{"feature/example"}, AuthorName: "author-two"}},
 			}}
 			if !multi {
 				log.repo = root

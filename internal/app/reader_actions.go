@@ -142,7 +142,7 @@ func (a *App) readerReferences(tab *readerTab, state *editor.State, offset int, 
 	}
 	position := lsp.PositionAt(text, start)
 	name := text[start:end]
-	client, uri := tab.lspWorkspace.client, tab.lspURI
+	client, uri := tab.languageClient(), tab.lspURI
 	version := state.Buffer.Version()
 	var usageSvc fileService
 	usageRoot := ""
@@ -562,7 +562,7 @@ func (a *App) commitSymbolRename() {
 		return
 	}
 	position := lsp.PositionAt(text, offset)
-	client, uri := tab.lspWorkspace.client, tab.lspURI
+	client, uri := tab.languageClient(), tab.lspURI
 	version := state.Buffer.Version()
 	a.renameBusy = true
 	a.renameFailed = false

@@ -1,46 +1,12 @@
 package app
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/completion"
-	"github.com/codebay-labs/codebay-go/internal/lsp"
 )
-
-func TestRemoteLSPCommandExpandsPathAndFallback(t *testing.T) {
-	spec := &lsp.ServerSpec{
-		ID:      "python",
-		Command: "basedpyright-langserver",
-		Args:    []string{"--stdio"},
-		Fallback: &lsp.ServerSpec{
-			ID:      "pyright",
-			Command: "pyright-langserver",
-			Args:    []string{"--stdio"},
-			Fallback: &lsp.ServerSpec{
-				ID:      "pylsp",
-				Command: "pylsp",
-			},
-		},
-	}
-	exec := lsp.Executable{Spec: spec, Command: spec.Command, Args: spec.Args}
-	cmd := remoteLSPCommand("devbox", exec, "/srv/app")
-	joined := strings.Join(cmd.Args, " ")
-	for _, want := range []string{
-		"/usr/local/go/bin",
-		"$HOME/.local/bin",
-		"GOTOOLCHAIN",
-		"basedpyright-langserver",
-		"pyright-langserver",
-		"pylsp",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("remoteLSPCommand missing %q in:\n%s", want, joined)
-		}
-	}
-}
 
 func TestComputeIncrementalChangeASCIIAndCJK(t *testing.T) {
 	if _, ok := computeIncrementalChange("same", "same"); ok {

@@ -253,7 +253,10 @@ func TestProjectHubEditAndDisableMachine(tst *testing.T) {
 }
 
 func TestParseSSHConfigHosts(tst *testing.T) {
-	sshDir := filepath.Join(tst.TempDir(), ".ssh")
+	home := tst.TempDir()
+	tst.Setenv("HOME", home)
+	tst.Setenv("USERPROFILE", home)
+	sshDir := filepath.Join(home, ".ssh")
 	if err := os.MkdirAll(filepath.Join(sshDir, "conf.d"), 0o755); err != nil {
 		tst.Fatal(err)
 	}
@@ -282,7 +285,7 @@ func TestParseSSHConfigHosts(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	want := []string{"cc", "cem", "extra", "vm121"}
-	if got := parseSSHConfigHosts(filepath.Join(sshDir, "config")); !slices.Equal(got, want) {
+	if got := (&App{}).readSSHConfigHosts(); !slices.Equal(got, want) {
 		tst.Fatalf("parseSSHConfigHosts = %v, want %v", got, want)
 	}
 }

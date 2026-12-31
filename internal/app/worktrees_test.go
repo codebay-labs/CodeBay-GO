@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/agentsession"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // dockTestRepo makes a repository with one commit on main. Every write lands
@@ -107,7 +107,7 @@ func TestWorktreePathNaming(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := filepath.Join(filepath.Dir(root), ".worktrees", "CodeBay-feat-login-2")
-	if got := availableWorktreePath(root, "feat/login"); got != second {
+	if got := (&App{}).availableWorktreePath("", root, "feat/login"); got != second {
 		t.Fatalf("availableWorktreePath = %q, want %q", got, second)
 	}
 }
@@ -126,8 +126,8 @@ func TestWorktreeImpactLines(t *testing.T) {
 }
 
 // dockImpact builds the counts a removal plan would report.
-func dockImpact(tracked, untracked, conflicted int, branch string) gitwrite.Impact {
-	return gitwrite.Impact{
+func dockImpact(tracked, untracked, conflicted int, branch string) protocol.GitImpact {
+	return protocol.GitImpact{
 		Tracked: tracked, Untracked: untracked, Conflicted: conflicted,
 		WorktreePath: "/tmp/demo", WorktreeBranch: branch,
 	}
@@ -139,7 +139,7 @@ func TestDockWorktreeAddAndRemove(t *testing.T) {
 
 	state.createWorktree(project, "feature", "feat/feature")
 	path := filepath.Join(filepath.Dir(root), ".worktrees", filepath.Base(root)+"-feature")
-	dockWait(t, "the new worktree", func() bool { return !pathTaken(path) })
+	dockWait(t, "the new worktree", func() bool { return !(&App{}).pathTaken("", path) })
 	dockWait(t, "the add to finish", func() bool {
 		st := state.dockSt()
 		return !st.busy && !st.failed && strings.Contains(st.status, "已新建工作树")
@@ -173,7 +173,7 @@ func TestDockWorktreeAddAndRemove(t *testing.T) {
 	}
 
 	state.applyDockConfirm()
-	dockWait(t, "the worktree to go", func() bool { return !pathTaken(path) })
+	dockWait(t, "the worktree to go", func() bool { return !(&App{}).pathTaken("", path) })
 	dockWait(t, "the removal to finish", func() bool {
 		st := state.dockSt()
 		return !st.busy && !st.failed && strings.Contains(st.status, "已删除工作树")

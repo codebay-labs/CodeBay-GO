@@ -13,10 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/codebay-labs/codebay-go/internal/files"
-	"github.com/codebay-labs/codebay-go/internal/gitlog"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
-	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -74,7 +72,7 @@ type dockUI struct {
 	// hist* is the file history the dock shows while a patch is in front.
 	histPath    string
 	histQuery   string
-	histCommits []gitlog.Commit
+	histCommits []protocol.GitCommit
 	histErr     string
 	histBusy    bool
 }
@@ -88,10 +86,10 @@ type dockConfirm struct {
 	details []string
 	warning string
 	token   string
-	writer  *gitwrite.Writer
+	writer  *gitGateway
 	// run executes a deferred plan+apply after confirmation so opening the
 	// dialog never blocks on remote SSH round trips.
-	run           func(ctx context.Context, w *gitwrite.Writer) (string, error)
+	run           func(ctx context.Context, w *gitGateway) (string, error)
 	progressTitle string
 	progressDesc  string
 	project       projects.Project
@@ -384,26 +382,20 @@ func (a *App) loadFileHistory(project projects.Project, path string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		reader, err := a.gitLog()
-		if err != nil {
-			a.post(func() { st.histBusy = false; st.histErr = err.Error() })
-			return
-		}
+		gateway := a.gitForProject(project)
 		abs := path
 		if !filepath.IsAbs(abs) {
 			abs = filepath.Join(project.Path, abs)
 		}
 		root := project.Path
-		if git, e := a.gitReader(); e == nil {
-			if r, e := git.RepositoryRoot(ctx, filepath.Dir(abs)); e == nil {
-				root = r
-			}
+		if r, e := gateway.RepositoryRoot(ctx, filepath.Dir(abs)); e == nil && r != "" {
+			root = r
 		}
 		rel, err := filepath.Rel(root, abs)
 		if err != nil {
 			rel = path
 		}
-		commits, err := reader.FileHistory(ctx, root, filepath.ToSlash(rel), 100)
+		commits, err := gateway.FileHistory(ctx, root, filepath.ToSlash(rel), 100)
 		a.post(func() {
 			if st.histPath != path {
 				return
@@ -711,17 +703,14 @@ func (a *App) dockFinish(text string, failed bool) {
 // ponytail: one 3-minute budget for every write; split it if a non-fetch write
 // must fail faster.
 func (a *App) dockWrite(failure, success string, project projects.Project,
-	run func(context.Context, *gitwrite.Writer) error, after func()) {
+	run func(context.Context, *gitGateway) error, after func()) {
 	if !a.dockBegin(t("正在执行…", "Working…")) {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			err = run(ctx, writer)
-		}
+		err := run(ctx, a.gitForProject(project))
 		if err != nil {
 			a.post(func() {
 				a.dockFinish(failure+t("：", ": ")+err.Error(), true)
@@ -756,11 +745,8 @@ func (a *App) applyDockConfirm() {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			writer, err := a.gitWriter()
 			var detail string
-			if err == nil {
-				detail, err = confirm.run(ctx, writer)
-			}
+			detail, err := confirm.run(ctx, a.gitForProject(confirm.project))
 			if err != nil {
 				errText := dockPlanError(err)
 				msg := confirm.failure + t("：", ": ") + errText
@@ -833,9 +819,9 @@ func (a *App) applyDockConfirm() {
 // dockPlanError names the one failure a fresh confirmation fixes.
 func dockPlanError(err error) string {
 	switch {
-	case errors.Is(err, gitwrite.ErrTokenExpired):
+	case gitReasonIs(err, protocol.GitReasonTokenExpired):
 		return t("确认已过期，请重新发起。", "The confirmation expired; start the action again.")
-	case errors.Is(err, gitwrite.ErrTokenUnknown):
+	case gitReasonIs(err, protocol.GitReasonTokenUnknown):
 		return t("确认已失效，请重新发起。", "The confirmation is no longer valid; start the action again.")
 	}
 	return err.Error()
@@ -844,6 +830,8 @@ func dockPlanError(err error) string {
 // refreshDock re-reads the git facts and drops the branch cache after a write.
 func (a *App) refreshDock(project projects.Project) {
 	root := a.branchRepoRoot(project)
+	forgetBranch(project.Path)
+	forgetBranch(root)
 	a.refreshPanels(project)
 	if st, ok := a.dockState.(*dockUI); ok {
 		delete(st.branches, project.ID)
@@ -892,11 +880,11 @@ func (a *App) dockCloseButton() {
 }
 
 // gitAreaOrder is the order a list draws: conflicts first, untracked last.
-var gitAreaOrder = []gitread.Area{gitread.Conflicted, gitread.Staged, gitread.Unstaged, gitread.UntrackedArea}
+var gitAreaOrder = []protocol.GitArea{protocol.GitAreaConflicted, protocol.GitAreaStaged, protocol.GitAreaUnstaged, protocol.GitAreaUntracked}
 
 // changesInArea keeps git's own order inside one section.
-func changesInArea(changes []gitread.FileChange, area gitread.Area) []gitread.FileChange {
-	var rows []gitread.FileChange
+func changesInArea(changes []protocol.GitFileChange, area protocol.GitArea) []protocol.GitFileChange {
+	var rows []protocol.GitFileChange
 	for _, change := range changes {
 		if change.Area == area {
 			rows = append(rows, change)
@@ -905,15 +893,15 @@ func changesInArea(changes []gitread.FileChange, area gitread.Area) []gitread.Fi
 	return rows
 }
 
-func gitAreaTitle(area gitread.Area) string {
+func gitAreaTitle(area protocol.GitArea) string {
 	switch area {
-	case gitread.Conflicted:
+	case protocol.GitAreaConflicted:
 		return t("冲突", "Conflicts")
-	case gitread.Staged:
+	case protocol.GitAreaStaged:
 		return t("已暂存", "Staged")
-	case gitread.Unstaged:
+	case protocol.GitAreaUnstaged:
 		return t("变更", "Changes")
-	case gitread.UntrackedArea:
+	case protocol.GitAreaUntracked:
 		return t("未跟踪", "Untracked")
 	}
 	return ""
@@ -944,35 +932,35 @@ func shorten(path string) string {
 	return path
 }
 
-func markOf(change gitread.FileChange) string {
+func markOf(change protocol.GitFileChange) string {
 	switch change.Kind {
-	case gitread.Added:
+	case protocol.GitChangeAdded:
 		return "A"
-	case gitread.Deleted:
+	case protocol.GitChangeDeleted:
 		return "D"
-	case gitread.Renamed:
+	case protocol.GitChangeRenamed:
 		return "R"
-	case gitread.Untracked:
+	case protocol.GitChangeUntracked:
 		return "?"
-	case gitread.Unmerged:
+	case protocol.GitChangeUnmerged:
 		return "!"
 	}
 	return "M"
 }
 
-func colorOf(p Palette, change gitread.FileChange) s.Color {
+func colorOf(p Palette, change protocol.GitFileChange) s.Color {
 	switch change.Kind {
-	case gitread.Added, gitread.Untracked:
+	case protocol.GitChangeAdded, protocol.GitChangeUntracked:
 		return p.Green
-	case gitread.Deleted:
+	case protocol.GitChangeDeleted:
 		return p.Red
-	case gitread.Unmerged:
+	case protocol.GitChangeUnmerged:
 		return p.Red
 	}
 	return p.Amber
 }
 
-func counts(change gitread.FileChange) string {
+func counts(change protocol.GitFileChange) string {
 	added, removed := 0, 0
 	if change.Added != nil {
 		added = *change.Added

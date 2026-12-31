@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-	"path/filepath"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/bilicontext"
@@ -95,9 +95,16 @@ func (a *App) resolveBiliHistory(topic string, msgs []channels.Message) {
 	if len(turns) == 0 {
 		return
 	}
-	mgr := bilicontext.NewManager(filepath.Join(dataDir(), "bili"))
+
 	go func() {
-		samples := mgr.ReadTurns(context.Background(), turns)
+		var rows []bilicontext.Reading
+		err := a.daemonCall(context.Background(), protocol.MethodBiliTurns, turns, &rows)
+		samples := map[bilicontext.Turn]bilicontext.Reading{}
+		if err == nil && len(rows) == len(turns) {
+			for i, t := range turns {
+				samples[t] = rows[i]
+			}
+		}
 		a.post(func() {
 			if a.channels != st {
 				return

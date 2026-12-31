@@ -756,7 +756,7 @@ func (r *Router) Probe(ctx context.Context, host string) (protocol.HostsProbeRes
 			return result, nil
 		}
 	}
-	out, err := r.sshOutputRetry(probeCtx, h, cfg, "uname -m; uname -s")
+	out, err := r.sshOutputRetry(probeCtx, h, cfg, `uname -m; uname -s; printf '%s\n' "$HOME"`)
 	if err != nil {
 		result.Error = err.Error()
 		return result, nil
@@ -767,6 +767,9 @@ func (r *Router) Probe(ctx context.Context, host string) (protocol.HostsProbeRes
 	}
 	if len(lines) > 1 {
 		result.Platform = strings.TrimSpace(lines[1])
+	}
+	if len(lines) > 2 {
+		result.Home = strings.TrimSpace(lines[2])
 	}
 	result.OK = true
 	return result, nil

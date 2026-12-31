@@ -94,7 +94,7 @@ func TestAgentSettingsIndependentRemote(t *testing.T) {
 	defer server.Close()
 	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) { return dialDaemon(ctx, socket) })
 	defer transport.closeAll()
-	b := &remoteBackend{host: "orb", transport: transport, staleChecked: true}
+	b := &remoteBackend{host: "orb", transport: transport}
 	b.lastAlive.Store(time.Now().UnixNano())
 	a := New()
 	a.settingsLoadOnce()
@@ -218,7 +218,7 @@ func TestSettingsMachineBiliInstallLocalAndRemote(tst *testing.T) {
 	defer srv.Close()
 	transport := newDaemonTransport(func(ctx context.Context) (*daemonClient, error) { return dialDaemon(ctx, socket) })
 	defer transport.closeAll()
-	b := &remoteBackend{host: "orb", transport: transport, staleChecked: true}
+	b := &remoteBackend{host: "orb", transport: transport}
 	b.lastAlive.Store(time.Now().UnixNano())
 
 	a := New()

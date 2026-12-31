@@ -18,10 +18,10 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/bilicontext"
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/remotessh"
 )
 
 // ---------------------------------------------------------------------------
@@ -837,7 +837,7 @@ func TestAgentOptionsLocalAggregation(t *testing.T) {
 
 	// remoteBridge status seam contributes live host states and dedupes.
 	h.remoteStatusFn = func() any {
-		return map[string]remotessh.HostStatus{
+		return map[string]hostrouter.HostStatus{
 			"dev-server": {Host: "dev-server", Connected: true},
 			"status-key": {Host: "", Reconnecting: true, Error: "  ssh: connect failed " + strings.Repeat("!", 400)},
 		}
@@ -1026,10 +1026,10 @@ func TestAgentOptionsWorkspaceAndHostCaps(t *testing.T) {
 		}
 	}
 	h.remoteStatusFn = func() any {
-		statuses := make(map[string]remotessh.HostStatus, agentopts.MaxHosts+5)
+		statuses := make(map[string]hostrouter.HostStatus, agentopts.MaxHosts+5)
 		for i := 0; i < agentopts.MaxHosts+5; i++ {
 			host := "host-" + itoaTest(i)
-			statuses[host] = remotessh.HostStatus{Host: host, Connected: true}
+			statuses[host] = hostrouter.HostStatus{Host: host, Connected: true}
 		}
 		return statuses
 	}

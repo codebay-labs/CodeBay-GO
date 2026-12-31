@@ -12,22 +12,21 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"github.com/codebay-labs/codebay-go/internal/gitdiff"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // diffStageContext is what a hunk's stage button writes: the project the
 // patch came from and the change whose area decides stage or unstage.
 type diffStageContext struct {
 	project projects.Project
-	change  gitread.FileChange
+	change  protocol.GitFileChange
 }
 
 // diffChainItem is one entry in an ordered multi-file diff navigation sequence.
 type diffChainItem struct {
 	project projects.Project
-	change  gitread.FileChange
+	change  protocol.GitFileChange
 	commit  string
 }
 
@@ -58,7 +57,7 @@ func (a *App) diffChainActive() bool {
 
 // openWBPreviewDiff loads one working change into the workbench's live Preview
 // Diff view (IDEA Preview Diff mode) without spawning a new global tab.
-func (a *App) openWBPreviewDiff(project projects.Project, change gitread.FileChange) {
+func (a *App) openWBPreviewDiff(project projects.Project, change protocol.GitFileChange) {
 	if a.workbench == nil {
 		a.openDiffWithChain(project, change)
 		return
@@ -71,12 +70,12 @@ func (a *App) openWBPreviewDiff(project projects.Project, change gitread.FileCha
 
 // openDiffWithChain opens a full-screen Diff tab in the global strip with the
 // multi-repo working file chain attached for prev/next file stepping.
-func (a *App) openDiffWithChain(project projects.Project, change gitread.FileChange) {
+func (a *App) openDiffWithChain(project projects.Project, change protocol.GitFileChange) {
 	a.setWorkingDiffChain(project, change)
 	a.openDiff(project, change)
 }
 
-func (a *App) setWorkingDiffChain(project projects.Project, change gitread.FileChange) {
+func (a *App) setWorkingDiffChain(project projects.Project, change protocol.GitFileChange) {
 	chain := a.wbWorkingDiffChain()
 	idx := -1
 	clean := filepath.Clean(project.Path)
@@ -96,7 +95,7 @@ func (a *App) setWorkingDiffChain(project projects.Project, change gitread.FileC
 }
 
 // openCommitDiffWithChain opens a commit file diff tab with all files of that commit chained.
-func (a *App) openCommitDiffWithChain(project projects.Project, hash string, files []gitread.CommitFile, idx int) {
+func (a *App) openCommitDiffWithChain(project projects.Project, hash string, files []protocol.GitCommitFile, idx int) {
 	if idx < 0 || idx >= len(files) {
 		return
 	}
@@ -104,7 +103,7 @@ func (a *App) openCommitDiffWithChain(project projects.Project, hash string, fil
 	for _, f := range files {
 		chain = append(chain, diffChainItem{
 			project: project,
-			change:  gitread.FileChange{Path: f.Path},
+			change:  protocol.GitFileChange{Path: f.Path},
 			commit:  hash,
 		})
 	}
@@ -132,7 +131,7 @@ func (a *App) stepDiffChain(delta int) {
 }
 
 // loadWorkingPatch reads one working-tree change into the shared diff viewer state.
-func (a *App) loadWorkingPatch(project projects.Project, change gitread.FileChange) {
+func (a *App) loadWorkingPatch(project projects.Project, change protocol.GitFileChange) {
 	a.diff = nil
 	a.diffState = nil
 	a.diffTitle = change.Path
@@ -150,13 +149,13 @@ type diffTab struct {
 	id          string
 	projectID   string
 	project     projects.Project
-	change      gitread.FileChange
+	change      protocol.GitFileChange
 	commit      string
-	inlinePatch *gitdiff.Patch
+	inlinePatch *protocol.GitDiffPatch
 	title       string
 }
 
-func (a *App) diffTabFor(project projects.Project, change gitread.FileChange, commit string) *diffTab {
+func (a *App) diffTabFor(project projects.Project, change protocol.GitFileChange, commit string) *diffTab {
 	for _, t := range a.diffTabs {
 		if t.projectID == project.ID && t.commit == commit && t.change.Path == change.Path && t.change.Area == change.Area {
 			return t
@@ -215,12 +214,12 @@ func (a *App) closeDiffTab(t *diffTab) {
 // OpenDiffForRender opens a working change's patch, for the headless renderer.
 func (a *App) OpenDiffForRender(path string) {
 	if p, ok := a.project(a.activeProject); ok {
-		a.openDiff(p, gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged})
+		a.openDiff(p, protocol.GitFileChange{Path: path, Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged})
 	}
 }
 
 // openDiff loads one change's patch into the reader column.
-func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
+func (a *App) openDiff(project projects.Project, change protocol.GitFileChange) {
 	tab := a.diffTabFor(project, change, "")
 	a.diffActive = tab
 	a.front = "diff"
@@ -234,11 +233,11 @@ func (a *App) openDiff(project projects.Project, change gitread.FileChange) {
 
 // openInlineDiff opens an in-memory unified patch (e.g. from an ACP tool diff
 // touching a file outside the Git repository) in a full diff tab.
-func (a *App) openInlineDiff(project projects.Project, path string, patch *gitdiff.Patch) {
+func (a *App) openInlineDiff(project projects.Project, path string, patch *protocol.GitDiffPatch) {
 	if patch == nil {
 		return
 	}
-	change := gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged}
+	change := protocol.GitFileChange{Path: path, Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged}
 	tab := a.diffTabFor(project, change, "inline")
 	copied := *patch
 	tab.inlinePatch = &copied
@@ -261,7 +260,7 @@ func (a *App) openInlineDiff(project projects.Project, path string, patch *gitdi
 // openCommitDiff loads one file of a past commit into the reader column, the
 // way a double-click in the log's file list does in JetBrains' Git tool.
 func (a *App) openCommitDiff(project projects.Project, hash, path string) {
-	tab := a.diffTabFor(project, gitread.FileChange{Path: path}, hash)
+	tab := a.diffTabFor(project, protocol.GitFileChange{Path: path}, hash)
 	a.diffActive = tab
 	a.front = "diff"
 	a.deactivateReader()
@@ -297,7 +296,7 @@ func (a *App) resetDiff() {
 
 // editorPatch converts a parsed patch into the editor's diff input: the
 // viewer works from the hunk lines, not from two whole files.
-func editorPatch(patch *gitdiff.Patch) editor.FilePatch {
+func editorPatch(patch *protocol.GitDiffPatch) editor.FilePatch {
 	name := patch.Path
 	oldName := patch.OriginalPath
 	if oldName == "" {
@@ -317,13 +316,13 @@ func editorPatch(patch *gitdiff.Patch) editor.FilePatch {
 			// gitdiff keeps the marker on the line, which is what the editor's
 			// PatchHunk wants too; adding one here would print it twice.
 			switch line.Kind {
-			case gitdiff.Added:
+			case protocol.GitDiffAdded:
 				ph.Lines = append(ph.Lines, line.Text)
 				ph.NewLines++
-			case gitdiff.Removed:
+			case protocol.GitDiffRemoved:
 				ph.Lines = append(ph.Lines, line.Text)
 				ph.OldLines++
-			case gitdiff.NoNewline:
+			case protocol.GitDiffNoNewline:
 				// The viewer prints its own end-of-file marker.
 			default:
 				ph.Lines = append(ph.Lines, line.Text)
@@ -390,10 +389,10 @@ func (a *App) diffStageable() bool {
 	if info == nil || a.diff == nil || a.diff.Binary || len(a.diff.Hunks) == 0 {
 		return false
 	}
-	if info.change.Kind != gitread.Modified {
+	if info.change.Kind != protocol.GitChangeModified {
 		return false
 	}
-	return info.change.Area == gitread.Unstaged || info.change.Area == gitread.Staged
+	return info.change.Area == protocol.GitAreaUnstaged || info.change.Area == protocol.GitAreaStaged
 }
 
 // wbHunkActions is the button bar on the hunk under the pointer: stage it (or
@@ -405,7 +404,7 @@ func (a *App) wbHunkActions(bar ui.Element, actions *editor.DiffHunkActions) {
 	}
 	p := a.palette
 	label := t("暂存此块", "Stage Hunk")
-	if info.change.Area == gitread.Staged {
+	if info.change.Area == protocol.GitAreaStaged {
 		label = t("取消暂存此块", "Unstage Hunk")
 	}
 	bar.Style(s.Direction(s.Horizontal), s.Gap(4), s.Align(s.Center))
@@ -414,7 +413,7 @@ func (a *App) wbHunkActions(bar ui.Element, actions *editor.DiffHunkActions) {
 		button.OnClick(func() {
 			a.stageDiffHunk(actions.Index)
 		})
-		if info.change.Area == gitread.Unstaged {
+		if info.change.Area == protocol.GitAreaUnstaged {
 			revBtn := ui.Button(t("撤销此块", "Revert Hunk")).Style(s.FontSize(metaFont), s.Height(panelCompactHeight), panelDangerStyle(p)).Disabled(a.diffBusy)
 			revBtn.OnClick(func() {
 				a.revertDiffHunk(actions.Index)
@@ -426,7 +425,7 @@ func (a *App) wbHunkActions(bar ui.Element, actions *editor.DiffHunkActions) {
 // revertDiffHunk reverses one unstaged hunk directly in the working tree.
 func (a *App) revertDiffHunk(index int) {
 	info := a.diffStage
-	if info == nil || a.diff == nil || a.diffBusy || info.change.Area != gitread.Unstaged {
+	if info == nil || a.diff == nil || a.diffBusy || info.change.Area != protocol.GitAreaUnstaged {
 		return
 	}
 	patch, err := wbHunkPatch(a.diff, index)
@@ -439,10 +438,8 @@ func (a *App) revertDiffHunk(index int) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			err = writer.RevertWorktreePatch(ctx, info.project.Path, patch)
-		}
+		gateway := a.gitForProject(info.project)
+		err = gateway.RevertWorktreePatch(ctx, info.project.Path, patch)
 		a.post(func() {
 			if a.diffStage != info {
 				return
@@ -471,16 +468,14 @@ func (a *App) stageDiffHunk(index int) {
 		a.diffNotice = t("无法暂存此块：", "Could not stage this hunk: ") + err.Error()
 		return
 	}
-	reverse := info.change.Area == gitread.Staged
+	reverse := info.change.Area == protocol.GitAreaStaged
 	a.diffBusy = true
 	a.diffNotice = t("正在暂存…", "Staging…")
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		writer, err := a.gitWriter()
-		if err == nil {
-			err = writer.StagePatch(ctx, info.project.Path, patch, reverse)
-		}
+		gateway := a.gitForProject(info.project)
+		err = gateway.StagePatch(ctx, info.project.Path, patch, reverse)
 		a.post(func() {
 			if a.diffStage != info {
 				return
@@ -512,22 +507,21 @@ func (a *App) reloadDiff() {
 }
 
 // A later click may request the same path in a different commit or index.
-func (a *App) readDiffPatch(project projects.Project, change gitread.FileChange, commit string) {
+func (a *App) readDiffPatch(project projects.Project, change protocol.GitFileChange, commit string) {
 	a.diffRequest++
 	request := a.diffRequest
 	a.diffPending = true
-	options := gitread.FilePatchOptions{IgnoreWhitespace: a.wbIgnoreWhitespace()}
+	options := protocol.GitFilePatchOptions{IgnoreWhitespace: a.wbIgnoreWhitespace()}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		var patch gitdiff.Patch
-		if err == nil {
-			if commit != "" {
-				patch, err = reader.CommitPatch(ctx, project.Path, commit, change.Path)
-			} else {
-				patch, err = reader.FilePatchWith(ctx, project.Path, change, options)
-			}
+		gateway := a.gitForProject(project)
+		var patch protocol.GitDiffPatch
+		var err error
+		if commit != "" {
+			patch, err = gateway.CommitPatch(ctx, project.Path, commit, change.Path)
+		} else {
+			patch, err = gateway.FilePatchWith(ctx, project.Path, change, options)
 		}
 		a.post(func() {
 			if request != a.diffRequest || !a.diffPending {
@@ -547,7 +541,7 @@ func (a *App) readDiffPatch(project projects.Project, change gitread.FileChange,
 
 // wbHunkPatch rebuilds one hunk as a standalone patch: the file's headers, the
 // hunk's own range, and its lines with the markers gitdiff kept on them.
-func wbHunkPatch(patch *gitdiff.Patch, index int) ([]byte, error) {
+func wbHunkPatch(patch *protocol.GitDiffPatch, index int) ([]byte, error) {
 	if patch == nil || index < 0 || index >= len(patch.Hunks) {
 		return nil, fmt.Errorf("hunk %d out of range", index)
 	}
@@ -559,11 +553,11 @@ func wbHunkPatch(patch *gitdiff.Patch, index int) ([]byte, error) {
 	var body strings.Builder
 	for _, line := range hunk.Lines {
 		switch line.Kind {
-		case gitdiff.Added:
+		case protocol.GitDiffAdded:
 			newCount++
-		case gitdiff.Removed:
+		case protocol.GitDiffRemoved:
 			oldCount++
-		case gitdiff.NoNewline:
+		case protocol.GitDiffNoNewline:
 		default:
 			oldCount++
 			newCount++
@@ -617,7 +611,7 @@ func (a *App) diffView() {
 
 func (a *App) diffViewCore(previewMode bool) {
 	type viewKey struct {
-		patch                                            *gitdiff.Patch
+		patch                                            *protocol.GitDiffPatch
 		stage                                            *diffStageContext
 		title, err, notice                               string
 		index, count, layout, notes                      int

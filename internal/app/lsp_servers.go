@@ -1,11 +1,14 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -114,6 +117,7 @@ func (a *App) restartLSPWorkspace(workspace *lspWorkspace) {
 	if workspace == nil {
 		return
 	}
+	host, root, id := workspace.host, workspace.root, workspace.specID
 	a.shutdownWorkspace(workspace)
 	for _, tab := range a.readerTabs {
 		if tab == nil || tab.lspWorkspace != workspace {
@@ -123,7 +127,7 @@ func (a *App) restartLSPWorkspace(workspace *lspWorkspace) {
 			tab.state.SetDiagnostics(tab.lspVersion, nil)
 			a.bindLSP(tab.state, nil)
 		}
-		tab.lspWorkspace = nil
+		a.resetTabLSP(tab)
 		tab.lspURI = ""
 		tab.lspLanguage = ""
 		tab.lspStarting = false
@@ -133,9 +137,23 @@ func (a *App) restartLSPWorkspace(workspace *lspWorkspace) {
 		tab.lspHint = ""
 		tab.lspMissing = false
 		tab.pendingDef = 0
-		if tab == a.readerActive {
-			a.ensureReaderLSP(tab)
-		}
+
+	}
+	if id != "" && root != "" {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			err := a.lspRPC(ctx, host, protocol.MethodLSPWorkspaceRestart, map[string]any{"root": root, "spec_id": id}, nil)
+			a.post(func() {
+				if err != nil {
+					a.lspHint = err.Error()
+					return
+				}
+				if !a.lspClosed {
+					a.ensureReaderLSP(a.readerActive)
+				}
+			})
+		}()
 	}
 	if tab := a.readerActive; tab != nil {
 		a.lspHint = tab.lspHint

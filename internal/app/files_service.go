@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -174,6 +173,13 @@ func (f daemonFiles) Search(ctx context.Context, directory, query string, paths 
 func (f daemonFiles) Read(ctx context.Context, directory, path string) (files.Text, error) {
 	var out files.Text
 	err := f.call(ctx, protocol.MethodFilesRead, f.params(directory, map[string]any{"path": path}), &out)
+	if isPayloadTooLarge(err) && filepath.IsLocal(path) {
+		data, e := f.a.readBytes(ctx, f.host, filepath.Join(directory, path), 64<<20)
+		if e != nil {
+			return files.Text{}, e
+		}
+		return externalTextFromData(path, data), nil
+	}
 	return out, err
 }
 
@@ -184,6 +190,9 @@ func (f daemonFiles) ReadBase64(ctx context.Context, directory, path string) (st
 }
 
 func (f daemonFiles) Write(ctx context.Context, directory, path, text string) error {
+	if len(text) > protocol.MaxFrameBytes/7 && filepath.IsLocal(path) {
+		return f.a.writeBytes(ctx, f.host, filepath.Join(directory, path), []byte(text))
+	}
 	return f.call(ctx, protocol.MethodFilesWrite, f.params(directory, map[string]any{"path": path, "text": text}), nil)
 }
 
@@ -243,8 +252,7 @@ func projectFileTarget(root, path string) (string, bool) {
 // readExternalText reads a read-only file outside every project root through
 // the local daemon, rooted at its own directory. The payload crosses the wire
 // base64-encoded so invalid UTF-8 bytes stay detectable as binary instead of
-// being replaced by JSON decoding. Files whose answer would overflow one frame
-// stay on the local disk, keeping large logs readable.
+// being replaced by JSON decoding. Large answers use bounded IPC chunks.
 func (a *App) readExternalText(ctx context.Context, path string) (files.Text, error) {
 	dir, base, err := externalFileTarget(path)
 	if err != nil {
@@ -272,9 +280,8 @@ func (a *App) readExternalText(ctx context.Context, path string) (files.Text, er
 		return text, nil
 	}
 	if isPayloadTooLarge(baseErr) || isPayloadTooLarge(readErr) {
-		// The daemon answer would exceed the transport frame; read-only files
-		// outside every project stay on the local filesystem for this size.
-		data, osErr := os.ReadFile(path)
+		// Read large external files over bounded RPC chunks.
+		data, osErr := a.readBytes(ctx, "", path, 64<<20)
 		if osErr != nil {
 			return files.Text{}, osErr
 		}
@@ -322,9 +329,8 @@ func (a *App) readExternalFileBytes(ctx context.Context, path string) ([]byte, e
 	b64, err := (daemonFiles{a: a}).ReadBase64(ctx, dir, base)
 	if err != nil {
 		if isPayloadTooLarge(err) {
-			// Read-only pictures outside every project keep the local path for
-			// answers that would overflow one frame.
-			return os.ReadFile(path)
+
+			return a.readBytes(ctx, "", path, 64<<20)
 		}
 		return nil, err
 	}

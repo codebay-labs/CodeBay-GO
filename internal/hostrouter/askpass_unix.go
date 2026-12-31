@@ -4,6 +4,7 @@ package hostrouter
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -135,6 +136,25 @@ func (b *askpassBroker) closeAll() {
 		delete(b.paths, host)
 	}
 	clear(b.pw)
+}
+
+// RunAskpass is the binary's askpass mode, branched in main before any window
+// setup: ssh execs the binary with no tty and reads one password off stdout.
+func RunAskpass(sock string) {
+	if err := askpassReply(sock, os.Stdout); err != nil {
+		os.Exit(1)
+	}
+}
+
+// askpassReply fetches one password from the daemon's askpass broker socket.
+func askpassReply(sock string, w io.Writer) error {
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = io.Copy(w, conn)
+	return err
 }
 
 func setProcessGroup(cmd *exec.Cmd) {

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,7 +16,7 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
-	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // decodeBase64 reads the base64 payload an image block carries.
@@ -826,11 +825,11 @@ func (a *App) resolveAgentCodeLink(tab *Tab, code string) (string, bool) {
 				knownMatch = agentTabHasPath(tab, clean)
 			}
 			if filepath.IsAbs(clean) {
-				if !localFileExistsCached(clean) {
+				if !a.localFileExistsCached(clean) {
 					return "", false
 				}
 			} else if !knownMatch {
-				if root == "" || !localFileExistsCached(filepath.Join(root, filepath.FromSlash(clean))) {
+				if root == "" || !a.localFileExistsCached(filepath.Join(root, filepath.FromSlash(clean))) {
 					return "", false
 				}
 			}
@@ -975,7 +974,7 @@ var (
 	localExistsCache = map[string]localExistsEntry{}
 )
 
-func localFileExistsCached(path string) bool {
+func (a *App) localFileExistsCached(path string) bool {
 	now := time.Now()
 	localExistsMu.Lock()
 	if ent, ok := localExistsCache[path]; ok && now.Sub(ent.at) < 2*time.Second {
@@ -984,8 +983,8 @@ func localFileExistsCached(path string) bool {
 	}
 	localExistsMu.Unlock()
 
-	info, err := os.Stat(path)
-	ok := err == nil && !info.IsDir()
+	info, err := a.localInfo(path)
+	ok := err == nil && !info.Dir
 
 	localExistsMu.Lock()
 	if len(localExistsCache) > 512 {
@@ -1841,25 +1840,21 @@ func (a *App) agentOpenGitDiffTab(tab *Tab, path, area string) {
 		return
 	}
 	path = strings.TrimPrefix(path, "file://")
-	fallback := gitread.FileChange{Path: path, Kind: gitread.Modified, Area: gitread.Unstaged}
+	fallback := protocol.GitFileChange{Path: path, Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged}
 	switch area {
 	case "staged":
-		fallback.Area = gitread.Staged
+		fallback.Area = protocol.GitAreaStaged
 	case "untracked":
-		fallback.Area = gitread.UntrackedArea
-		fallback.Kind = gitread.Added
+		fallback.Area = protocol.GitAreaUntracked
+		fallback.Kind = protocol.GitChangeAdded
 	case "conflicted":
-		fallback.Area = gitread.Conflicted
+		fallback.Area = protocol.GitAreaConflicted
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		if err != nil {
-			a.post(func() { a.openDiff(project, fallback) })
-			return
-		}
-		root, rootErr := reader.RepositoryRoot(ctx, project.Path)
+		gateway := a.gitForProject(project)
+		root, rootErr := gateway.RepositoryRoot(ctx, project.Path)
 		repoOK := rootErr == nil && root != ""
 		if !repoOK {
 			root = project.Path
@@ -1871,8 +1866,8 @@ func (a *App) agentOpenGitDiffTab(tab *Tab, path, area string) {
 				return
 			}
 		}
-		change := gitread.FileChange{Path: rel, Kind: fallback.Kind, Area: fallback.Area}
-		if status, e := reader.ReadStatus(ctx, project.Path); e == nil {
+		change := protocol.GitFileChange{Path: rel, Kind: fallback.Kind, Area: fallback.Area}
+		if status, e := gateway.ReadStatus(ctx, project.Path); e == nil {
 			for _, c := range status.Changes {
 				if c.Path == rel {
 					change = c

@@ -527,7 +527,7 @@ func (a *App) lspLanguageBadge(group lsp.LanguageGroup, settings lsp.LanguageSet
 	if spec == nil {
 		return t("不使用", "None"), "neutral"
 	}
-	if _, ok := lsp.Find(spec); ok {
+	if _, ok := a.installedLSP(spec); ok {
 		return t("已安装", "Installed"), "green"
 	}
 	return t("未安装", "Not installed"), "amber"
@@ -716,7 +716,7 @@ func (a *App) settingsLSPAutoRow(group lsp.LanguageGroup, draft *lspLanguageDraf
 	a.lspRowSeparator()
 	autoPath := ""
 	for _, spec := range group.Candidates {
-		if executable, ok := lsp.Installed(spec); ok {
+		if executable, ok := a.installedLSP(spec); ok {
 			autoPath = shorten(executable.Command)
 			break
 		}
@@ -768,7 +768,7 @@ func (a *App) settingsLSPNoneRow(draft *lspLanguageDraft) {
 func (a *App) settingsLSPServerActions(spec *lsp.ServerSpec) {
 	c := ui.Current()
 	p := a.settingsPalette()
-	if executable, ok := lsp.Installed(spec); ok {
+	if executable, ok := a.installedLSP(spec); ok {
 		ui.Text(shorten(executable.Command)).Style(s.FontSize(10.5), s.TextColor(p.Green), s.MaxWidth(180), s.SingleLine(true), s.Ellipsis("…")).Tooltip(executable.Command)
 		return
 	}
@@ -782,7 +782,7 @@ func (a *App) settingsLSPServerActions(spec *lsp.ServerSpec) {
 		} else {
 			ui.Text(t("未安装", "Not installed")).Style(s.FontSize(10.5), s.TextColor(p.Amber), s.NoShrink(true))
 		}
-		argv, installable := lsp.InstallPlan(spec)
+		argv, installable := a.lspInstallPlan("", spec)
 		if !installable {
 			a.settingsSmallButton(t("复制命令", "Copy Command"), "plain").OnClick(func() {
 				c.WriteClipboard(lsp.InstallHint(spec))
@@ -964,7 +964,7 @@ func (a *App) installLSPFromSettings(spec *lsp.ServerSpec) {
 	if spec == nil || a.lspInstallBusy {
 		return
 	}
-	argv, ok := lsp.InstallPlan(spec)
+	argv, ok := a.lspInstallPlan("", spec)
 	if !ok {
 		return
 	}
@@ -1043,4 +1043,13 @@ func slugForAgent(name string) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "-")
+}
+
+func (a *App) installedLSP(spec *lsp.ServerSpec) (lsp.Executable, bool) {
+	if spec != nil {
+		if info := a.lspServerInfo("", spec.ID); info != nil && info.Installed {
+			return lsp.Executable{Spec: spec, Command: info.Executable, Args: info.Args}, true
+		}
+	}
+	return lsp.Executable{}, false
 }

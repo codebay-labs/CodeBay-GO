@@ -17,11 +17,11 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/agentopts"
 	"github.com/codebay-labs/codebay-go/internal/agentsapi"
 	"github.com/codebay-labs/codebay-go/internal/bilicontext"
+	"github.com/codebay-labs/codebay-go/internal/hostrouter"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/remotecache"
-	"github.com/codebay-labs/codebay-go/internal/remotessh"
 	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 )
@@ -385,7 +385,7 @@ func (h *handler) handleAgentOptions(ctx context.Context, raw json.RawMessage) (
 	} else if h.remoteBridge != nil {
 		remoteStatus = h.remoteBridge.Status()
 	}
-	if statuses, ok := remoteStatus.(map[string]remotessh.HostStatus); ok {
+	if statuses, ok := remoteStatus.(map[string]hostrouter.HostStatus); ok {
 		for host, status := range statuses {
 			name := strings.TrimSpace(status.Host)
 			if name == "" {

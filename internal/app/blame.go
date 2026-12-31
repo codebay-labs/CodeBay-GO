@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"github.com/codebay-labs/codebay-go/internal/gitread"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // blameState is the annotate view of one file: the commit that last touched
@@ -20,7 +20,7 @@ type blameState struct {
 	tab     *readerTab
 	rel     string
 	loading bool
-	byLine  map[int]gitread.BlameLine
+	byLine  map[int]protocol.GitBlameLine
 }
 
 // blameColumnWidth is the annotate gutter's width: a date and an author, left
@@ -45,22 +45,20 @@ func (a *App) startBlame(tab *readerTab) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		reader, err := a.gitReader()
-		var lines []gitread.BlameLine
+		gateway := a.gitForProject(project)
+		var lines []protocol.GitBlameLine
 		var rel string
+		var root, candidate string
+		root, err := gateway.RepositoryRoot(ctx, project.Path)
 		if err == nil {
-			var root, candidate string
-			root, err = reader.RepositoryRoot(ctx, project.Path)
-			if err == nil {
-				candidate, err = filepath.Rel(root, abs)
-			}
-			if err == nil && (candidate == ".." || strings.HasPrefix(candidate, ".."+string(filepath.Separator))) {
-				err = fmt.Errorf("%s is outside %s", abs, root)
-			}
-			if err == nil {
-				rel = filepath.ToSlash(candidate)
-				lines, err = reader.Blame(ctx, root, rel)
-			}
+			candidate, err = filepath.Rel(root, abs)
+		}
+		if err == nil && (candidate == ".." || strings.HasPrefix(candidate, ".."+string(filepath.Separator))) {
+			err = fmt.Errorf("%s is outside %s", abs, root)
+		}
+		if err == nil {
+			rel = filepath.ToSlash(candidate)
+			lines, err = gateway.Blame(ctx, root, rel)
 		}
 		a.post(func() {
 			if a.blame == nil || a.blame.tab != tab {
@@ -72,7 +70,7 @@ func (a *App) startBlame(tab *readerTab) {
 				a.err = t("读不出每行的作者：", "Could not annotate the file: ") + err.Error()
 				return
 			}
-			byLine := make(map[int]gitread.BlameLine, len(lines))
+			byLine := make(map[int]protocol.GitBlameLine, len(lines))
 			for _, line := range lines {
 				byLine[line.Line] = line
 			}
@@ -164,7 +162,7 @@ func (a *App) blameHover(tab *readerTab, state *editor.State, request editor.Hov
 }
 
 // blameSummary is the annotate row's tip: who, when and what that commit did.
-func blameSummary(entry gitread.BlameLine) string {
+func blameSummary(entry protocol.GitBlameLine) string {
 	parts := []string{entry.Time.Format("2006-01-02 15:04"), entry.Author}
 	if entry.Summary != "" {
 		parts = append(parts, entry.Summary)
@@ -176,7 +174,7 @@ func blameSummary(entry gitread.BlameLine) string {
 }
 
 // blameMarkdown is the same details as the code hover's card shows them.
-func blameMarkdown(entry gitread.BlameLine) string {
+func blameMarkdown(entry protocol.GitBlameLine) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**%s** · %s", entry.Time.Format("2006-01-02 15:04"), entry.Author)
 	if entry.Summary != "" {

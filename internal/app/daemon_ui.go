@@ -182,7 +182,31 @@ func (a *App) probeLocalDaemonSnapshot(ctx context.Context, socket string) daemo
 			snap.ChannelRunning = rt.RunningCount
 		}
 	}
-	if hasAllMethods(desc.Methods, []string{protocol.MethodChannelsRemoteStatus}) {
+	hostsFromRouter := false
+	if hasAllMethods(desc.Methods, []string{protocol.MethodHostsList}) {
+		var list protocol.HostsListResult
+		if err := client.rpc(ctx, protocol.MethodHostsList, nil, &list); err == nil {
+			hosts := make([]daemonRemoteHostStatus, 0, len(list.Hosts))
+			for _, s := range list.Hosts {
+				host := strings.TrimSpace(s.Host)
+				if host == "" {
+					continue
+				}
+				hs := daemonRemoteHostStatus{Host: host, Connected: s.Connected}
+				if !s.Connected {
+					hs.Reconnecting = s.Reconnecting || s.Connecting
+					if s.Error != nil || s.Auth.Pending || s.Auth.Declined || s.State == protocol.HostStateFailed {
+						hs.Error = a.hostStatusErrorText(s)
+					}
+				}
+				hosts = append(hosts, hs)
+			}
+			sort.Slice(hosts, func(i, j int) bool { return hosts[i].Host < hosts[j].Host })
+			snap.RemoteHosts = hosts
+			hostsFromRouter = true
+		}
+	}
+	if !hostsFromRouter && hasAllMethods(desc.Methods, []string{protocol.MethodChannelsRemoteStatus}) {
 		var remoteMap map[string]daemonRemoteHostStatus
 		if err := client.rpc(ctx, protocol.MethodChannelsRemoteStatus, nil, &remoteMap); err == nil && len(remoteMap) > 0 {
 			hosts := make([]daemonRemoteHostStatus, 0, len(remoteMap))

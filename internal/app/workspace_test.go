@@ -5,8 +5,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/codebay-labs/codebay-go/internal/gitread"
 	"github.com/codebay-labs/codebay-go/internal/projects"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -99,7 +99,7 @@ func TestProjectSwitchDropsAnotherProjectsPatch(t *testing.T) {
 		diffTitle:   "x.go",
 		diffPending: true,
 		diffStage: &diffStageContext{project: projects.Project{ID: "q", Path: "/repo/q"},
-			change: gitread.FileChange{Path: "x.go"}},
+			change: protocol.GitFileChange{Path: "x.go"}},
 	}
 	a.captureWorkspace("p")
 	if got := a.workspaces["p"].Diff; got != "" {

@@ -107,7 +107,7 @@ func TestMemberAvatarSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	key, err := readMemberPhoto(f.Name())
+	key, err := (&App{}).readMemberPhoto(f.Name())
 	if err != nil {
 		t.Fatal(err)
 	}

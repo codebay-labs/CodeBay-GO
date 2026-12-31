@@ -546,6 +546,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return bilicontext.MirrorConfigFromValues(doc.Values)
 	})
+	h.rpc.RegisterWithMeta(protocol.MethodBiliTurns, rpc.LocalOnlyMeta(false, true), h.agents.BiliTurns)
 	h.rpc.RegisterWithMeta(protocol.MethodBiliStatus, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.BiliStatus)
 	h.rpc.RegisterWithMeta(protocol.MethodBiliInstall, rpc.LocalOnlyMeta(true, false), h.agents.BiliInstall)
 	h.rpc.RegisterWithMeta(channelmcp.Method, rpc.LocalOnlyMeta(true, false), h.agents.MCP.Exchange)
@@ -594,6 +595,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.RegisterWithMeta(protocol.MethodAgentTurnDiff, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.TurnDiff)
 
 	filesAPI := filesapi.New(files.New())
+	filesapi.RegisterDesktop(h.rpc)
 	h.rpc.RegisterWithMeta(protocol.MethodFilesList, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.List)
 	h.rpc.RegisterWithMeta(protocol.MethodFilesListDir, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.ListDir)
 	h.rpc.RegisterWithMeta(protocol.MethodFilesSearch, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead).HostRouted(), filesAPI.Search)

@@ -3,8 +3,8 @@ package app
 import (
 	"context"
 	"errors"
-	"io"
-	"os"
+	"github.com/codebay-labs/codebay-go/internal/paths"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -170,7 +170,7 @@ func (a *App) downloadEntry(project projects.Project, rel string) {
 		}
 		if project.Remote == "" {
 			local := filepath.Join(project.Path, filepath.FromSlash(rel))
-			err = copyLocalFile(local, saved)
+			err = a.copyLocalFile(context.Background(), local, saved)
 			a.post(func() {
 				if err != nil {
 					a.dockFinish(t("下载失败：", "Could not download it: ")+err.Error(), true)
@@ -190,7 +190,7 @@ func (a *App) downloadEntry(project projects.Project, rel string) {
 			close(started)
 		})
 		<-started
-		err = scpFetchFile(ctx, project.Remote, filepath.Join(project.Path, filepath.FromSlash(rel)), saved)
+		err = a.scpFetchFile(ctx, project.Remote, path.Join(strings.TrimRight(project.Path, "/"), rel), saved)
 		status := bgTaskDone
 		summary, errText := "", ""
 		switch {
@@ -214,25 +214,8 @@ func (a *App) downloadEntry(project projects.Project, rel string) {
 	}()
 }
 
-func copyLocalFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	info, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
+func (a *App) copyLocalFile(ctx context.Context, src, dst string) error {
+	return a.daemonCall(ctx, protocol.MethodFilesCopyLocal, map[string]string{"from": src, "to": dst}, nil)
 }
 
 // openEntryExternal hands one file to the OS default app; a remote file is
@@ -347,17 +330,17 @@ func (a *App) pasteEntry(project projects.Project, dir string) {
 func (a *App) pasteOSFiles(project projects.Project, dir string, paths []string) {
 	a.fileOp(project, t("粘贴失败：", "Could not paste it: "), t("已粘贴到 ", "Pasted into ")+dirOrRoot(dir), func(ctx context.Context, svc fileService) error {
 		for _, src := range paths {
-			info, err := os.Stat(src)
+			info, err := a.localInfo(src)
 			if err != nil {
 				return err
 			}
-			if project.Remote != "" && info.IsDir() {
+			if project.Remote != "" && info.Dir {
 				return errors.New(t("远程项目暂不支持粘贴文件夹。", "Pasting folders into a remote project is not supported yet."))
 			}
 			base := filepath.Base(src)
 			names := []string{base}
 			for n := 1; n <= 100; n++ {
-				names = append(names, copyName(base, info.IsDir(), n))
+				names = append(names, copyName(base, info.Dir, n))
 			}
 			to := ""
 			for _, name := range names {
@@ -377,23 +360,13 @@ func (a *App) pasteOSFiles(project projects.Project, dir string, paths []string)
 				if err := svc.Mkdir(ctx, project.Path, dir); err != nil {
 					return err
 				}
-				if err := scpRemoteFile(ctx, project.Remote, src, filepath.Join(project.Path, filepath.FromSlash(to))); err != nil {
+				if err := a.scpRemoteFile(ctx, project.Remote, src, path.Join(strings.TrimRight(project.Path, "/"), to)); err != nil {
 					return err
 				}
 				continue
 			}
 			target := filepath.Join(project.Path, filepath.FromSlash(to))
-			if info.IsDir() {
-				if err := os.CopyFS(target, os.DirFS(src)); err != nil {
-					return err
-				}
-				continue
-			}
-			data, err := os.ReadFile(src)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(target, data, info.Mode().Perm()); err != nil {
+			if err := a.copyLocalFile(ctx, src, target); err != nil {
 				return err
 			}
 		}
@@ -419,3 +392,20 @@ func dirOrRoot(dir string) string {
 // openExternalAvailable reports whether this OS can hand a file to its default
 // app: the menu offers it only where "open" exists.
 func openExternalAvailable() bool { return runtime.GOOS == "darwin" }
+
+// remoteStagingPath is where a downloaded remote file lands locally: a
+// per-project mirror of the remote relative path.
+func (a *App) remoteStagingPath(p projects.Project, rel string) string {
+	return filepath.Join(paths.DataDir(), "remote-files", p.ID, filepath.FromSlash(rel))
+}
+
+// fetchRemoteToStaging copies one remote file down beside the app's data, so
+// the clipboard, an external app or a save dialog can hold a real local file.
+func (a *App) fetchRemoteToStaging(ctx context.Context, p projects.Project, rel string) (string, error) {
+	local := a.remoteStagingPath(p, rel)
+	remote := path.Join(strings.TrimRight(p.Path, "/"), rel)
+	if err := a.scpFetchFile(ctx, p.Remote, remote, local); err != nil {
+		return "", err
+	}
+	return local, nil
+}

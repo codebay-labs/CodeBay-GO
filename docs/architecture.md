@@ -12,10 +12,12 @@ URL scheme（`codebay-go://`）、数据目录与 daemon socket，互不读写�
 
 ```sh
 make run        # 起应用（先编到 .build-helpers/codebay，再运行它）
-make test       # 全部测试
 make build      # 打包当前平台到 build/<os>-<arch>/，窗口与 daemon 同一个二进制
 make render     # 无窗口渲染截图到 /tmp/codebay-go-*.png
 ```
+
+测试按改动面定向跑（例如 `GOTOOLCHAIN=auto go test ./internal/daemoncmd ./internal/hostrouter -count=1`），
+不要日常跑 `make test` / `go test ./...` / 全量 `go test ./internal/app` / 全量 `make render`，规则见 [AGENTS.md](../AGENTS.md)。
 
 没有 make 时等价于：`export GOTOOLCHAIN=auto; MYGO_GHOSTTY_VT=/path/libghostty-vt.dylib go build -o .build-helpers/codebay ./cmd/codebay && .build-helpers/codebay`。
 要编到一个**稳定路径**再跑：daemon 是同一个二进制加 `--daemon` 起的独立进程，`go run`
@@ -38,31 +40,62 @@ make build              # = go tool mygo build
 ## 架构
 
 ```
-cmd/codebay        应用入口（mygo.App、窗口、Attach；--daemon 分流到 daemoncmd）
-internal/daemoncmd 后台服务（PTY 与会话存活跨应用退出）
-internal/app       状态 + 视图 + 会话注册（单包，按文件分面）
-internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,...}
-                   复用 Go 核心
+cmd/codebay              桌面入口（mygo.App，`--daemon` 分流到 daemoncmd）
+cmd/codebayd             远端/独立 daemon 小二进制（`--daemon-stdio`、`--vfs-agent` 等）
+internal/daemoncmd       daemon：RPC 注册与元数据、事件总线、Auth/HostRoute/幂等中间件、各域服务装配
+internal/{protocol,rpc,client}
+                         跨端契约（DTO/错误码/事件/OpenRPC）、注册表与中间件、桌面/远端/Android SDK
+internal/{hostrouter,lspapi,vfsapi,channelsapi,channels,chatbridge,gitapi,gitwriteapi,filesapi,acpservice,quota,ai,...}
+                         仅 daemon 侧的业务域与执行器
+internal/app             薄 UI：状态 + 视图 + RPC 客户端（不直连 DB/进程/SSH）
 ```
 
+- **Daemon 是唯一业务核心**：数据操作、文件读写、Git、终端/ACP 会话、语言服务器、配额与缓存、频道与配对
+  全部由 daemon 提供；本机与 SSH 远端执行同一套 RPC 与领域实现。App 只保存界面状态、订阅事件并调用 RPC，
+  不直接打开 SQLite / Store / Hub，不起 SSH / PTY / LSP 进程，不直接读写项目业务文件；daemon 不可用时
+  fail-closed 并展示诊断与修复入口，不回退本地直连（见 [daemon-core-architecture.md](plans/daemon-core-architecture.md)）。
+- **鉴权与权限模型**：每个请求在进入 handler 前由 `rpc.AuthMiddleware` 校验 `protocol.CallerContext`。
+  本机桌面经 Unix Socket 为 `local-ipc`；远端隧道经 `--daemon-stdio` 在远端亦为 `local-ipc`；手机配对设备
+  经 `/v2/rpc` 为 `paired-device`，只允许已授予的 Scope（默认 7 项只读/聊天 Scope，`local-admin` 永不可授予）。
+  配对管理、Daemon 运维、凭据与本机配置为 `LocalOnly`，非本机一律 `local_only`；缺 Scope 或 `scope_rev` 过期返
+  `forbidden_scope`。`chat.pair.scopes.{get,set}` 修改权限时原子递增 `scope_rev`、立即断开存量连接并广播
+  `auth.scope_revoked`。聊天触发 Agent 执行也继承调用方约束（受限设备压制 `AutoApprove` 并叠加 `TurnPolicies`，
+  MCP 写操作按 Scope 拦截），防止经聊天通道间接绕过授权。
+- **方法元数据与路由**：所有 RPC 用 `RegisterWithMeta` 显式声明 `RequiredScopes` / `LocalOnly` / `Public` /
+  `Mutating` / `Idempotent` / `HostRoutable`，`newHandler` 末尾 `ValidateAllMeta()` 校验，未声明方法默认拒绝。
+  中间件顺序固定为 `Auth → HostRoute → Idempotency`：只有 `HostRoutable` 方法由 `HostRouteMiddleware` 剥离
+  `params.host` 并转发到远端 daemon（空 = 本机）；自行解释 `host` 的方法（如 `quota.snapshot`、`agent.options`）
+  不标 `HostRoutable`。断连/远端不可达统一映射 `host_unavailable`。写请求可带 `idempotency_key` 做重放保护；
+  IPC 帧有 4 MiB 上限，桌面列表按帧预算分页裁剪（不改库内数据）。
+- **HostRouter**：`internal/hostrouter` 统一管理本机与各 SSH 主机（配置于 `projectMachineHosts` /
+  `projectDisabledMachineHosts` / 项目远端 / 频道成员）的连接、远端 daemon 同步与安装、心跳与退避重连、
+  SSH 密码质询（keychain + askpass broker）与取消后不重弹、连接日志与进度事件，以及供 App 透明复用本地 IPC
+  会话语义的 stdio 隧道（每个本地连接新开 `--daemon-stdio`）。晚到回调按 `attempt` 过滤，`events.subscribe`
+  ACK 后再生效。`hosts.*` 管理 RPC 与 `host.status` / `host.progress` / `host.auth.*` / `host.log` 事件均仅本机可见。
+- **语言服务器与 VFS**：LSP 进程由 daemon 按 `(host, spec, root)` 共享管理，App 经 29 个 `lsp.*` RPC 与
+  `lsp.diagnostics/status/install` 事件工作（远端事件由 HostRouter 带 `payload.host` 转发）；模型/探活/安装/
+  崩溃重启/空闲回收均不依赖某个窗口。远端共享目录挂载（VFS）同样由 daemon `vfs.*` 管理，App 只跟踪
+  `vfs.status.changed` 快照。
 - **终端**：每个标签一个 `terminal.Terminal`。本地模式由插件创建 PTY（Windows 走 ConPTY）；
   有 daemon 时程序在 daemon 里跑，界面用同一套 `terminal.Terminal` 做显示端
   （`Options.Conn` 喂 daemon 的字节流、输入与尺寸转回去），所以标题解析、搜索、选区都不变。
 - **会话**：socket 是本应用自己的（macOS `~/Library/Caches/com.codebay.go/daemon.sock`），
   不会连旧版 app 的 daemon；启动时连它，没有就用自身二进制加 `--daemon` 起一个独立进程，
-  起不来就退回本地进程。daemon 在时，退出可以「保留会话」，下次启动按
+  失败时展示诊断与一键修复入口（不再退回本地直读）。退出可以「保留会话」，下次启动按
   `terminal-tabs.json` 里的 daemon 会话 id 直接 attach 回原屏。旧版 daemon 只做存在性检测与
   提示（共享数据文件时提醒你），不参与任何连接。
-- **手机扫码配对**：仅本机 App 管理的本机 daemon（`cmd/codebay --daemon`）可启动 daemon 内置的
-  Tailscale HTTP 配对与群聊桥接服务；主 App 经本地 IPC 的 `chat.pair.{start,snapshot,refresh,stop}`
-  控制，默认端口 8787；可选的回环 TCP/WebSocket 监听即使通过普通认证也拒绝这四个 RPC，
-  只有本地 IPC 能管理配对或读取二维码。远端 SSH daemon、stdio daemon 和独立 `codebayd`
-  不启动该监听。停止配对、`Serve` 异常退出或 daemon 退出都会撤销未使用配对码并关闭 listener，
+- **手机配对与跨端**：仅本机 App 管理的本机 daemon（`cmd/codebay --daemon`）可启动配对与群聊桥接服务；
+  主 App 经本地 IPC 的 `chat.pair.{start,snapshot,refresh,stop,scopes.get,scopes.set}` 控制，默认端口 8787。
+  移动端通过 `/v2/rpc`（WebSocket JSON-RPC）与 `/v2/blob`（HTTP 二进制）访问，只接受已配对设备令牌与设备级
+  Scope；回环 TCP/WebSocket 监听即使通过普通认证也拒绝配对管理类 RPC。远端 SSH daemon、stdio daemon 和
+  独立 `codebayd` 不启动该监听。停止配对、`Serve` 异常退出或 daemon 退出都会撤销未使用配对码并关闭 listener，
   daemon 退出还会清空内存会话令牌。协议与安全细节见 [chatbridge.md](chatbridge.md)。
-- **数据**：文件格式与旧版一致（`settings.json` / `projects.json` / `session-index.sqlite` /
-  `terminal-tabs.json`），但落在本应用自己的目录：macOS `~/Library/Application Support/CodeBay Go`、
-  Linux `~/.local/share/codebay-go`、Windows `%LOCALAPPDATA%\CodeBayGo`，单写者
-  （`internal/paths`）。首次启动是空的，项目需要重新添加。
+- **数据单源**：daemon 唯一拥有全部持久化数据（`settings.json` / `projects.json` / `terminal-tabs.json` /
+  `diff-notes.json` / `workspace.json` / `session-index.sqlite` / `channels.sqlite` / `remote-cache.sqlite`
+  （配额快照、Agent catalog 与缓存）/ 配对文件 / 幂等记录），落在本应用目录：macOS
+  `~/Library/Application Support/CodeBay Go`、Linux `~/.local/share/codebay-go`、Windows
+  `%LOCALAPPDATA%\CodeBayGo`（runtime 与 socket 在 `internal/paths` 的缓存目录）。App 只持有界面缓存，经 RPC
+  读写、经事件失效并靠快照对账；首次启动是空的，项目需要重新添加。
 
 ## 目录
 
@@ -82,6 +115,11 @@ internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,
 | `floating.go` / `floating_model.go` | ⌥Space 悬浮窗：自己的项目/标签/抽屉/composer + 全局热键 |
 | `mirror.go` | 同一会话的第二视图（悬浮窗用） |
 | `daemon_client.go` / `daemon_transport.go` | daemon 客户端与显示端适配（spawn/attach/input/resize/ACK） |
+| `remote_events.go` | HostRouter 事件镜像：连接进度、密码质询、日志与失败状态 |
+| `files_service.go` | 项目文件服务适配：本机/远端统一走 `files.*` RPC |
+| `git_gateway.go` / `git_remote.go` | Git 客户端：统一走 daemon `git.*` / `branches.*` / `workspaces.*` RPC（带 `host`） |
+| `lsp_gateway.go` / `lsp_events.go` | LSP 客户端与事件镜像：走 daemon `lsp.*` RPC 与 `lsp.*` 事件 |
+| `vfs.go` | 远端共享目录挂载的薄客户端（`vfs.*` RPC + `vfs.status.changed`） |
 | `i18n.go` | 中英文案（`t(中, 英)`）与语言解析 |
 | `plugins.go` | `.codebayagent` 解析、7 项校验、粘贴/文件/https 导入 |
 | `worktrees.go` / `branches.go` | 工作树与工作树组增删清理、分支面板与两阶段确认 |
@@ -91,10 +129,13 @@ internal/{launch,agents*,git*,projects,tabs,settings,indexdb,files,ai,attention,
 ## 验证
 
 ```sh
-go build ./... && go vet ./...
-MYGO_GHOSTTY_VT=... go test ./internal/app   # 含真 shell 会话、设置、面板、平台用例
-go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自查
+GOTOOLCHAIN=auto go build ./... && GOTOOLCHAIN=auto go vet ./...
+GOTOOLCHAIN=auto go test ./internal/daemoncmd ./internal/hostrouter ./internal/lspapi ./internal/vfsapi -count=1
+GOTOOLCHAIN=auto go test ./internal/app -run 'TestArchGuard|TestChannelsDaemonGateway' -count=1  # 按改动面选前缀
+make build                                     # 更新 build/<os>-<arch>/
 ```
+
+跨平台门禁：Linux/Windows 跑 `CGO_ENABLED=0 go build ./... && go vet ./...`。日常禁止全量单测与全量渲染截图。
 
 ## 已有
 
@@ -138,7 +179,7 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
   环境回退到 pip 的 pylsp），装完自动重新加载，之后也可从状态栏「安装」按钮重试；Swift、Dart、clangd 这类
   没有一条包管理器命令的，弹窗给出可复制的安装方法（xcode-select --install 等）；跳转到项目外（GOROOT、node_modules 等）以只读标签打开，
   只读标签复用项目正在跑的语言服务，可继续 ⌘点击往下跳（不另起服务器），确实不能跳时状态栏写明原因；
-  一个目录里装了多个项目时（比如 base/zhike/keban-pro 各有一份 go.mod），每个项目按自己的 go.mod、
+  一个目录里装了多个项目时（比如 base/api/app 各有一份 go.mod），每个项目按自己的 go.mod、
   tsconfig.json、Cargo.toml 上下起自己的服务器，多模块仓库里的 `go.work` 算作一个；状态栏的「● gopls +N」
   点开是语言服务器卡片：每个服务器一行，名字、状态、语言与所属项目，行尾 ↻ 重启这一个、⚙ 进「语言服务」设置；
   状态栏「配置」直达设置「语言服务」页：开关语言服务、看每个内置服务器装没装并一键安装、复制装不了的命令，
@@ -160,12 +201,19 @@ go run ./cmd/render                           # 渲染 /tmp/codebay-go-*.png 自
 - 首次启动自动启用已安装的 Agent（`agentSetupOffered` 记录后不再改），主窗口与悬浮窗的 composer 都只列已启用的
 - Agent 解析会搜 fnm/nvm 的 node-versions 安装目录，pi 这类装在版本管理器里的命令不依赖某个 shell 的临时 PATH
 - 单实例锁；GitHub Actions 三平台构建 + app 测试
-- SSH 远程项目：本地窗口连服务器 daemon，经 SSH 端口转发走 WebSocket，首次连接自动安装 linux 组件；
-  终端、文件、git、Agent 都在服务器执行，Agent 的启用状态、路径、参数、自定义定义与启动命令解析也以服务器设置
-  为准（设置页显示「远端作用域」）；连接页实时显示进度与失败原因，完整记录写到 remote.log
+- SSH 远程项目：本地窗口经 Daemon `HostRouter` 连服务器 daemon（SSH master + 自动安装/同步 linux 组件 +
+  `--daemon-stdio` 隧道），终端、文件、Git、LSP、Agent 都在服务器执行，Agent 的启用状态、路径、参数、自定义定义
+  与启动命令解析也以服务器设置为准（设置页显示「远端作用域」）；连接页实时显示进度与密码质询，失败原因与连接
+  日志经 `hosts.*` RPC / `host.*` 事件提供
+- 语言服务器由 daemon 统一托管（多窗口/多端共享、崩溃重启、空闲回收、远端 `lsp.*` 事件带 host 转发），
+  文件与 VFS 挂载均经 daemon 管理，App 重启后无缝重接已有 LSP 会话
+- 跨端协议：`/v2/rpc`（WebSocket JSON-RPC）与 `/v2/blob`（HTTP 二进制），由 `docs/openrpc.json` 与 Android
+  `GeneratedRpc.kt` 定义；设备级 Scope 授权与即时撤销（`chat.pair.scopes.*`、`auth.scope_revoked`）
 
 ## 还没做
 
 - Windows/Linux 真机冒烟（CI 文件已写好，本机只验证了 macOS）。
 - macOS universal 包仍是单架构（按构建机），需要时补第二架构的主程序。
-- 浏览器客户端（WebSocket 传输已用于 SSH 远程，浏览器前端未接）。
+- 浏览器客户端（WebSocket 传输已用于移动端与跨端 RPC，浏览器前端未接）。
+- 部分纯 UI 辅助包仍留在 App 侧（频道/ACP 协议模型、bili/skills 探测等），`docs/plans/daemon-core-architecture.md`
+  的终态「App 仅保留 client/protocol/少量 UI 工具」还需后续阶段逐步收口，见 `internal/app/arch_guard_test.go` 的遗留清单。

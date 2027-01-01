@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -634,4 +635,289 @@ func TestMeshRejectsCallerChosenOwnerIdentity(t *testing.T) {
 	if owner, err := m.store.MeshOwner("ch-shared"); err != nil || owner != 1 {
 		t.Fatal(owner, err)
 	}
+}
+
+func TestMeshInitialHistoryWindowAndOldDependencyReactivation(t *testing.T) {
+	a, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ch, err := a.CreateChannel(Channel{Name: "legacy", ProjectKey: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := a.DefaultTopicID(ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	old := now.AddDate(0, 0, -30)
+	put := func(text string, at time.Time, trigger int64) Message {
+		t.Helper()
+		v, err := a.AppendMessage(Message{ChannelID: ch.ID, TopicID: topic, SenderType: SenderUser, Status: MessageDone, Text: text, CreatedAt: at, TriggerID: trigger})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	absent := put("old ordinary", old, 0)
+	oldDelete := put("old delete", old, 0)
+	futureRef := put("future thread root", old, 0)
+	futureWorkRef := put("future work reference", old, 0)
+	oldTrigger := put("old trigger", old, 0)
+	oldParent := put("old parent", old, 0)
+	oldKnow := put("old knowledge source", old, 0)
+	recent := put("within seven days", now.AddDate(0, 0, -3), oldTrigger.ID)
+	outside := put("outside seven days but inside custom 10", now.AddDate(0, 0, -8), 0)
+	thread, err := a.FindOrCreateMessageThread(ch.ID, oldParent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	know, err := a.AddKnowledge(KnowledgeItem{ChannelID: ch.ID, TopicID: topic, SourceMsgID: oldKnow.ID, Title: "retained", Content: "knowledge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Old archive payloads and old attachments stay local; active metadata is retained.
+	arcTopic, err := a.CreateTopic(Topic{ChannelID: ch.ID, Title: "archive"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.AppendMessage(Message{ChannelID: ch.ID, TopicID: arcTopic.ID, SenderType: SenderUser, Text: "old archive"}); err != nil {
+		t.Fatal(err)
+	}
+	arc, err := a.ArchiveAndClearTopic(ch.ID, arcTopic.ID, "archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.db.Exec("UPDATE channel_topic_archives SET created_at=? WHERE id=?", old.UnixMilli(), arc.ID); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("old body")
+	f := Artifact{Name: "legacy.txt", Digest: channelmcp.Hash(data), Kind: "file"}
+	if _, err = a.postShared(topic, Member{ChannelID: ch.ID}, WorkTurn{}, "", &f, data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.db.Exec("UPDATE channel_messages SET created_at=? WHERE id=?", old.UnixMilli(), f.Message); err != nil {
+		t.Fatal(err)
+	}
+	aa, err := a.EnableMesh("history", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openReplica := func(slot int) *MeshStore {
+		t.Helper()
+		s, err := Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		m, err := s.EnableMesh("history", slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	bb, cc := openReplica(2), openReplica(3)
+	meshSync(t, aa, bb)
+	meshSync(t, bb, cc)
+	for _, s := range []*Store{bb.store, cc.store} {
+		for _, v := range []Message{absent, oldDelete, futureRef, futureWorkRef, outside, {ID: f.Message}} {
+			if _, err = s.GetMessage(v.ID); err == nil {
+				t.Fatalf("old timeline row %d imported", v.ID)
+			}
+		}
+		for _, v := range []Message{recent, oldTrigger, oldParent, oldKnow} {
+			if _, err = s.GetMessage(v.ID); err != nil {
+				t.Fatalf("required message %d absent: %v", v.ID, err)
+			}
+		}
+		if _, err = s.GetTopic(thread.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.GetKnowledge(know.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.GetTopicArchive(arc.ID); err == nil {
+			t.Fatal("old archive imported")
+		}
+	}
+	for _, v := range []Message{absent, oldDelete, futureRef, futureWorkRef, outside, {ID: f.Message}} {
+		if _, err = a.GetMessage(v.ID); err != nil {
+			t.Fatalf("source history deleted: %v", err)
+		}
+	}
+	if _, err = a.GetTopicArchive(arc.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Old rows modified/deleted after enrollment are actual live mutations, not history.
+	absent.Text = "edited after joining"
+	if err = a.UpdateMessage(absent); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.DeleteMessage(oldDelete.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.postShared(topic, Member{ChannelID: ch.ID}, WorkTurn{Reference: futureWorkRef.ID}, "new decision", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	futureThread, err := a.FindOrCreateMessageThread(ch.ID, futureRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newData := []byte("new body")
+	next := Artifact{Name: f.Name, Digest: channelmcp.Hash(newData), Kind: f.Kind}
+	if _, err = a.postShared(topic, Member{ChannelID: ch.ID}, WorkTurn{}, "", &next, newData); err != nil {
+		t.Fatal(err)
+	}
+	if next.ID != f.ID || next.Version != 2 {
+		t.Fatalf("old artifact branch changed: %v %v", f, next)
+	}
+	meshSync(t, aa, bb)
+	meshSync(t, bb, cc)
+	meshSync(t, cc, aa)
+	for _, s := range []*Store{a, bb.store, cc.store} {
+		got, err := s.GetMessage(absent.ID)
+		if err != nil || got.Text != absent.Text {
+			t.Fatal(got, err)
+		}
+		if _, err = s.GetMessage(oldDelete.ID); err == nil {
+			t.Fatal("deleted old row")
+		}
+		if _, err = s.GetMessage(futureRef.ID); err != nil {
+			t.Fatal("old referenced root missing", err)
+		}
+		if _, err = s.GetMessage(futureWorkRef.ID); err != nil {
+			t.Fatal("old WorkTurn reference missing", err)
+		}
+		if _, err = s.GetTopic(futureThread.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, version := range []int{1, 2} {
+			_, body, err := s.Artifact(topic, f.ID, version)
+			want := data
+			if version == 2 {
+				want = newData
+			}
+			if err != nil || !bytes.Equal(body, want) {
+				t.Fatal(version, body, err)
+			}
+		}
+	}
+	if peerSeq, err := cc.Progress(); err != nil {
+		t.Fatal(err)
+	} else if ownerSeq, err := aa.Progress(); err != nil || !reflect.DeepEqual(peerSeq, ownerSeq) {
+		t.Fatal(peerSeq, ownerSeq, err)
+	}
+	// Reopening with a different history window cannot alter established IDs or logs.
+	before, err := aa.Progress()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.EnableMeshWithHistory("history", 1, 365); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := aa.Progress(); err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal(before, after, err)
+	}
+}
+
+func TestMeshHistoryWindowNeverRewritesEnrolledFullLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing-full.sqlite")
+	a, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := a.CreateChannel(Channel{Name: "legacy full", ProjectKey: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().AddDate(0, 0, -30)
+	old, err := a.AppendMessage(Message{ChannelID: ch.ID, SenderType: SenderUser, Text: "historical full log", CreatedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aa, err := a.EnableMeshWithHistory("existing", 1, 365)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the already released complete journal, which had no seed policy
+	// marker. Upgrading must preserve every sequence and its full payload.
+	if _, err = a.db.Exec("DELETE FROM mesh_seed_policy"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := aa.Page(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	aa, err = a.EnableMesh("existing", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := aa.Page(0)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("established journal changed", err)
+	}
+	b, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	bb, err := b.EnableMesh("existing", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Until an explicit frontier-aware bootstrap protocol is introduced, a new
+	// member of an already-full mesh receives the existing complete journal.
+	// Never silently omit entries in a per-origin sequence.
+	meshSync(t, aa, bb)
+	if got, err := b.GetMessage(old.ID); err != nil || got.Text != old.Text {
+		t.Fatal(got, err)
+	}
+	if aProgress, err := aa.Progress(); err != nil {
+		t.Fatal(err)
+	} else if bProgress, err := bb.Progress(); err != nil || !reflect.DeepEqual(aProgress, bProgress) {
+		t.Fatal(aProgress, bProgress, err)
+	}
+}
+
+func TestMeshCustomHistoryWindow(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ch, err := s.CreateChannel(Channel{Name: "custom window", ProjectKey: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.AppendMessage(Message{ChannelID: ch.ID, SenderType: SenderUser, Text: "eight days", CreatedAt: time.Now().AddDate(0, 0, -8)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.EnableMeshWithHistory("custom", 1, 0); err == nil {
+		t.Fatal("invalid history days accepted")
+	}
+	m, err := s.EnableMeshWithHistory("custom", 1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := m.Page(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range p.Events {
+		if e.Table == "channel_messages" && e.Key == fmt.Sprint(old.ID) {
+			return
+		}
+	}
+	t.Fatal("custom history window ignored")
 }

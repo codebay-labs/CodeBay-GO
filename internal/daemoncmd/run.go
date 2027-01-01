@@ -449,6 +449,39 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	verifyAPI := verifyapi.New()
 	h.rpc.RegisterWithMeta(protocol.MethodVerifyRun, rpc.ScopedMeta(true, true, protocol.ScopeTerminalUse), verifyAPI.Run)
 
+	// The temporary audit baseline must never be returned through a public RPC.
+	audit := snapshot.DefaultAuditor
+	h.rpc.RegisterWithMeta("snapshot.audit.begin", rpc.LocalOnlyMeta(false, true), func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Directory string `json:"directory"`
+			Tree      string `json:"tree"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		id, err := audit.BeginTree(ctx, p.Directory, p.Tree)
+		return map[string]string{"id": id}, err
+	})
+	h.rpc.RegisterWithMeta("snapshot.audit.finish", rpc.LocalOnlyMeta(false, true), func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID   string `json:"id"`
+			Tree string `json:"tree"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return audit.FinishTree(ctx, p.ID, p.Tree), nil
+	})
+	h.rpc.RegisterWithMeta("snapshot.audit.discard", rpc.LocalOnlyMeta(false, true), func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		audit.Discard(p.ID)
+		return map[string]bool{"ok": true}, nil
+	})
 	h.rpc.RegisterWithMeta(protocol.MethodSnapshotCapture, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Directory string `json:"directory"`

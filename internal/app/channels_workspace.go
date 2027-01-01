@@ -28,7 +28,7 @@ func (a *App) loadTopicWork(id string) {
 	}
 	w := bundle.Workspace
 	if a.channels.dock.topicID != id {
-		a.channels.dock = channelDockState{topicID: id}
+		a.channels.dock.resetTopic(id, a.channels.activeID)
 	}
 	a.channels.dock.work = w
 	if a.channels.pendingByTopic == nil {
@@ -217,21 +217,13 @@ type channelDockTab struct {
 	showCount, alertDot bool
 }
 
-func (a *App) channelWorkspaceTabs() {
-	st := &a.channels.dock
-
-	turns := workspaceTurnCount(st.work)
-	pendingCount := len(workspacePendingNotes(st.work))
-	a.channelDockTabs("work", st.workTab, []channelDockTab{
-		{"sparkles", t("任务", "Tasks"), 0, false, pendingCount > 0},
-		{"folder", t("文件", "Files"), len(st.artifacts), len(st.artifacts) > 0, false},
-		{"list", t("历史", "History"), turns, turns > 0, false},
-	}, func(idx int) { st.workTab = idx })
-}
-
 func (a *App) channelDockTabs(key string, selected int, tabs []channelDockTab, selectTab func(int)) {
 	p := a.palette
-	ui.Row().Key(key+"-tabs").Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(18), style.Padding(0, 14)).Children(func() {
+	gap := float32(18)
+	if key == "topic" {
+		gap = 8
+	}
+	ui.Row().Key(key+"-tabs").Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(gap), style.Padding(0, 10)).Children(func() {
 		for i, item := range tabs {
 			idx := i
 			label := item.label
@@ -247,7 +239,9 @@ func (a *App) channelDockTabs(key string, selected int, tabs []channelDockTab, s
 			}
 			tab.Children(func() {
 				ui.Row().Style(style.Height(36), style.Align(style.Center), style.Gap(5)).Children(func() {
-					ui.Icon(Chrome(item.icon)).Style(style.Width(14), style.Height(14), style.TextColor(color), style.NoShrink(true))
+					if key != "topic" || a.resolvedDockWidth() >= 270 {
+						ui.Icon(Chrome(item.icon)).Style(style.Width(14), style.Height(14), style.TextColor(color), style.NoShrink(true))
+					}
 					ui.Text(label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(color), style.SingleLine(true))
 					if item.alertDot {
 						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.NoShrink(true), style.Background(p.Amber))
@@ -659,6 +653,7 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 		return
 	}
 	gw := a.channelGW()
+	channelID := a.deliverableChannelForTopic(topic)
 	defaultPath := defaultSavePath(f.Name)
 	go func() {
 		defer a.artifactSaveBusy.Store(false)
@@ -670,7 +665,11 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 		})
 		if err == nil && dest != "" {
 			var data []byte
-			_, data, err = gw.Artifact(topic, f.ID, f.Version)
+			if f.SourceOnly || f.Size > 2*1024*1024 {
+				_, data, err = gw.readDeliverableArtifact(channelID, topic, f)
+			} else {
+				_, data, err = gw.Artifact(topic, f.ID, f.Version)
+			}
 			if err == nil {
 				err = a.writeBytes(context.Background(), "", dest, data)
 			}
@@ -686,12 +685,23 @@ func (a *App) saveTopicArtifact(topic string, f channels.Artifact) {
 }
 
 func (a *App) openTopicArtifactExternal(topic string, f channels.Artifact) {
+	if isDeliverableHTML(f) {
+		a.openDeliverableHTML(topic, f)
+		return
+	}
 	if !a.channelStoreReady() {
 		return
 	}
 	gw := a.channelGW()
+	channelID := a.deliverableChannelForTopic(topic)
 	go func() {
-		_, data, err := gw.Artifact(topic, f.ID, f.Version)
+		var data []byte
+		var err error
+		if f.SourceOnly || f.Size > 2*1024*1024 {
+			_, data, err = gw.readDeliverableArtifact(channelID, topic, f)
+		} else {
+			_, data, err = gw.Artifact(topic, f.ID, f.Version)
+		}
 		if err != nil {
 			a.post(func() { a.err = err.Error() })
 			return
@@ -751,6 +761,8 @@ func (d *channelDockState) resetFilePreview() {
 		d.previewLink.cancel()
 	}
 	d.previewLink = nil
+	d.previewLoading = false
+	d.previewToken = nil
 	d.previewText = ""
 	d.previewTruncated = false
 	d.previewImageSrc = nil
@@ -762,6 +774,10 @@ func (d *channelDockState) resetFilePreview() {
 }
 
 func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
+	if f.SourceOnly || f.Size > 2*1024*1024 {
+		a.openDeliverableArtifact(topicID, f)
+		return
+	}
 	if a.channels == nil {
 		return
 	}
@@ -772,8 +788,41 @@ func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
 	d.previewOpen = true
 
 	file, data, err := a.channelGW().Artifact(topicID, f.ID, f.Version)
+	a.applyArtifactPreview(d, file, data, err)
+}
+
+// The deliverable view may read a large or source-only artifact on demand.
+// Keep that potentially remote operation off the UI thread.
+func (a *App) openDeliverableArtifact(topicID string, f channels.Artifact) {
+	if a.channels == nil {
+		return
+	}
+	d := &a.channels.dock
+	d.resetFilePreview()
+	token := &struct{ nonce byte }{1}
+	d.previewToken = token
+	d.previewTopic, d.previewArtifact, d.previewOpen, d.previewLoading = topicID, f, true, true
+	gw := a.channelGW()
+	channelID := a.deliverableChannelForTopic(topicID)
+	a.notifyChannelsUI()
+	go func() {
+		meta, data, err := gw.readDeliverableArtifact(channelID, topicID, f)
+		if err == nil && (meta.ID != f.ID || meta.Version != f.Version || (f.Digest != "" && meta.Digest != f.Digest)) {
+			err = fmt.Errorf("artifact version mismatch")
+		}
+		a.post(func() {
+			if a.channels == nil || a.channels.dock.previewToken != token {
+				return
+			}
+			d.previewLoading = false
+			a.applyArtifactPreview(d, meta, data, err)
+		})
+	}()
+}
+
+func (a *App) applyArtifactPreview(d *channelDockState, file channels.Artifact, data []byte, err error) {
 	if err != nil {
-		d.previewErr = err.Error()
+		d.previewErr = deliverableReadError(err)
 		a.notifyChannelsUI()
 		return
 	}
@@ -826,7 +875,7 @@ func (a *App) channelArtifactPreviewModal() {
 	d := &a.channels.dock
 	f := d.previewArtifact
 	link := d.previewLink
-	loading := link != nil && link.loading
+	loading := d.previewLoading || (link != nil && link.loading)
 	topicID := d.previewTopic
 	modalW := dialogWidth(780, 96)
 	bodyH := dialogHeight(520, 220)
@@ -859,6 +908,13 @@ func (a *App) channelArtifactPreviewModal() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 				// Header bar.
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					if link != nil && !loading && d.previewErr == "" {
+						if link.Source == "deliverable" {
+							pillText, pillTint = t("成果快照", "Deliverable snapshot"), p.Green
+						} else {
+							pillText, pillTint = t("实时文件", "Live file"), p.Amber
+						}
+					}
 					a.workKindBadge(pillText, pillTint)
 					ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(2)).Children(func() {
 						ui.Text(f.Name).Style(panelTitle(p.Ink), style.SingleLine(true), style.Ellipsis("…")).Tooltip(f.Name)
@@ -869,7 +925,9 @@ func (a *App) channelArtifactPreviewModal() {
 								meta = fmt.Sprintf("#%d", f.Message)
 							} else if link.StartLine > 0 {
 								meta += channelPreviewLineLabel(link)
-
+							}
+							if link.Source == "deliverable" && len(link.Digest) >= 12 {
+								meta += " · SHA-256 " + link.Digest[:12]
 							}
 						}
 						if link == nil && !d.previewTruncated && d.previewText != "" {
@@ -900,7 +958,7 @@ func (a *App) channelArtifactPreviewModal() {
 							c.AddToast(ui.Toast{ID: "artifact-copy", Title: t("已复制内容", "Copied"), Type: "success"})
 						})
 					}
-					if link == nil && d.previewErr == "" {
+					if link == nil && !loading && d.previewErr == "" {
 						a.workGhostAction("art-prev-open", "folder-open", t("用系统打开", "Open externally"), "", false, func() {
 							a.openTopicArtifactExternal(topicID, f)
 						})

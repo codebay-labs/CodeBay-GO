@@ -286,6 +286,8 @@ func (h *Hub) rewindTopic(ch Channel, msg Message, edit EditRequest) error {
 		key := SessionKey(ch.ID, topic, m.ID)
 		live := h.live[key]
 		stopStreamFlushLocked(live)
+		h.markStageCancelledLocked(live)
+		h.abandonTurnAuditLocked(live)
 		h.releaseMemberWorkspaceLocked(live)
 		h.live[key] = &memberLive{state: MemberIdle, mcpAttached: true, rewound: true}
 	}

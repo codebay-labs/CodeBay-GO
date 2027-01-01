@@ -171,7 +171,7 @@ class ChatRepository private constructor(
     fun routeStatus(): RouteStatus = synchronized(lock) {
         RouteStatus(
             mode, reason, meshSize, if (meshSize > 0) primary?.address.orEmpty() else "",
-            meshVersion?.online ?: 0, meshVersion?.copies ?: 0,
+            meshVersion?.online ?: 0, meshVersion?.copies ?: 0, meshVersion?.historySince ?: 0,
         )
     }
 
@@ -188,7 +188,7 @@ class ChatRepository private constructor(
         for (root in roots) {
             val source = known.first { it.token == root.credential().second }
             val candidate = try {
-                client.call(root, "mesh", emptyMap()) as? JValue.Obj ?: continue
+                client.call(root, "mesh", mapOf("history_window" to "1")) as? JValue.Obj ?: continue
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -315,6 +315,7 @@ class ChatRepository private constructor(
                 }
             }
         }
+        if (((args["_origin_node"] as? Number)?.toLong() ?: 0L) > 0L) throw OriginUnavailableException()
         val directBridge = snapshot.direct
         if (snapshot.mode == RouteMode.LanDirect && directBridge != null) {
             try {
@@ -787,7 +788,7 @@ class ChatRepository private constructor(
     }
 
     internal companion object {
-        val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair", "hide_channel", "topic_status") +
+        val WRITE_ACTIONS = setOf("send", "create", "dm", "unpair", "hide_channel", "topic_status", "deliverable_milestone") +
             MemberBridgeActions.WRITE_ACTIONS +
             RuntimeBridgeActions.WRITE_ACTIONS +
             WorkspaceManageBridgeActions.WRITE_ACTIONS +

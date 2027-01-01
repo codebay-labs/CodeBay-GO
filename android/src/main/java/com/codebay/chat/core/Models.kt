@@ -165,4 +165,7 @@ data class FilePreviewDto(
     val data: String = "",
     val width: Int = 0,
     val height: Int = 0,
+    val immutable: Boolean = false,
+    val source: String = "",
+    val digest: String = "",
 )

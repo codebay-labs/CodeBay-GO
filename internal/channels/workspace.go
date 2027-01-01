@@ -38,7 +38,7 @@ func initWorkspace(db *sql.DB) error {
 			return err
 		}
 	}
-	_, err = tx.Exec(artifactSchema + `
+	_, err = tx.Exec(artifactSchema + deliverableSchema + `
  CREATE TABLE IF NOT EXISTS channel_publications(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL,
  message INTEGER NOT NULL UNIQUE REFERENCES channel_messages(id) ON DELETE CASCADE);
@@ -52,6 +52,22 @@ func initWorkspace(db *sql.DB) error {
  CREATE TABLE IF NOT EXISTS channel_workspace_version(version INTEGER PRIMARY KEY);
  `)
 	if err != nil {
+		return err
+	}
+	// New large artifacts use local-only immutable bodies. Existing historical
+	// artifacts retain the original replicated bytes and schema defaults.
+	for _, col := range []struct{ name, decl string }{{"source_only", "INTEGER NOT NULL DEFAULT 0"}, {"source_node", "INTEGER NOT NULL DEFAULT 0"}, {"body_size", "INTEGER NOT NULL DEFAULT 0"}} {
+		var exists bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('channel_artifacts') WHERE name=?)", col.name).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err = tx.Exec("ALTER TABLE channel_artifacts ADD COLUMN " + col.name + " " + col.decl); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err = tx.Exec("CREATE TABLE IF NOT EXISTS channel_artifact_local(message INTEGER PRIMARY KEY REFERENCES channel_artifacts(message) ON DELETE CASCADE,body BLOB NOT NULL)"); err != nil {
 		return err
 	}
 	// Backfill legacy turns only once. Never replay an old cursor across a reset.
@@ -81,6 +97,7 @@ type Note struct {
 }
 type Request struct{ Member, Text string }
 type WorkTurn struct {
+	PublicationTurn      int64            `json:",omitempty"`
 	DispatchMode         string           `json:",omitempty"`
 	Context              *acp.TurnContext `json:"context,omitempty"`
 	HandoffPlan          string           `json:",omitempty"`

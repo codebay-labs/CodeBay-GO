@@ -48,6 +48,16 @@ func (a *App) channelThreadDrawer(ch channels.Channel, threadTop channels.Topic)
 		})
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Hairline))
 
+		selected := 0
+		if a.deliverablesSelected() {
+			selected = 1
+		}
+		a.channelDockTabs("thread", selected, []channelDockTab{{icon: "channels", label: t("话题消息", "Thread messages")}, {icon: "deliverable", label: t("阶段成果", "Deliverables")}}, func(idx int) { a.toggleDeliverables(ch, threadTop, idx == 1) })
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Separator))
+		if selected == 1 {
+			a.channelDeliverablesPanel(ch, threadTop)
+			return
+		}
 		// Reactive message timeline inside the drawer.
 		ui.ScrollView().TrackScroll(a.scrollState("ch-thread-scroll:"+threadTop.ID)).Key("ch-thread-scroll:"+threadTop.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 12, 10, 12), s.Gap(10)).Children(func() {
 			channelRegion(a, func() uint64 { return st.revision }, func() {
@@ -273,6 +283,16 @@ func (a *App) channelDMDock(ch channels.Channel, top channels.Topic) {
 			a.dockCloseButton()
 		})
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(p.Hairline))
+		selected := 0
+		if a.deliverablesSelected() {
+			selected = 1
+		}
+		a.channelDockTabs("dm", selected, []channelDockTab{{icon: "sidebar", label: t("机器人信息", "Bot info")}, {icon: "deliverable", label: t("阶段成果", "Deliverables")}}, func(idx int) { a.toggleDeliverables(ch, top, idx == 1) })
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Separator))
+		if selected == 1 {
+			a.channelDeliverablesPanel(ch, top)
+			return
+		}
 		ui.ScrollView().TrackScroll(a.scrollState("ch-dm-dock-scroll:"+ch.ID)).Key("ch-dm-dock-scroll:"+ch.ID).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 14), s.Gap(12)).Children(func() {
 			channelRegion(a, func() uint64 { return st.revision }, func() {
 				curCh, curTop, ok := a.activeTopic()

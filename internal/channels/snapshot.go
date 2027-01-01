@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/codebay-labs/codebay-go/internal/snapshot"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -197,4 +199,204 @@ func (h *Hub) RevertSnapshot(ctx context.Context, messageID int64, toAfter bool)
 		return "", fmt.Errorf("snapshot for message %d has no target tree", messageID)
 	}
 	return snapper.Revert(ctx, snap.Remote, snap.WorkDir, target)
+}
+
+// WorkspaceAuditBackend adds scoped, immutable file evidence alongside legacy
+// Git-only rewind snapshots. Baselines stay on the execution node.
+type WorkspaceAuditBackend interface {
+	BeginWorkspaceAudit(context.Context, string, string, string) (string, error)
+	FinishWorkspaceAudit(context.Context, string, string, string) (snapshot.AuditResult, error)
+	DiscardWorkspaceAudit(context.Context, string, string)
+}
+type turnAudit struct {
+	backend                WorkspaceAuditBackend
+	token, attempt, remote string
+	deliverable            Deliverable
+	once, saveOnce         sync.Once
+	result                 snapshot.AuditResult
+}
+
+func (h *Hub) beginTurnAudit(ctx context.Context, key, attempt string, msgID int64, channelID, topicID string, member Member, dir, tree string, stage stageRef) {
+	backend, ok := h.getSnapshotter().(WorkspaceAuditBackend)
+	if !ok {
+		backend = nil
+	}
+	t := &turnAudit{backend: backend, attempt: attempt, remote: member.Remote, deliverable: Deliverable{ID: deliverableDigest([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%s", channelID, topicID, msgID, attempt))), Kind: "turn", ChannelID: channelID, TopicID: topicID, MessageID: msgID, MemberID: member.ID, Author: member.Label(), Node: fmt.Sprint(h.store.meshNode.Load()), Host: member.Remote, AgentKind: member.AgentKind, Workdir: dir, CreatedAt: time.Now().UnixMilli(), Title: "Workspace changes", Status: "streaming", Coverage: "baseline_pending", Version: 1}}
+	if stage.request > 0 {
+		t.deliverable.RequestMessageID = stage.request
+		t.deliverable.StageID = stage.id()
+		t.deliverable.RequestCreatedAt = stage.created
+		t.deliverable.RequestTitle = stage.title
+	}
+	if dir != "" && backend != nil {
+		captureCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		t.token, _ = backend.BeginWorkspaceAudit(captureCtx, member.Remote, dir, tree)
+		cancel()
+	}
+	h.mu.Lock()
+	live := h.live[key]
+	if live == nil || live.attempt != attempt || live.activeMsgID != msgID {
+		h.mu.Unlock()
+		t.discard()
+		return
+	}
+	h.turnAuditMu.Lock()
+	if h.turnAudits == nil {
+		h.turnAudits = map[int64]*turnAudit{}
+	}
+	old := h.turnAudits[msgID]
+	h.turnAudits[msgID] = t
+	h.turnAuditMu.Unlock()
+	// Persist pending metadata before dispatch so crash recovery never fabricates a historical patch.
+	if err := h.store.PutDeliverable(t.deliverable, nil); err != nil {
+		t.deliverable.Version = 0
+	}
+	h.mu.Unlock()
+	if old != nil {
+		old.discard()
+	}
+}
+func (t *turnAudit) discard() {
+	if t.token != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		t.backend.DiscardWorkspaceAudit(ctx, t.remote, t.token)
+	}
+}
+func (h *Hub) captureTurnAudit(msgID int64, tree string) *turnAudit {
+	h.turnAuditMu.Lock()
+	t := h.turnAudits[msgID]
+	h.turnAuditMu.Unlock()
+	if t == nil {
+		return nil
+	}
+	t.capture(tree)
+	return t
+}
+func (t *turnAudit) capture(tree string) {
+	t.once.Do(func() {
+		t.result = snapshot.AuditResult{Coverage: "baseline_unavailable", Ambiguous: true}
+		if t.token == "" {
+			if t.deliverable.Workdir == "" {
+				t.result.Coverage = "not_applicable"
+			}
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		res, err := t.backend.FinishWorkspaceAudit(ctx, t.remote, t.token, tree)
+		if err == nil {
+			t.result = res
+		}
+	})
+}
+func (h *Hub) takeTurnAudit(msgID int64) *turnAudit {
+	h.turnAuditMu.Lock()
+	defer h.turnAuditMu.Unlock()
+	t := h.turnAudits[msgID]
+	delete(h.turnAudits, msgID)
+	return t
+}
+func (h *Hub) persistTurnAudit(msgID int64, t *turnAudit, status MessageStatus, tools []ToolSummary, partial bool, summary, group string) {
+	if t == nil {
+		return
+	}
+	h.turnAuditMu.Lock()
+	if h.turnAudits[msgID] == t {
+		delete(h.turnAudits, msgID)
+	}
+	h.turnAuditMu.Unlock()
+	t.saveOnce.Do(func() {
+		d := t.deliverable
+		d.Status = string(status)
+		d.Version++
+		d.Coverage = t.result.Coverage
+		if partial && strings.HasPrefix(d.Coverage, "complete") {
+			d.Coverage = "partial"
+		}
+		d.Summary = fmt.Sprintf("%d changed files observed", len(t.result.Changes))
+		if strings.TrimSpace(summary) != "" && snapshot.SafeAuditSummary(summary) {
+			d.Summary = brief(summary, 500)
+		}
+		if t.result.NestedObserved > 0 || t.result.NestedOmitted > 0 {
+			d.Summary += fmt.Sprintf(" · Nested repositories observed: %d; omitted: %d+", t.result.NestedObserved, t.result.NestedOmitted)
+		}
+		if group == "" {
+			group = t.attempt
+		}
+		d.Artifacts = h.store.turnDeliverableArtifacts(d.TopicID, d.MemberID, group)
+		attribution := "observed"
+		if partial || t.result.Ambiguous {
+			attribution = "unattributed"
+		}
+		for _, c := range t.result.Changes {
+			d.Changes = append(d.Changes, DeliverableChange{Path: c.Path, Operation: c.Operation, BeforeBlob: c.BeforeBlob, AfterBlob: c.AfterBlob, PatchBlob: c.PatchBlob, Added: c.Added, Removed: c.Removed, Attribution: attribution, BeforeSize: int(c.BeforeSize), AfterSize: int(c.AfterSize), BeforeDigest: c.BeforeDigest, AfterDigest: c.AfterDigest, OmissionReason: c.OmissionReason})
+		}
+		for _, tool := range tools {
+			if len(d.Tests) >= 16 {
+				break
+			}
+			cmd := strings.TrimSpace(tool.Command)
+			name := ""
+			for _, prefix := range []string{"go test", "pytest", "npm test", "pnpm test", "yarn test", "cargo test", "gradle test", "./gradlew test", "mvn test", "make test"} {
+				if cmd == prefix || strings.HasPrefix(cmd, prefix+" ") {
+					name = prefix
+					break
+				}
+			}
+			if name != "" {
+				status := "reported"
+				switch tool.Status {
+				case "completed", "failed", "cancelled", "running", "pending", "in_progress":
+					status = tool.Status
+				}
+				d.Tests = append(d.Tests, DeliverableTest{Name: name, Status: status})
+			}
+		}
+		if err := h.store.PutDeliverable(d, t.result.Blobs); err == nil {
+			h.notify(d.ChannelID, d.TopicID)
+		} else {
+			// A rejected or oversized evidence bundle must not erase the turn outcome.
+			d.Changes = nil
+			d.Artifacts = nil
+			d.Tests = nil
+			d.Summary = "Workspace evidence could not be retained"
+			d.Coverage = "partial_evidence_rejected"
+			if err = h.store.PutDeliverable(d, nil); err == nil {
+				h.notify(d.ChannelID, d.TopicID)
+			}
+		}
+	})
+}
+
+// Link only explicitly published artifacts from the exact turn group, never
+// another member's or previous turn's artifact that shares the topic.
+func (s *Store) turnDeliverableArtifacts(topic, member, group string) []DeliverableArtifact {
+	if group == "" {
+		return nil
+	}
+	rows, err := s.db.Query(`SELECT a.message,a.artifact,a.version,a.name,a.mime,length(a.body),a.digest FROM channel_artifacts a JOIN channel_messages m ON m.id=a.message WHERE a.topic=? AND a.member=? AND json_valid(m.work_json) AND json_extract(m.work_json,'$.Group')=? ORDER BY a.message LIMIT 32`, topic, member, group)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []DeliverableArtifact
+	for rows.Next() {
+		var a DeliverableArtifact
+		if rows.Scan(&a.MessageID, &a.ID, &a.Version, &a.Name, &a.Mime, &a.Size, &a.Digest) == nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Explicitly discarded timelines revoke capture without holding the Hub lock
+// over remote I/O. Their pending manifests are removed by store cleanup.
+func (h *Hub) abandonTurnAuditLocked(live *memberLive) {
+	if live == nil || live.activeMsgID == 0 {
+		return
+	}
+	if t := h.takeTurnAudit(live.activeMsgID); t != nil {
+		go t.discard()
+	}
 }

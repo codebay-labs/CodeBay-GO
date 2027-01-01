@@ -278,6 +278,7 @@ func (a *App) channelsModals() {
 	}
 	a.channelEditDialog()
 	a.botDirModals()
+	watchUI(func() *deliverableDemo { return st.dock.demo }, a.channelDeliverableDemoModal)
 	type previewKey struct {
 		link    *channelLinkedPreview
 		loading bool
@@ -291,7 +292,7 @@ func (a *App) channelsModals() {
 		d := &st.dock
 		return previewKey{
 			link:    d.previewLink,
-			loading: d.previewLink != nil && d.previewLink.loading,
+			loading: d.previewLoading || (d.previewLink != nil && d.previewLink.loading),
 			open:    d.previewOpen,
 			topic:   d.previewTopic,
 			message: d.previewArtifact.Message,

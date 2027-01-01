@@ -321,9 +321,15 @@ fun ConnectionSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
                     val copies = state.route.copies
                     AppText(
                         if (offline || copies == 0) Loc.t("设备与同步 · 已配对 $count 个节点", "Sync · $count paired nodes")
-                        else Loc.t("设备与同步 · $online 台在线，$copies 份副本已确认", "Sync · $online online, $copies confirmed copies"),
+                        else Loc.t("设备与同步 · $online 台在线，$copies 份完整历史副本", "Sync · $online online, $copies full-history copies"),
                         modifier = Modifier.padding(16.dp), size = 14.sp, color = palette.text,
                     )
+                    if (state.route.historySince > 0) {
+                        AppText(
+                            Loc.t("当前节点仅保留近期历史；更早消息请连接完整历史节点。", "This node stores recent history. Connect to a full-history node for older messages."),
+                            modifier = Modifier.padding(horizontal = 16.dp), size = 12.sp, color = palette.text3,
+                        )
+                    }
                 } else IosRow(
                     title = Loc.t("线路偏好", "Route preference"),
                     subtitle = routePreferenceLabel(state.routePreference),

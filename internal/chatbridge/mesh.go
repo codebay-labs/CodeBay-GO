@@ -13,6 +13,7 @@ type MeshStatus struct {
 	Node             int                   `json:"node"`
 	Owner            int                   `json:"owner"`
 	Progress         map[string]int64      `json:"progress"`
+	HistorySince     int64                 `json:"history_since,omitempty"`
 }
 
 func (s *Server) handleMesh(w http.ResponseWriter, r *http.Request) {
@@ -29,6 +30,10 @@ func (s *Server) handleMesh(w http.ResponseWriter, r *http.Request) {
 	status, err := backend.Mesh(group)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "mesh not ready")
+		return
+	}
+	if status.HistorySince > 0 && r.URL.Query().Get("history_window") != "1" {
+		writeError(w, http.StatusServiceUnavailable, "client must support bounded mesh history")
 		return
 	}
 	writeJSON(w, http.StatusOK, status)

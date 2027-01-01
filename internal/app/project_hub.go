@@ -519,9 +519,27 @@ func (a *App) machineSidebar() {
 	watchUI(func() int { return len(a.machines()) }, func(count int) {
 		a.collectionHeader(workspace.Projects, t("机器列表", "Machines"), fmt.Sprint(count), t("添加机器", "Add machine"), openMachine)
 	})
+	watchUI(func() bool { return st.machineMeshPage }, func(selected bool) {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 10, 7, 10)).Children(func() {
+			row := ui.ButtonBase().Style(style.Width(style.Fill), style.Height(42), style.Radius(panelRowRadius), style.Padding(0, 9)).Label(t("Mesh 组网", "Mesh network"))
+			styleDrawerRow(row, p, selected)
+			row.Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Icon(Chrome("git-branch")).Style(style.Width(16), style.Height(16), style.TextColor(p.Brand))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+						ui.Text(t("Mesh 组网", "Mesh network")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
+						ui.Text(t("拓扑与成员设置", "Topology & members")).Style(style.FontSize(metaFont), style.TextColor(p.DrawerMuted))
+					})
+					ui.Icon(Chrome("chevron-right")).Style(style.Width(10), style.Height(10), style.TextColor(p.DrawerMuted))
+				})
+			})
+			row.OnClick(a.openMeshTopology)
+		})
+	})
 	a.railSearchWell(t("搜索机器…", "Search machines…"), &st.machineSearch, nil, nil)
 	type sidebarListKey struct {
 		host, query, state string
+		mesh               bool
 	}
 	watchUI(func() sidebarListKey {
 		var sb strings.Builder
@@ -529,7 +547,7 @@ func (a *App) machineSidebar() {
 			lbl, _ := a.machineStatus(g.host)
 			fmt.Fprintf(&sb, "%s|%s|%d|%t|%s;", g.host, a.machineDisplayName(g.host), len(g.items), a.isMachineDisabled(g.host), lbl)
 		}
-		return sidebarListKey{st.machineHost, strings.ToLower(strings.TrimSpace(st.machineSearch)), sb.String()}
+		return sidebarListKey{st.machineHost, strings.ToLower(strings.TrimSpace(st.machineSearch)), sb.String(), st.machineMeshPage}
 	}, func(k sidebarListKey) {
 		machines := a.machines()
 		query := k.query
@@ -551,10 +569,10 @@ func (a *App) machineSidebar() {
 				ink := p.DrawerMuted
 				if disabled {
 					ink = p.DrawerFaint
-				} else if st.machineHost == g.host {
+				} else if !st.machineMeshPage && st.machineHost == g.host {
 					ink = p.Ink
 				}
-				styleDrawerRow(row, p, st.machineHost == g.host)
+				styleDrawerRow(row, p, !st.machineMeshPage && st.machineHost == g.host)
 				row.Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 						icon := "machine-remote"
@@ -578,6 +596,7 @@ func (a *App) machineSidebar() {
 				})
 				row.OnClick(func() {
 					st.machineHost = g.host
+					st.machineMeshPage = false
 				})
 				if g.host != "" {
 					machine := g
@@ -604,6 +623,7 @@ func (a *App) addMachine(host string) error {
 	}
 	a.uiSt().machineSearch = ""
 	a.uiSt().machineHost = host
+	a.uiSt().machineMeshPage = false
 	return nil
 }
 
@@ -684,7 +704,7 @@ func (a *App) machineDialog() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 					ui.Text(t("加入工作空间组网", "Join workspace mesh")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(a.palette.Ink))
-					ui.Text(t("仅限可信服务器。自动同步会话、附件、成员设置与手机授权，共享已配置的中继密钥，并在支持时启用用户级自启动。", "Trusted servers only. Sync chats, attachments, member settings and phone access, share the configured relay key and enable user autostart where supported.")).Style(style.FontSize(actionFont), style.TextColor(a.palette.Muted), style.Wrap(true))
+					ui.Text(t("仅限可信服务器。默认回填最近 7 天会话与必要引用，自动同步附件、成员设置、手机授权及后续变更；快照不可用时完整回填。共享已配置的中继密钥，支持时启用用户级自启动。", "Trusted servers only. Backfill the last 7 days and required references by default; sync attachments, member settings, phone access and future changes. Fall back to full replay when unavailable. Share the configured relay key and enable user autostart where supported.")).Style(style.FontSize(actionFont), style.TextColor(a.palette.Muted), style.Wrap(true))
 				})
 				a.switchControl(&st.machineMeshDraft)
 			})
@@ -734,29 +754,39 @@ func (a *App) connectMachine(host string) {
 
 func (a *App) projectHub(width func() float32) {
 	type hubKey struct {
-		width                  float32
-		host, editHost         string
-		machineOpen, guideOpen bool
-		projects, sessions     int
-		machines               int
-		remote                 string
+		width                            float32
+		host, editHost                   string
+		machineOpen, guideOpen, meshPage bool
+		projects, sessions               int
+		machines                         int
+		remote                           string
 	}
 	read := func() hubKey {
 		st := a.uiSt()
 		var remote strings.Builder
+		if st.machineMeshPage {
+			return hubKey{width: width(), meshPage: true, machineOpen: st.machineOpen, guideOpen: st.projectGuideOpen}
+		}
 		for _, m := range a.machines() {
 			busy, failure := a.remoteConnection(m.host)
 			_, step, progressing := a.remoteProgressFor(m.host)
 			fmt.Fprintf(&remote, "%s|%s|%t|%t|%s|%t|%s|%t|%t;", m.host, a.machineDisplayName(m.host), a.isMachineDisabled(m.host), busy, failure, a.remoteBackendFor(m.host) != nil, step, progressing, a.remotePasswordPrompt(m.host))
 		}
 		fmt.Fprintf(&remote, "mesh=%t/%s", a.meshRequested(st.machineHost), st.meshStates[st.machineHost])
-		return hubKey{width(), st.machineHost, st.machineEditHost, st.machineOpen, st.projectGuideOpen, len(a.projectList), len(a.sessions), len(a.machines()), remote.String()}
+		return hubKey{width(), st.machineHost, st.machineEditHost, st.machineOpen, st.projectGuideOpen, false, len(a.projectList), len(a.sessions), len(a.machines()), remote.String()}
 	}
 	watchUI(read, func(k hubKey) { a.projectHubBody(k.width) })
 }
 
 func (a *App) projectHubBody(width float32) {
 	st, p := a.uiSt(), a.palette
+	if st.machineMeshPage {
+		a.meshTopologyPage(width)
+		if st.machineOpen {
+			a.machineDialog()
+		}
+		return
+	}
 	machines := a.machines()
 	g := machines[0]
 	for _, machine := range machines {
@@ -1016,7 +1046,7 @@ func (a *App) setMeshState(host, state string) {
 func meshStateText(state string) string {
 	switch state {
 	case "ready":
-		return t("已加入组网 · 手机可自动连接", "Mesh joined · Automatic phone access available")
+		return t("独立同步已验证 · 后台自启动已确认", "Independent sync verified · Remote autostart confirmed")
 	case "ssh_only":
 		return t("仅 SSH 连通 · 桌面离线后无法确认同步", "SSH only · Sync unavailable with desktop offline")
 	case "mesh_route_unconfirmed":
@@ -1041,3 +1071,6 @@ func meshStateText(state string) string {
 		return t("组网等待 SSH 连接", "Mesh waiting for SSH")
 	}
 }
+
+// projectModeActive keeps the mesh page tied to the Projects workspace.
+func (a *App) projectModeActive() bool { return a.mode() == workspace.Projects }

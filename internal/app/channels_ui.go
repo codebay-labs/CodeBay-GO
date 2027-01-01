@@ -19,7 +19,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/codebay-labs/codebay-go/internal/sidequery"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -1700,11 +1699,13 @@ func (a *App) channelKnowledgeButton(msg channels.Message) {
 			}
 			a.channels.dock.workOpen = false
 			a.channels.dock.memberID = ""
-			a.channels.dock.knowledgeOpen = true
+			if ch, _, ok := a.activeTopic(); ok {
+				a.openKnowledgeView(ch)
+			}
 		})
 		return
 	}
-	a.channelFooterIconButton("sparkles", t("保存到群聊知识库", "Save to group knowledge"), t("保存这条消息，供群内其他话题复用", "Save this message for reuse across group topics"), func() {
+	a.channelFooterIconButton("sparkles", t("保存到群聊知识库", "Save to group knowledge"), t("可选手动收藏；阶段结论和 Demo 会自动沉淀", "Optional manual bookmark; stage conclusions and demos are collected automatically"), func() {
 		if _, err := a.channelGW().SaveMessageToKnowledge(msg.ChannelID, msg.TopicID, msg.ID); err != nil {
 			a.err = err.Error()
 			return
@@ -3723,14 +3724,15 @@ func (a *App) channelFoldedFilesPopover(anchor ui.Element, top channels.Topic, m
 					ui.Textf(t("%d 个", "%d"), len(files)).Style(style.FontSize(badgeFont), style.FontWeight(600), style.TextColor(p.Brand))
 				})
 				ui.Spacer()
-				a.workGhostAction(fmt.Sprintf("ch-files-tab:%d", msgID), "folder", t("文件区", "Files tab"), t("在右侧打开话题文件区", "Open topic files tab"), false, func() {
+				a.workGhostAction(fmt.Sprintf("ch-files-tab:%d", msgID), "folder", t("成果中心", "Deliverables"), t("在右侧打开阶段成果", "Open stage deliverables"), false, func() {
 					st.filePopMsgID = 0
 					open.Set(false)
 					a.dockCollapsed = false
 					st.dock.topicID = top.ID
-					st.dock.workTab = 1
-					st.dock.workOpen = true
-					a.loadTopicWork(top.ID)
+					st.dock.workOpen = false
+					if ch, _, ok := a.activeTopic(); ok {
+						a.toggleDeliverables(ch, top, true)
+					}
 				})
 				closeBtn := ui.ButtonBase().Key(fmt.Sprintf("ch-files-close:%d", msgID)).Style(style.Width(20), style.Height(20), style.Radius(6), style.Justify(style.Center), style.Align(style.Center)).Label(t("关闭", "Close"))
 				closeBtn.Style(style.Hover(style.Background(p.Hover)))
@@ -4275,18 +4277,8 @@ func (a *App) channelComposer(ch channels.Channel, top channels.Topic) {
 				width := composerWidth()
 				ui.Row().Key("ch-composer-foot:"+curTop.ID).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 					body := channelDraftBody(curCh, *draftPtr)
-					if body == "/" {
-						ui.Button(t("旁路提问", "Side question")).OnClick(func() { a.openChannelSideQuery(curCh.ID, curTop.ID, "", "") })
-						ui.Button(t("查看进度", "Progress")).OnClick(func() {
-							if d := a.openChannelSideQuery(curCh.ID, curTop.ID, "", ""); d != nil {
-								a.runChannelSideQuery(d, sidequery.Request{Kind: "progress"})
-							}
-						})
-						return
-					}
-					if _, ok, _ := channels.ParseSideCommand(body); ok {
-						ui.Text(t("只读查询 · 不加入任务队列", "Read-only query · No queue")).Style(style.Grow(1), style.FontSize(metaFont), style.TextColor(p.Muted))
-						panelPrimaryButton(t("查询", "Query")).OnClick(func() { a.sendChannelDraftWithMode(curCh.ID, curTop.ID, false) })
+					if _, retired, _ := channels.ParseSideCommand(body); retired {
+						ui.Text(t("旧查询命令已下线 · 查看任务或成果中心", "Legacy query command retired · see tasks or deliverables")).Style(style.Grow(1), style.FontSize(metaFont), style.TextColor(p.Muted))
 						return
 					}
 					canSend := body != "" || len(st.draftImages[curTop.ID]) > 0
@@ -4684,27 +4676,9 @@ func (a *App) sendChannelDraftWithMode(channelID, topicID string, immediate bool
 
 	body := channelDraftBody(ch, text)
 	st.syncDraftMentions(ch, topicID, text)
-	if c, recognized, problem := channels.ParseSideCommand(body); recognized {
-		if problem != "" {
-			a.err = problem
-			return
-		}
-		if len(imgs) > 0 {
-			a.err = t("旁路提问不支持附件，请使用独立提问入口", "Side questions do not accept attachments; use the separate question button")
-			return
-		}
-		if len(st.draftMentions[topicID]) > 1 {
-			a.err = t("一次只查询一位指定成员", "Select at most one member")
-			return
-		}
-		member := ""
-		if c.Target == "" && len(st.draftMentions[topicID]) == 1 {
-			member = st.draftMentions[topicID][0]
-		}
-		if d := a.openChannelSideQuery(channelID, topicID, member, ""); d != nil && !d.busy {
-			a.runChannelSideQuery(d, sidequery.FromCommand("", channelID, topicID, c))
-			*ptr = ""
-		}
+	// Retired desktop query commands must never be reinterpreted as normal tasks.
+	if _, recognized, _ := channels.ParseSideCommand(body); recognized {
+		a.err = t("此查询命令已下线，请在当前任务或成果中心查看进度和成果。", "This query command has been retired. See current tasks or deliverables.")
 		return
 	}
 	if body == "" && len(imgs) == 0 {

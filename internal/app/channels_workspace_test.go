@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -34,25 +35,25 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 	h.settle()
 	tt := ui.NewTester(a.View, 1400, 1120)
 	tt.Frame()
-	if err := tt.Click("当前任务"); err != nil {
+	if err := tt.Click(t("阶段成果", "Deliverables")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { d := a.channels.dock.deliverables; return d != nil && d.loaded && len(d.items) > 0 }, "unified task list")
+	if tt.HasText("话题工作区") || !tt.HasText("成果中心") {
+		tst.Fatal(tt.Texts())
+	}
+	if err := tt.Click(t("查看阶段", "Open stage")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { d := a.channels.dock.deliverables; return d.stage != nil && d.stage.loaded }, "task stage evidence")
+	if !tt.HasText("有新发现") || !tt.HasText("原始需求") {
+		tst.Fatal(tt.Texts())
+	}
+	if err := tt.Click(t("话题详情", "Topic details")); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("共享记录") || tt.HasText("本轮结论") || !tt.HasText("已回复") || !tt.HasText("当前任务") {
-		tst.Fatalf("workspace: %v", tt.Texts())
-	}
-	if err := tt.Click("任务详情"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("收起详情") || !tt.HasText("开发主力 · 有新发现") {
-		tst.Fatal("missing task details", tt.Texts())
-	}
-	if err := tt.Click("返回群聊"); err != nil {
-		tst.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("群聊设置"); err != nil {
+	if err := tt.Click("基础与协作"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -168,7 +169,6 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	click("群聊设置")
 	click("任务分派")
 	if !a.channels.chModalOpen || a.channels.chModalTab != 1 {
 		tst.Fatal("expected channel settings modal on routing tab")
@@ -226,10 +226,10 @@ func TestChannelDockTopicCard(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("自动接力上限") || !tt.HasText("共享文件") {
+	if tt.HasText("自动接力上限") || !tt.HasText("阶段成果") || tt.HasText("共享文件") {
 		tst.Fatal("inline settings controls should not clutter the dock")
 	}
-	click("群聊设置")
+	click("基础与协作")
 	if !a.channels.chModalOpen || a.channels.chModalTab != 0 {
 		tst.Fatal("settings modal did not open on general tab")
 	}
@@ -303,36 +303,33 @@ func TestChannelWorkspacePhase4Features(tst *testing.T) {
 
 	tt := ui.NewTester(a.View, 1400, 1200)
 	tt.Frame()
-	if err := tt.Click("当前任务"); err != nil {
-		tst.Fatal(err)
+	if tt.HasText(t("当前任务", "Current tasks")) {
+		tst.Fatal("duplicate task overview", tt.Texts())
 	}
-	tt.Frame()
-	for _, want := range []string{"待你处理", "当前任务", "已处理", "待决"} {
-		if !tt.HasText(want) {
-			tst.Fatalf("overview missing %q: %v", want, tt.Texts())
-		}
+	if err := tt.Click(t("阶段成果", "Deliverables")); err != nil {
+		tst.Fatal(err, tt.Texts())
 	}
-
-	for _, obsolete := range []string{"共享记录", "本轮结论", "话题摘要", "事实与证据", "话题目标与协作"} {
-		if tt.HasText(obsolete) {
-			tst.Fatal(obsolete)
-		}
+	waitUntil(tst, tt, func() bool { v := a.channels.dock.deliverables; return v != nil && v.loaded && len(v.items) > 0 }, "unified stage list")
+	stage := a.channels.dock.deliverables.items[0]
+	a.openDeliverableTask(ch, ch.Topics[0], stage.RequestMessageID, stage.Title)
+	waitUntil(tst, tt, func() bool {
+		d := a.channels.dock.deliverables
+		return d != nil && d.focus != nil && d.focus.item != nil && tt.HasText("已处理")
+	}, "pending decision in exact stage")
+	if tt.HasText("话题工作区") || !tt.HasText("待你处理") {
+		tst.Fatal(tt.Texts())
 	}
 	if err := tt.Click("已处理"); err != nil {
 		tst.Fatal(err)
 	}
-	tt.Frame()
-	if tt.HasText("待你处理") {
-		tst.Fatal("decision not cleared")
+	waitUntil(tst, tt, func() bool {
+		d := a.channels.dock.deliverables
+		return d.focus.item != nil && len(d.focus.item.PendingNotes) == 0
+	}, "decision cleared")
+	if err := tt.Click(t("话题详情", "Topic details")); err != nil {
+		tst.Fatal(err)
 	}
-	// Switch to History tab and verify Context Management panel.
-	a.channels.dock.workTab = 2
 	tt.Frame()
-	for _, want := range []string{"上下文管理", "42k / 128k (33%)", "压缩 1 次", "已同步"} {
-		if !tt.HasText(want) {
-			tst.Fatalf("history context panel missing %q: %v", want, tt.Texts())
-		}
-	}
 
 	// Open member detail and verify context + sync rows in Runtime status card.
 	a.channels.dock.workOpen = false
@@ -348,11 +345,11 @@ func TestChannelWorkspacePhase4Features(tst *testing.T) {
 func TestChannelWorkspaceKeepsScroll(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
 	a.switchMode(workspace.Channels)
-	d := &a.channels.dock
-	d.topicID = ch.Topics[0].ID
-	d.workOpen = true
+	top := ch.Topics[0]
+	d := &channelDeliverableState{channelID: ch.ID, topicID: deliverableScope(ch, top), selected: true, loaded: true, expanded: map[string]bool{}}
+	a.channels.dock.deliverables = d
 	for i := 1; i <= 12; i++ {
-		d.work.Turns = append(d.work.Turns, channels.WorkTurn{ID: int64(100 + i), Root: int64(i), Task: fmt.Sprintf("任务 %02d", i), Author: "Mac", Summary: "处理结果", Status: channels.MessageDone})
+		d.items = append(d.items, protocol.Deliverable{ID: fmt.Sprintf("stage-%d", i), StageID: fmt.Sprintf("stage-%d", i), Kind: "stage", TopicID: top.ID, ChannelID: ch.ID, RequestMessageID: int64(i), Title: fmt.Sprintf("任务 %02d", i), Status: "done", TaskStatus: "answered", TurnCount: 1})
 	}
 	tt := ui.NewTester(bindTestView(a, a.channelsDock), 420, 380)
 	tt.Frame()
@@ -360,58 +357,24 @@ func TestChannelWorkspaceKeepsScroll(tst *testing.T) {
 		tst.Helper()
 		box, ok := tt.Find(label)
 		if !ok {
-			tst.Fatalf("missing %s: %v", label, tt.Texts())
+			tst.Fatal(label, tt.Texts())
 		}
 		return box.Y
 	}
-	click := func(label string) {
-		tst.Helper()
-		if err := tt.Click(label); err != nil {
-			tst.Fatal(err)
-		}
-		tt.Frame()
-	}
-	more := fmt.Sprintf(t("展开剩余 %d 个任务", "Show %d more tasks"), 8)
-	before := pos("任务 09")
-	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, 2000)
+	before := pos("任务 04")
+	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, 550)
 	tt.Frame()
-	after := pos("任务 09")
-	if after < 80 || after > 320 || before-after < 100 {
-		tst.Fatalf("expected a scrolled task: %v -> %v", before, after)
+	after := pos("任务 04")
+	if before-after < 100 {
+		tst.Fatalf("expected a scrolled stage %v → %v", before, after)
 	}
-	assertPosition := func(action string) {
-		tst.Helper()
-		if got := pos("任务 09"); got < after-1 || got > after+1 {
-			tst.Errorf("%s moved task from %v to %v", action, after, got)
-		}
-	}
-	click(more)
-	if !tt.HasText("任务 01") {
-		tst.Fatal("tasks did not expand")
-	}
-	assertPosition("expand")
 	a.notifyChannelsUI()
 	tt.Frame()
-	assertPosition("refresh")
-	click(t("文件", "Files"))
-	if !tt.HasText(t("共享文件与补丁", "Shared files and patches")) {
-		tst.Fatal("files missing")
+	if got := pos("任务 04"); math.Abs(float64(got-after)) > 1 {
+		tst.Fatalf("stage refresh moved %v → %v", after, got)
 	}
-	click(t("任务", "Tasks"))
-	assertPosition("tab switch")
-	a.channels.revision++
-	tt.Frame()
-	assertPosition("revision")
-	click(t("历史", "History"))
-	d.query = "missing-test-query"
-	tt.Frame()
-	search := t("查找", "Search")
-	tt.Scroll(ui.Point{X: 210, Y: 260}, 0, pos(search)-180)
-	tt.Frame()
-	y := pos(search)
-	click(search)
-	if !tt.HasText(t("没有匹配记录", "No matches")) || pos(search) != y {
-		tst.Fatalf("history search did not refresh in place: %v -> %v", y, pos(search))
+	if tt.HasText("话题工作区") || tt.HasText(t("历史", "History")) {
+		tst.Fatal(tt.Texts())
 	}
 }
 
@@ -449,7 +412,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 		tt.Frame()
 	}
 	// Channel-level collaboration settings must no longer expose auto-compaction.
-	click(t("群聊设置", "Group settings"))
+	click(t("基础与协作", "General"))
 	if tt.HasText(t("自动压缩上下文", "Auto-compact context")) {
 		tst.Fatalf("channel settings modal should not show auto-compact; texts = %v", tt.Texts())
 	}
@@ -675,37 +638,47 @@ func TestChannelDockFlatOverviewAndTaskTree(tst *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 1200)
 	tt.Frame()
 
-	// Main right dock (workOpen=false) must surface tasks, pending decisions, and files inline.
+	// Main right dock surfaces tasks and pending decisions, with one concise result entry.
 	if a.channels.dock.workOpen {
 		tst.Fatal("expected main right dock (workOpen=false)")
 	}
 	for _, want := range []string{
-		t("当前任务", "Current tasks"),
 		t("需要你处理", "Needs your input"),
 		"是否允许修改数据库结构？",
-		t("共享文件", "Shared files"),
-		"order-fix.patch",
+		t("阶段成果", "Deliverables"),
 	} {
 		if !tt.HasText(want) {
 			tst.Fatalf("main dock missing inline overview item %q; texts=%v", want, tt.Texts())
 		}
 	}
 
-	// Clicking the inline task row opens the workspace with that task tree expanded.
-	rels := a.channels.dock.work.TaskRelations()
-	if len(rels) == 0 {
-		tst.Fatal("expected at least one task relation")
+	// The current task row is the same persisted stage, not a legacy TaskRelation fallback.
+	if tt.HasText(t("当前任务", "Current tasks")) {
+		tst.Fatal("duplicate task overview", tt.Texts())
 	}
-	if err := tt.Click(t("查看任务：", "Open task: ") + rels[0].Task); err != nil {
-		tst.Fatalf("click inline task row %q: %v; texts=%v", rels[0].Task, err, tt.Texts())
+	if err := tt.Click(t("阶段成果", "Deliverables")); err != nil {
+		tst.Fatal(err, tt.Texts())
 	}
-	tt.Frame()
-	if !a.channels.dock.workOpen || a.channels.dock.workDetailRoot != rels[0].RootID {
-		tst.Fatalf("expected workOpen=true and workDetailRoot=%d, got open=%v detail=%d", rels[0].RootID, a.channels.dock.workOpen, a.channels.dock.workDetailRoot)
+	waitUntil(tst, tt, func() bool { v := a.channels.dock.deliverables; return v != nil && v.loaded && len(v.items) > 0 }, "unified stage list")
+	var root deliverableItem
+	for _, item := range a.channels.dock.deliverables.items {
+		if item.Kind == "stage" && item.RequestMessageID == rootID {
+			root = item
+			break
+		}
 	}
-	if !tt.HasText("└─") {
-		tst.Fatalf("expected hierarchical tree connector in task details; texts=%v", tt.Texts())
+	if root.ID == "" {
+		tst.Fatal("missing exact canonical stage", a.channels.dock.deliverables.items)
 	}
+	a.openDeliverableTask(ch, top, root.RequestMessageID, root.Title)
+	waitUntil(tst, tt, func() bool {
+		d := a.channels.dock.deliverables
+		return d != nil && d.focus != nil && d.focus.item != nil && d.stage != nil && d.stage.loaded
+	}, "focused stage")
+	if a.channels.dock.deliverables.focus.item.RequestMessageID != root.RequestMessageID || tt.HasText("话题工作区") {
+		tst.Fatal(tt.Texts())
+	}
+
 }
 
 func TestChannelDefaultSavePath(tst *testing.T) {
@@ -758,24 +731,33 @@ func TestChannelDockAlignmentAndArtifactPreview(tst *testing.T) {
 	tt.Frame()
 
 	// Verify section headers share the same left edge on the main right dock.
-	filesRect, okF := tt.Find(t("共享文件", "Shared files"))
-	knRect, okK := tt.Find(t("群聊知识库", "Group knowledge"))
+	filesRect, okF := tt.Find(t("群聊成员", "Members"))
+	_, okK := tt.Find(t("群聊知识", "Group knowledge"))
 	setRect, okS := tt.Find(t("群聊设置", "Group settings"))
 	if !okF || !okK || !okS {
 		tst.Fatalf("missing dock headers: files=%v knowledge=%v settings=%v; texts=%v", okF, okK, okS, tt.Texts())
 	}
-	if math.Abs(float64(filesRect.X-knRect.X)) > 1.5 || math.Abs(float64(filesRect.X-setRect.X)) > 1.5 {
-		tst.Fatalf("misaligned section headers: files.X=%.1f knowledge.X=%.1f settings.X=%.1f", filesRect.X, knRect.X, setRect.X)
+	if math.Abs(float64(filesRect.X-setRect.X)) > 1.5 {
+		tst.Fatalf("misaligned section headers: files.X=%.1f settings.X=%.1f", filesRect.X, setRect.X)
 	}
 
-	// Clicking the shared file row opens the inline preview dialog.
-	if err := tt.Click("order-fix.patch"); err != nil {
-		tst.Fatalf("click dock file row: %v; texts=%v", err, tt.Texts())
+	// The overview has one short entry. Actual versions and preview actions live in results.
+	if err := tt.Click(t("阶段成果", "Deliverables")); err != nil {
+		tst.Fatal(err, tt.Texts())
 	}
+	waitUntil(tst, tt, func() bool { d := a.channels.dock.deliverables; return d != nil && d.loaded && len(d.items) == 2 }, "artifact result records")
+	d := a.channels.dock.deliverables
+	for _, item := range d.items {
+		if item.Artifacts[0].Name == "order-fix.patch" {
+			d.expanded[item.ID] = true
+		}
+	}
+	a.notifyChannelsUI()
 	tt.Frame()
-	if !a.channels.dock.previewOpen {
-		tst.Fatal("expected artifact preview to open")
+	if err := tt.Click(t("预览", "Preview")); err != nil {
+		tst.Fatal(err, tt.Texts())
 	}
+	waitUntil(tst, tt, func() bool { return a.channels.dock.previewOpen && !a.channels.dock.previewLoading }, "patch preview")
 	if !tt.HasText("@@ -1 +1 @@") || !tt.HasText("+new") || !tt.HasText(t("另存为", "Save as")) {
 		tst.Fatalf("expected patch preview contents; texts=%v", tt.Texts())
 	}
@@ -792,24 +774,16 @@ func TestChannelDockAlignmentAndArtifactPreview(tst *testing.T) {
 		tst.Fatal("expected artifact preview to close")
 	}
 
-	// Opening the Files workspace tab allows previewing binary artifacts.
-	if err := tt.Click(t("共享文件", "Shared files")); err != nil {
-		tst.Fatalf("open files tab: %v", err)
+	// Binary artifact can be opened from the same versioned results list.
+	for _, item := range d.items {
+		d.expanded[item.ID] = item.Artifacts[0].Name == "blob.bin"
 	}
+	a.notifyChannelsUI()
 	tt.Frame()
-	files := a.channels.dock.artifacts
-	var binFile channels.Artifact
-	for _, f := range files {
-		if f.Name == "blob.bin" {
-			binFile = f
-			break
-		}
+	if err := tt.Click(t("预览", "Preview")); err != nil {
+		tst.Fatal(err, tt.Texts())
 	}
-	if binFile.Name == "" {
-		tst.Fatalf("missing blob.bin artifact in %+v", files)
-	}
-	a.openArtifactPreview(top.ID, binFile)
-	tt.Frame()
+	waitUntil(tst, tt, func() bool { return a.channels.dock.previewOpen && !a.channels.dock.previewLoading }, "binary preview")
 	if !tt.HasText(t("二进制文件，暂不支持直接预览。", "Binary file; inline preview is not available.")) {
 		tst.Fatalf("expected binary preview message; texts=%v", tt.Texts())
 	}
@@ -1241,5 +1215,62 @@ func TestChannelCodePreviewComplete(tst *testing.T) {
 	file, err := a.agentRPC.channelFilePreview(context.Background(), ch.ID, top.ID, msg.ID, "example.go", 0, 0)
 	if err != nil || file.Truncated || file.Text != large || file.TotalLines != 1401 {
 		tst.Fatalf("page merge: %v, got %d bytes and %d lines", err, len(file.Text), file.TotalLines)
+	}
+}
+
+func TestChannelSettingsGridDirectTabs(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			a, ch, _, _ := policyTestApp(tst, nil)
+			h := daemonFor(tst, a)
+			topic, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "排查导出一致性"})
+			if err != nil {
+				tst.Fatal(err)
+			}
+			h.selectTopic(ch.ID, topic.ID)
+			a.switchMode(workspace.Channels)
+			a.dockCollapsed = false
+			a.dockWidth = 390
+			a.dockSt().widthRestored = true
+			a.palette = PaletteFor("", dark).onGround(a.terminalGround())
+			tt := ui.NewTester(a.View, 1440, 1000)
+			tt.Frame()
+			if tt.HasText(t("当前任务", "Current tasks")) || h.count("channels.deliverables.list") != 0 {
+				tst.Fatal("duplicate task overview or eager fetch", tt.Texts())
+			}
+			for _, icon := range []string{"topic-detail", "deliverable", "knowledge-book"} {
+				if Chrome(icon) == nil {
+					tst.Fatal("missing icon", icon)
+				}
+			}
+			for _, label := range []string{t("话题详情", "Topic details"), t("阶段成果", "Deliverables"), t("群聊知识", "Group knowledge"), t("群聊设置", "Group settings")} {
+				if !tt.HasText(label) {
+					tst.Fatal("missing", label, tt.Texts())
+				}
+			}
+			if prefix := os.Getenv("CODEBAY_SETTINGS_GRID_CAPTURE"); prefix != "" {
+				f, e := os.Create(prefix + "-" + themeLabel(dark) + ".png")
+				if e != nil {
+					tst.Fatal(e)
+				}
+				if e = png.Encode(f, tt.Image()); e != nil {
+					tst.Fatal(e)
+				}
+				f.Close()
+			}
+			labels := []string{t("基础与协作", "General"), t("任务分派", "Task routing"), t("共享与行为", "Sharing & behavior"), t("飞书与规则", "Feishu & rules")}
+			for i, label := range labels {
+				if err = tt.Click(label); err != nil {
+					tst.Fatal(err, tt.Texts())
+				}
+				tt.Frame()
+				if !a.channels.chModalOpen || a.channels.chModalTab != i {
+					tst.Fatal("wrong settings page", i, a.channels.chModalTab)
+				}
+				a.channels.chModalOpen = false
+				a.notifyChannelsUI()
+				tt.Frame()
+			}
+		})
 	}
 }

@@ -159,7 +159,6 @@ func mountChannelsDaemon(t *testing.T, app *App, driver channels.Driver) *channe
 	for _, m := range reg.Methods() {
 		app.channels.daemonMethods[m] = true
 	}
-	app.channels.daemonSideQuery = true
 	app.agentRPC = newAgentClientForTest(ipc.NewClient(clientConn))
 	app.daemonUnavailable = false
 	if snap, err := svc.RuntimeSnapshot(); err == nil {

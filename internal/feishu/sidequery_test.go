@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/sidequery"
 )
 
 func TestFeishuSideQueryRoutesThreadWithoutSendingTask(t *testing.T) {
@@ -79,6 +78,29 @@ func TestFeishuSideQueryRoutesThreadWithoutSendingTask(t *testing.T) {
 				t.Error("no reply")
 			}
 			s.mu.Lock()
+			// Neither a legacy AI question nor its normalized progress form can
+			// silently turn into a task. The explicit /progress remains read-only.
+			for i, question := range []string{"/btw @dev why", "/btw @dev 当前进度如何"} {
+				v := msg(t, "admin", question, "rb")
+				v.Header.ID = fmt.Sprintf("retired-%d", i)
+				v.Event.Message.ID = fmt.Sprintf("retired-message-%d", i)
+				v.Event.Message.ChatType = mode
+				if mode == "p2p" {
+					v.Event.Message.Mentions = nil
+					v.Event.Message.Content = string(encode(obj{"text": question}))
+				}
+				if err := s.handle(v); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case reply := <-replies:
+					if !strings.Contains(reply, "旁路提问已下线") {
+						t.Fatalf("unexpected legacy reply: %s", reply)
+					}
+				default:
+					t.Fatal("no retirement reply")
+				}
+			}
 			for _, tid := range []string{a, b} {
 				messages, _ := s.store.ListTopicMessages(tid, 0)
 				if len(messages) != 0 {
@@ -86,24 +108,6 @@ func TestFeishuSideQueryRoutesThreadWithoutSendingTask(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestFeishuSidePublicProjection(t *testing.T) {
-	cards := messageCards("dev", "blue", "visible\napi_key=sk-secret\n/Users/wu/project")
-	if len(cards) != 1 {
-		t.Fatal(cards)
-	}
-	safe := sideCardText(cards[0])
-	if !strings.Contains(safe, "visible") || strings.Contains(safe, "sk-secret") || strings.Contains(safe, "/Users/wu/project") {
-		t.Fatalf("unsafe evidence: %q", safe)
-	}
-	l := &link{Epoch: "one"}
-	for i := 0; i < 60; i++ {
-		l.rememberPublic(publicSideRecord{Epoch: "one", RemoteID: fmt.Sprint(i), Ref: sidequery.Reference{ID: int64(i + 1), Text: "visible"}})
-	}
-	if len(l.public) != 48 || l.public[0].Ref.ID != 13 {
-		t.Fatalf("unbounded cache: %d", len(l.public))
 	}
 }
 

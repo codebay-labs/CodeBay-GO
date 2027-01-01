@@ -95,6 +95,7 @@ type Driver interface {
 }
 
 type queuedTrigger struct {
+	stage      stageRef
 	reuseMsgID int64
 	id         string
 	hop        int
@@ -111,6 +112,7 @@ type deferredDispatch struct {
 }
 
 type memberLive struct {
+	stage            stageRef
 	cronRun          *cronRun
 	createdTopics    int
 	finishing        bool
@@ -154,6 +156,8 @@ type memberLive struct {
 // Hub coordinates channel persistence, per-topic member state machines,
 // @mention relay routing, and optional external ChannelAdapters.
 type Hub struct {
+	stageHolds   map[stageKey]int
+	stageOpen    map[stageKey]stageState
 	transferring map[*cronRun]int
 	store        *Store
 	driver       Driver
@@ -163,6 +167,8 @@ type Hub struct {
 	skillNotes  func(Channel) Channel
 	isolator    WorkspaceIsolator
 	snapshotter Snapshotter
+	turnAuditMu sync.Mutex
+	turnAudits  map[int64]*turnAudit
 	cron        CronManager
 
 	finishMu   sync.Mutex
@@ -555,6 +561,7 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 		return msg, nil
 	}
 
+	defer h.holdStage(h.store.stageForMessage(channelID, topicID, msg.ID))()
 	for _, target := range targets {
 		h.triggerMemberWith(ctx, channelID, topicID, target.ID, 0, &msg, immediate)
 	}
@@ -565,6 +572,7 @@ func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, s
 // CancelTopic stops all running members in topicID, clears queued relays, and
 // pauses auto-relay for this topic until the user sends a new message or resumes.
 func (h *Hub) CancelTopic(channelID, topicID string) {
+	defer h.refreshStages()
 	var toCancel []string
 	type cancelledMsg struct {
 		id    int64
@@ -582,6 +590,7 @@ func (h *Hub) CancelTopic(channelID, topicID string) {
 			continue
 		}
 		text, tools, dirty := snapshotCancelPayloadLocked(m)
+		h.markStageCancelledLocked(m)
 		msgID, running := cancelLiveLocked(m)
 		h.releaseMemberWorkspaceLocked(m)
 		if !running {
@@ -711,6 +720,7 @@ func markQueuedSkippedLocked(m *memberLive, items []queuedTrigger) {
 // the other members and the topic's auto-relay untouched: the stopped member's
 // late events early-return on activeMsgID==0, so no relay continues from it.
 func (h *Hub) CancelMember(channelID, topicID, memberID string) {
+	defer h.refreshStages()
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	var msgID int64
@@ -720,6 +730,7 @@ func (h *Hub) CancelMember(channelID, topicID, memberID string) {
 	m := h.live[key]
 	if m != nil {
 		text, tools, dirty = snapshotCancelPayloadLocked(m)
+		h.markStageCancelledLocked(m)
 		msgID, running = cancelLiveLocked(m)
 	}
 	h.releaseMemberWorkspaceLocked(m)
@@ -740,6 +751,7 @@ func (h *Hub) CancelMember(channelID, topicID, memberID string) {
 // CancelMemberAllTopics stops one member's running turns and clears its queued
 // relays across every topic in channelID (used when disabling a member).
 func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
+	defer h.refreshStages()
 	prefix := "chan:" + channelID + ":"
 	suffix := ":" + memberID
 	type cancelled struct {
@@ -764,6 +776,7 @@ func (h *Hub) CancelMemberAllTopics(channelID, memberID string) {
 		}
 		hadQueue := len(m.queue) > 0
 		text, tools, dirty := snapshotCancelPayloadLocked(m)
+		h.markStageCancelledLocked(m)
 		msgID, running := cancelLiveLocked(m)
 		h.releaseMemberWorkspaceLocked(m)
 		if hadQueue || running || msgID > 0 {
@@ -888,7 +901,14 @@ func (h *Hub) DeleteMessage(channelID, topicID string, msgID int64) error {
 }
 
 func (h *Hub) finalizeCancelledMessage(topicID string, msgID int64) error {
-	_, err := h.store.db.Exec(cancelStreamingSQL+"topic_id=? AND id=?", MessageCancelled, time.Now().UnixMilli(), MessageStreaming, topicID, msgID)
+	res, err := h.store.db.Exec(cancelStreamingSQL+"topic_id=? AND id=?", MessageCancelled, time.Now().UnixMilli(), MessageStreaming, topicID, msgID)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			if audit := h.takeTurnAudit(msgID); audit != nil {
+				go func() { audit.capture(""); h.persistTurnAudit(msgID, audit, MessageCancelled, nil, true, "", "") }()
+			}
+		}
+	}
 	return err
 }
 
@@ -903,6 +923,7 @@ func (h *Hub) IsActiveAttempt(key, attempt string) bool {
 // ResetTopicMember closes one member's live ACP session inside topicID and
 // resets its stored session/cursor for this topic.
 func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
+	defer h.refreshStages()
 	if err := h.store.RequireExecutionTarget(channelID, topicID, memberID); err != nil {
 		return err
 	}
@@ -910,6 +931,7 @@ func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 	h.mu.Lock()
 	h.store.clearQuotaCooldown(memberID)
 	m := h.live[key]
+	h.markStageCancelledLocked(m)
 	h.releaseMemberWorkspaceLocked(m)
 	if m != nil {
 		text, tools, dirty := snapshotCancelPayloadLocked(m)
@@ -936,6 +958,7 @@ func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 // teardownTopicForClear stops live sessions belonging to topicID before its
 // messages are cleared or archived.
 func (h *Hub) teardownTopicForClear(channelID, topicID string) error {
+	defer h.refreshStages()
 	if err := h.store.RequireExecutionTarget(channelID, topicID, ""); err != nil {
 		return err
 	}
@@ -949,6 +972,8 @@ func (h *Hub) teardownTopicForClear(channelID, topicID string) error {
 		key := SessionKey(channelID, topicID, m.ID)
 		live := h.live[key]
 		stopStreamFlushLocked(live)
+		h.abandonTurnAuditLocked(live)
+		h.markStageCancelledLocked(live)
 		h.releaseMemberWorkspaceLocked(live)
 		delete(h.live, key)
 	}
@@ -1004,6 +1029,7 @@ func (h *Hub) NotifyChannelDeleted(ch Channel) {
 }
 
 func (h *Hub) closeTopicSessions(channelID string, topics []string, prefix string) {
+	defer h.refreshStages()
 	var toClose []string
 	h.mu.Lock()
 	for _, id := range topics {
@@ -1014,6 +1040,8 @@ func (h *Hub) closeTopicSessions(channelID string, topics []string, prefix strin
 		if strings.HasPrefix(key, prefix) {
 			live := h.live[key]
 			stopStreamFlushLocked(live)
+			h.abandonTurnAuditLocked(live)
+			h.markStageCancelledLocked(live)
 			h.releaseMemberWorkspaceLocked(live)
 			toClose = append(toClose, key)
 			delete(h.live, key)
@@ -1032,6 +1060,7 @@ func (h *Hub) closeTopicSessions(channelID string, topics []string, prefix strin
 // every topic in channelID (when its agent kind, remote host, or work dir changed
 // or when the member is removed).
 func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
+	defer h.refreshStages()
 	prefix := "chan:" + channelID + ":"
 	suffix := ":" + memberID
 	var topicIDs []string
@@ -1041,6 +1070,7 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 		if strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix) {
 			live := h.live[key]
 			text, tools, dirty := snapshotCancelPayloadLocked(live)
+			h.markStageCancelledLocked(live)
 			h.releaseMemberWorkspaceLocked(live)
 			if _, tid, _, ok := ParseSessionKey(key); ok {
 				topicIDs = append(topicIDs, tid)
@@ -1064,16 +1094,37 @@ func (h *Hub) NotifyMemberEndpointChanged(channelID, memberID string) {
 }
 
 func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate bool) {
-	_ = h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, hop, queuedMsg, immediate, 0)
+	if err := h.triggerMemberWithMessage(ctx, channelID, topicID, memberID, hop, queuedMsg, immediate, 0); err != nil && queuedMsg != nil {
+		ref := h.store.stageForMessage(channelID, topicID, queuedMsg.ID)
+		h.mu.Lock()
+		h.markStageOutcomeLocked(ref, "error")
+		h.mu.Unlock()
+	}
 }
 
 // triggerMemberWithMessage starts one member turn. reuseMsgID reuses an
 // existing error/cancelled card as the streaming placeholder instead of
 // appending a new one.
-func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate bool, reuseMsgID int64) error {
+func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate bool, reuseMsgID int64) (retErr error) {
 	if err := h.store.RequireExecutionTarget(channelID, topicID, memberID); err != nil {
 		return err
 	}
+	stage := stageRef{}
+	if reuseMsgID > 0 {
+		stage = h.store.stageForMessage(channelID, topicID, reuseMsgID)
+	}
+	if stage.request == 0 && queuedMsg != nil {
+		stage = h.store.stageForMessage(channelID, topicID, queuedMsg.ID)
+	}
+	releaseStage := h.holdStage(stage)
+	defer func() {
+		if retErr != nil {
+			h.mu.Lock()
+			h.markStageOutcomeLocked(stage, "error")
+			h.mu.Unlock()
+		}
+		releaseStage()
+	}()
 	caller := callerFromContext(ctx)
 	ctx = withCaller(ctx, caller)
 	ch, err := h.store.GetChannel(channelID)
@@ -1138,6 +1189,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		}
 		work := turnWork(topic, w, member, hop, queuedMsg, "")
 		if (queuedMsg != nil && queuedMsg.failureTask != "") || !h.tryQuotaHandoff(ctx, ch, topic, member, work, queuedMsg, 0, "", "", nil, nil) {
+			h.mu.Lock()
+			h.markStageOutcomeLocked(stage, "error")
+			h.mu.Unlock()
 			// No candidate: persist a retryable failure instead of leaving the
 			// owner's assignment indefinitely waiting for a response.
 			if queuedMsg != nil {
@@ -1168,6 +1222,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			return fmt.Errorf("channels: member %s is still running", memberID)
 		}
 		item := h.newTriggerLocked(hop, queuedMsg, 0)
+		item.stage = stage
 		item.caller = caller
 		needInterrupt := live.enqueue(item, immediate)
 		h.mu.Unlock()
@@ -1207,6 +1262,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 	attempt := newID("turn")
 	live.attempt = attempt
+	live.stage = stage
 	live.finishing = false
 	live.caller = cloneCaller(caller)
 	live.cronRun = queuedMsg.scheduledRun()
@@ -1348,9 +1404,21 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	if len(cooling) > 0 {
 		extra += "\n[Availability] Quota exhausted. Do not assign work to: " + strings.Join(cooling, ", ") + ".\n"
 	}
-	if includeRoster && h.store != nil {
-		if items, kerr := h.store.ListChannelKnowledge(ch.ID, true); kerr == nil {
-			if block := FormatKnowledgePrompt(items, 8, 1200); block != "" {
+	// Knowledge is a compact retrieval hint, not a second history.
+	// Keep legacy pins on cold starts; only meaningful fresh direct user
+	// tasks can trigger related suggestions on a warm session. Handoff
+	// agents do not repeatedly receive the same group index.
+	if h.store != nil && ch.Collaboration.SharedChatEnabled() {
+		freshUser := hop == 0 && queuedMsg != nil && (queuedMsg.SenderType == SenderUser || queuedMsg.SenderType == SenderExternal) && queuedMsg.ID == work.Trigger
+		if includeRoster && hop == 0 || freshUser {
+			query := ""
+			if freshUser {
+				query = queuedMsg.Text
+			}
+			if includeRoster && hop == 0 && query == "" {
+				query = work.Task
+			}
+			if block := h.store.turnKnowledgePrompt(ch.ID, topicID, query, includeRoster && hop == 0, ch.Collaboration.SharedFilesEnabled()); block != "" {
 				extra = block + extra
 			}
 		}
@@ -1520,8 +1588,10 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	if !h.IsActiveAttempt(key, attempt) {
 		return nil
 	}
+	var beforeTree string
 	if snapper := h.getSnapshotter(); snapper != nil && strings.TrimSpace(claim.dir) != "" {
 		if tree := snapper.Capture(ctx, member.Remote, claim.dir); tree != "" {
+			beforeTree = tree
 			h.mu.Lock()
 			if h.live[key] != live || live.attempt != attempt || live.activeMsgID != placeholder.ID {
 				h.mu.Unlock()
@@ -1540,6 +1610,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			h.mu.Unlock()
 		}
 	}
+	h.beginTurnAudit(ctx, key, attempt, placeholder.ID, channelID, topicID, member, claim.dir, beforeTree, stage)
 	if !h.IsActiveAttempt(key, attempt) {
 		return nil
 	}
@@ -1606,6 +1677,7 @@ func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
 				interrupt = live.enqueue(item, true)
 			} else {
 				defer h.holdRunLocked(item.msg.scheduledRun())()
+				defer h.holdStageLocked(item.stage)()
 				runNow = true
 			}
 			break
@@ -1627,6 +1699,7 @@ func (h *Hub) PromoteQueued(channelID, topicID, memberID, itemID string) {
 // RemoveQueued drops one queued follow-up and keeps its message from being
 // replayed as part of a later delta.
 func (h *Hub) RemoveQueued(channelID, topicID, memberID, itemID string) {
+	defer h.refreshStages()
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	removed := false
@@ -1635,6 +1708,7 @@ func (h *Hub) RemoveQueued(channelID, topicID, memberID, itemID string) {
 			if q.id != itemID {
 				continue
 			}
+			h.markStageOutcomeLocked(q.stage, "cancelled")
 			markQueuedSkippedLocked(live, []queuedTrigger{q})
 			live.queue = append(live.queue[:i], live.queue[i+1:]...)
 			removed = true
@@ -1649,10 +1723,14 @@ func (h *Hub) RemoveQueued(channelID, topicID, memberID, itemID string) {
 
 // ClearQueued drops every queued follow-up for one member.
 func (h *Hub) ClearQueued(channelID, topicID, memberID string) {
+	defer h.refreshStages()
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	cleared := false
 	if live := h.live[key]; live != nil && len(live.queue) > 0 {
+		for _, q := range live.queue {
+			h.markStageOutcomeLocked(q.stage, "cancelled")
+		}
 		markQueuedSkippedLocked(live, live.queue)
 		live.queue = nil
 		cleared = true
@@ -1691,6 +1769,7 @@ func (h *Hub) OnMemberNeedsInput(channelID, topicID, memberID string, waiting bo
 		}
 	}
 	h.mu.Unlock()
+	h.refreshStages()
 	h.emitEvent(ChangeEvent{Kind: ChangeMemberState, ChannelID: channelID, TopicID: topicID, MemberID: memberID})
 }
 
@@ -1910,6 +1989,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	if snapper != nil && strings.TrimSpace(snapDir) != "" {
 		afterTree = snapper.Capture(ctx, self.Remote, snapDir)
 	}
+	audit := h.captureTurnAudit(msgID, afterTree)
 	ch = h.withSkills(ch)
 	// Serialize deduplication and publication across parallel completions.
 	h.finishMu.Lock()
@@ -1981,6 +2061,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	}
 	doneMsg.cronRun = m.cronRun
 	defer h.holdRunLocked(m.cronRun)()
+	defer h.holdStageLocked(m.stage)()
 	stopStreamFlushLocked(m)
 	deferred := m.deferred
 	m.deferred = nil
@@ -1999,9 +2080,11 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	nextQueued := m.nextQueued(ch, topicID, memberID, w, paused, work)
 	if nextQueued != nil {
 		defer h.holdRunLocked(nextQueued.msg.scheduledRun())()
+		defer h.holdStageLocked(nextQueued.stage)()
 	}
 	h.mu.Unlock()
 	h.finishMu.Unlock()
+	h.persistTurnAudit(msgID, audit, doneMsg.Status, tools, interrupted, finalText, work.Group)
 	if !interrupted && len(targets) == 0 && len(deferred) == 0 {
 		if foundHint && nextHint != "" {
 			_ = h.store.UpdateTopicNextHint(topicID, nextHint)
@@ -2126,10 +2209,13 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	run := m.cronRun
 	turnCaller := cloneCaller(m.caller)
 	defer h.holdRunLocked(run)()
+	defer h.holdStageLocked(m.stage)()
+	failedStage := m.stage
 	dir := m.effectiveWorkDir
 	if isQuota {
 		for _, q := range m.queue {
 			defer h.holdRunLocked(q.msg.scheduledRun())()
+			defer h.holdStageLocked(q.stage)()
 		}
 		h.store.setQuotaCooldown(memberID, errMsg)
 		queued = append(queued, m.queue...)
@@ -2175,10 +2261,15 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 			m.queue = m.queue[1:]
 			next = &q
 			defer h.holdRunLocked(q.msg.scheduledRun())()
+			defer h.holdStageLocked(q.stage)()
 		}
 	}
 	m.deferred = nil
 	m.interrupting = false
+	audit := h.takeTurnAudit(msgID)
+	if audit == nil && !isQuota {
+		h.markStageOutcomeLocked(failedStage, "error")
+	}
 	h.releaseMemberWorkspaceLocked(m)
 	h.mu.Unlock()
 
@@ -2211,6 +2302,10 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 			CreatedAt:  time.Now(),
 		})
 	}
+	if audit != nil {
+		audit.capture("")
+		h.persistTurnAudit(msgID, audit, MessageError, tools, true, partial, failed.Group)
+	}
 	if next != nil {
 		h.runQueued(context.Background(), channelID, topicID, memberID, *next)
 	}
@@ -2230,6 +2325,11 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 			}
 		}
 		h.notifyReason(channelID, "", protocol.ReasonTurnFailed)
+	}
+	if isQuota && !handedOff && audit == nil {
+		h.mu.Lock()
+		h.markStageOutcomeLocked(failedStage, "error")
+		h.mu.Unlock()
 	}
 	if !interrupted && !handedOff && msgID > 0 {
 		h.returnDispatchFailure(channelID, topicID, failed, errMsg, run, turnCaller)

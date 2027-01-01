@@ -76,6 +76,9 @@ func (h *handler) registerMesh() {
 		}
 		return m.exchange.Serve(n, q, m.changed)
 	})
+	h.rpc.RegisterWithMeta(protocol.MethodMeshTopology, rpc.LocalOnlyMeta(false, true), func(_ context.Context, _ json.RawMessage) (any, error) {
+		return m.topology()
+	})
 	h.rpc.RegisterWithMeta(protocol.MethodMeshStatus, rpc.LocalOnlyMeta(false, true), func(_ context.Context, raw json.RawMessage) (any, error) {
 		var q protocol.HostsHostParams
 		if json.Unmarshal(raw, &q) != nil || q.Host == "" {
@@ -98,7 +101,20 @@ func (m *meshManager) mobile(group string) (chatbridge.MeshStatus, error) {
 	if n == nil {
 		return chatbridge.MeshStatus{}, errors.New("mesh disabled")
 	}
-	status := chatbridge.MeshStatus{Workspace: n.Store.Workspace, Node: n.Store.Node, Progress: map[string]int64{}}
+	ready, err := n.Store.Ready()
+	if err != nil || !ready {
+		return chatbridge.MeshStatus{}, errors.New("mesh initial history sync pending")
+	}
+	cutoff, err := n.Store.HistoryCutoff()
+	if err != nil {
+		return chatbridge.MeshStatus{}, err
+	}
+	if has, e := n.Store.HasReceipts(); e != nil {
+		return chatbridge.MeshStatus{}, e
+	} else if !has {
+		cutoff = 0
+	}
+	status := chatbridge.MeshStatus{Workspace: n.Store.Workspace, Node: n.Store.Node, Progress: map[string]int64{}, HistorySince: cutoff}
 	if c := m.snapshot(); c != nil && c.Managed && !c.Detached && c.Roster != nil {
 		status.Managed = true
 		status.Directory = map[string]chatbridge.PairRoutes{}
@@ -269,6 +285,9 @@ func (m *meshManager) install(q protocol.MeshInstall) error {
 		return errors.New("invalid mesh roster member")
 	}
 	next := *cfg
+	if cfg.Roster == nil && q.ReceiptVersion == channels.MeshReceiptVersion && !q.Detach {
+		next.BoundedJoin = true
+	}
 	next.Roster = q.Roster
 	next.Peers = maps.Clone(q.Roster.Peers)
 	next.Detached = q.Detach
@@ -525,7 +544,7 @@ func (m *meshManager) syncHost(ctx context.Context, c *mesh.Config, host string,
 	}
 	if install {
 		r := m.relayConfig()
-		req := protocol.MeshInstall{MeshPrepare: protocol.MeshPrepare{Workspace: c.Workspace, Node: slot}, Peers: c.Peers, Roster: c.Roster, RelayURL: r.URL, RelayKey: r.Key}
+		req := protocol.MeshInstall{MeshPrepare: protocol.MeshPrepare{Workspace: c.Workspace, Node: slot}, Peers: c.Peers, Roster: c.Roster, RelayURL: r.URL, RelayKey: r.Key, ReceiptVersion: channels.MeshReceiptVersion}
 		if err := m.request(ctx, host, attempt, protocol.MethodMeshInstall, req, nil); err != nil {
 			return false, err
 		}
@@ -786,7 +805,7 @@ func (m *meshManager) withdraw(ctx context.Context) {
 		}
 		job, cancel := context.WithTimeout(ctx, 2*time.Second)
 		r := m.relayConfig()
-		q := protocol.MeshInstall{MeshPrepare: protocol.MeshPrepare{Workspace: c.Workspace, Node: slot}, Peers: c.Peers, Roster: c.Roster, RelayURL: r.URL, RelayKey: r.Key}
+		q := protocol.MeshInstall{MeshPrepare: protocol.MeshPrepare{Workspace: c.Workspace, Node: slot}, Peers: c.Peers, Roster: c.Roster, RelayURL: r.URL, RelayKey: r.Key, ReceiptVersion: channels.MeshReceiptVersion}
 		_ = m.request(job, host, status.Attempt, protocol.MethodMeshInstall, q, nil)
 		cancel()
 	}

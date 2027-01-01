@@ -1,190 +1,182 @@
 <div align="center">
-  <img src="resources/icon.png" width="112" alt="CodeBay Go 图标" />
+  <img src="resources/icon.png" width="112" alt="CodeBay 海獭船长图标" />
   <h1>CodeBay Go</h1>
-  <p><strong>把 AI Agent、终端、编辑器与 Git 装进一个原生工作台。</strong></p>
-  <p>CodeBay Go 是一个用 Go 构建的桌面开发工作台：让 Claude Code、Codex、DeepSeek Harness 等 Agent 在本地或远端 SSH 机器上协作、写代码、跑命令，而代码、差异与进度始终清晰地呈现在你眼前。</p>
+  <p><strong>You're the captain. AI is your crew.</strong></p>
+  <p>面向开发者的原生 AI 协作开发平台，让多个 Agent 在不同机器上组成团队，从需求、设计、实现、验证到交付持续演进。</p>
   <p>
-    <a href="https://github.com/codebay-labs/CodeBay-GO/releases/latest"><img src="https://img.shields.io/github/v/release/codebay-labs/CodeBay-GO?label=release&color=4F7BFF&style=flat-square" alt="最新版本" /></a>
-    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-111827?style=flat-square" alt="支持平台：macOS、Windows、Linux" />
-    <img src="https://img.shields.io/badge/UI-Go%20%2B%20mygo-00ADD8?style=flat-square" alt="原生 Go + mygo 界面" />
-    <img src="https://img.shields.io/badge/terminal-libghostty--vt-555?style=flat-square" alt="libghostty-vt 终端" />
+    <a href="https://github.com/codebay-labs/CodeBay-GO/releases/latest"><img src="https://img.shields.io/github/v/release/codebay-labs/CodeBay-GO?label=release&amp;color=4F7BFF&amp;style=flat-square" alt="最新版本" /></a>
+    <img src="https://img.shields.io/badge/desktop-macOS%20%7C%20Windows-111827?style=flat-square" alt="桌面平台" />
+    <img src="https://img.shields.io/badge/mobile-Android-8FAE50?style=flat-square" alt="Android 手机端" />
+    <img src="https://img.shields.io/badge/remote-Linux%20%7C%20SSH-555?style=flat-square" alt="Linux SSH 远端" />
+    <img src="https://img.shields.io/badge/native-Go%20%2B%20mygo-00ADD8?style=flat-square" alt="Go + mygo 原生界面" />
   </p>
+  <p><a href="#快速开始">快速开始</a> · <a href="#核心能力">核心能力</a> · <a href="#手机端">手机端</a> · <a href="#开发与文档">开发与文档</a></p>
 </div>
 
-<p align="center">
-  <img src="docs/images/agent-workbench.png" alt="CodeBay Go：Agent 对话、工具调用与 Diff 审查" width="100%" />
-</p>
+<p align="center"><img src="docs/images/stage-deliverables.png" alt="CodeBay：群聊协作与阶段成果中心" width="100%" /></p>
 
-## 为什么是 CodeBay Go
+## 为什么选择 CodeBay
 
-- **原生桌面，不是网页套壳。** Go + mygo 构建原生界面，终端基于 libghostty-vt；窗口与后台 daemon 共用同一个二进制，启动快、占用低，退出后会话还能保留。
-- **Agent 全程可见、可控。** 既能直接在终端里运行，也能用 ACP 对话模式查看流式回答、工具调用、任务计划、Diff 和审批请求；两种模式随 Agent 切换，重启后还能接回原会话。
-- **本地与远端是一套工作流。** SSH 远程项目、远程频道成员、远端 Git 与语言服务都在服务器执行，操作体验和本机一致。
-- **从写代码到提交都顺手。** 编辑器、LSP、Diff 批注、Git 工作台、工作树和提交信息生成都在同一个窗口里完成。
+传统 AI 编程助手通常围绕一个终端或一次会话工作。CodeBay 将多个真实 Agent、项目环境、协作记录和交付物放进同一工作空间；你是船长，Agent 是各司其职的船员。开发并不止于聊天结束：代码修改要可审计，Demo 要能预览，成果和知识要能被下一次任务使用。
+
+- **一个需求，一次完整交付**：自动关联并行执行、接力、代码变化、文件、验收和结果，不用在多个会话之间拼接进度。
+- **多机器，独立工作**：本机和 SSH 服务器可以加入去中心化 Mesh，各节点持久化协作记录；桌面关闭后，手机仍可按实际在线情况连接已授权节点。
+- **开发知识持续积累**：群级知识库自动沉淀有价值的结论及成果版本，跨话题检索、按需复用，不把全部历史塞进提示词。
+- **原生工作台**：Go + mygo 桌面 UI、libghostty-vt 终端、原生 Android UI，设备不是运行同一网页的多个壳。
 
 ## 核心能力
 
-### 多 Agent 工作台
+### 1. 多 Agent 团队协作
+
+把 Claude Code、Codex、OpenCode、DeepSeek Harness、Antigravity、OMP 等 Agent 配置成群聊成员。成员可绑定不同的本机或 SSH 环境，各自保留原生运行方式、工具和技能。
+
+- 群聊、私聊、按需求 / Bug / 排查隔离的话题；`@` 提及、默认主理人、任务分类及自动派单。
+- 设计、研发、排查、验收等角色按职责协作，支持用户审批、权限规则、接力、停止与重试。设计成员可制作符合权限范围的文档与原型，而不是一律禁止写文件。
+- ACP 会话呈现流式回答、工具调用、任务计划、实际上下文用量和 Diff；可在终端模式与 ACP 模式间切换，支持保留后台会话。
+- 按成员自动发现技能、按需读取历史，内置上下文引擎进行有界增量折叠；遵循 Agent 实际模型窗口，不强制所有 Agent 使用同一种代理。
+
+<p align="center"><img src="docs/images/channels-collab.png" alt="群聊话题详情、成员和群聊设置" width="100%" /></p>
+
+### 2. 阶段成果中心
+
+一条用户需求对应一个阶段，同一轮 Agent 协作、接力以及多个发布物合并到一张卡。在桌面右栏「阶段成果」或手机成果中心可以查看：
+
+| 成果 | 能力 |
+|---|---|
+| 原始需求与进度 | 长需求默认折叠，可定位原消息；关联处理人、状态、待决与验证信息。 |
+| 文件与 Demo | HTML、CSS、JS、图片等静态资源打包，固定版本预览；普通文件及 ZIP 可查看或下载。 |
+| 代码审计 | Git 与非 Git 工作目录均可捕获受限的前后变化；展示可读取的 Diff、修改摘要与证据。 |
+| 执行证据 | 原始回复、变更归属、实际验证记录及失败状态，旧版本无快照的内容不会伪造 Diff。 |
+
+多个文件在同一阶段直接列出，不再各占一张成果卡。历史、源节点与版本按需查看，正常状态保持界面简洁。HTML Demo 在隔离预览中运行，包内相对资源、CSS 与 JavaScript 可交互；需要外部 API 的动态应用仍须独立配置服务。
+
+[成果中心与审计设计](docs/deliverables.md)
+
+### 3. 自动群聊知识库
+
+已完成且有实际价值的阶段会自动沉淀精简快照：已报告的结论、原型、代码变更、验收证据和不可变产物引用。知识归属群聊，来源话题仍可追溯；同一群内的新话题可以搜索和复用历史 Demo，而不要求用户手工记忆、复制或整理每一轮回复。
+
+- 不额外调用模型创建知识快照；不重复保存文件正文，不自动沉淀寒暄或未恢复的失败任务。
+- 自动匹配相关知识最多 **3 条，总计 900 UTF-8 字节**（含索引提示）；无相关命中则不注入。Agent 可以通过 MCP 显式检索和按需读取精确版本。
+- 版本历史、来源阶段、预览及复用；保留手动收藏能力。
+
+<p align="center"><img src="docs/images/group-knowledge.png" alt="跨话题自动知识沉淀与版本复用" width="100%" /></p>
+
+[群知识库设计与上下文预算](docs/group-knowledge.md)
+
+### 4. 去中心化 Mesh 工作空间
+
+在桌面「项目管理 → Mesh 组网」添加可信 SSH 服务器，各成员节点独立持久化协作数据，通过已验证的直连或 Relay 同步；桌面不是中心转发服务器。拓扑绿色实线表示本机观察到的直连，蓝色虚线表示 Relay，未探测到的链路不会绘制。
+
+<p align="center"><img src="docs/images/mesh-topology.png" alt="Mesh 组网拓扑、直连及 Relay 线路、成员管理" width="100%" /></p>
+
+- 新加入的空节点默认补齐最近 **7 天**，保留必要的历史引用，既有副本不裁剪；快照不可用时完整回填。
+- 小型交付正文按有界预算复制（单文件 **2 MiB**、单轮 **4 MiB**）；大成果只复制清单、版本、哈希及来源节点，查看时按需读取。
+- 支持协商压缩同步数据，端到端加密传输；验证内容、成员身份及权限，避免断线后的重复写入。手机在已授权且实际可用的节点之间切换。
+- **不自动同步项目代码、模型凭据或执行进程。** 来源离线且没有正文副本时，仍可看成果记录，但不能预览原文件。仅 SSH 连通不代表独立同步已经成功；远端常驻能力应实际确认。
+
+[Mesh 组网、历史策略与运维](docs/mesh.md)
+
+### 5. 原生开发工作台
+
+<p align="center"><img src="docs/images/agent-workbench.png" alt="ACP 对话、工具调用与代码 Diff 审阅" width="100%" /></p>
 
 | 能力 | 说明 |
 |---|---|
-| 多 Agent 并行 | 内置 Claude Code、Codex、OpenCode、DeepSeek Harness、Antigravity、OMP，composer 可一次启动多个 Agent，支持新建工作树与附件。 |
-| ACP 对话模式 | 流式回答、工具使用卡片、任务计划、审批请求和 Diff 审阅；重启后通过 `session/load` / `session/resume` 接回原会话。 |
-| 终端体验 | libghostty-vt 渲染，支持滚动回看、选区、搜索、Kitty 键鼠协议、剪贴板、主题与连字。 |
-| 自定义 Agent | 导入 JSON 定义并通过校验流水线；启用状态、可执行文件、运行参数与额外参数均可覆盖。 |
+| 多 Agent 和终端 | ACP 对话、并行计划、工具卡片、审批与原生 libghostty-vt 终端。 |
+| 文件与 LSP | 文件树、语法高亮、补全、跳转、诊断、格式化、远端语言服务与 Diff 行批注。 |
+| Git 工作台 | 暂存与提交、分支、日志、Diff、工作树组、AI 生成提交信息和破坏性操作确认。 |
+| SSH 远程开发 | 基础文件读取走 SSH/SFTP、只读 Git 走有界远端查询；执行、写入和有状态操作使用远端 daemon。 |
+| 桌面体验 | 深浅色、中英双语、命令面板、悬浮窗、后台会话、托盘、更新及通知。 |
 
-### 跨端协作频道 Channels
+## 手机端
 
-- **共享成员**：成员可绑定本地环境或远端 SSH 主机，按环境检测可用的 Agent 引擎，并缓存检测结果，下次打开先展示缓存再刷新。
-- **三类分工**：产能型负责写代码、跑命令与执行构建；判断型只读分析与方案评审；设计型专注文档、架构 / 前端 / API 设计。
-- **话题隔离**：按需求 / Bug / 排查 / 常规隔离消息与 ACP 上下文，首条回复自动提炼标题与分类，也支持手动编辑。
-- **协作机制**：`@` 提及接力、默认主理人、防呆规则硬性拦截、验收标准自动核验、技能标签直接选择。
-- **成员复用**：从任意频道复用配置开始新成员，或一键复制到其他频道；配置独立，会话从空白开始。
-
-#### 频道分工与技能
-
-选好工作环境和 Agent 后，在「职责与技能」中填写成员职责即可。新成员默认自动发现技能，合并 Agent 上报的技能和当前机器的项目、用户技能目录，过滤常用内置命令。同名技能优先采用 Agent 提供的说明。成员可通过 `member_list(target="成员标识")` 按需查询其他成员的技能说明。切换到「不推荐技能」只关闭频道推荐，不会禁用 Agent 自带的工具。
-
-已有手选清单的成员沿用「指定技能」。切换模式不会删除清单。原有自定义指令保留在「高级设置 → 补充指令」，只发给对应成员。
-
-在「频道设置 → 频道协作设置」选择协作模式、主理人和负责人。编辑任务类型可以设置描述和匹配关键词，用逗号分隔多个关键词。用户点名优先。未点名时，命中关键词最多且没有并列的类型优先分派。没有匹配、并列或无法选定负责人时交给主理人。内置类型支持 `role:dev`、`role:build` 和 `role:debug`，自定义类型可直接使用名称，例如 `[[请求:role:Data QA 核实日志]]`。已有话题可保留更严格的接力限制。
-
-「数据共享」控制后续发给成员的数据。关闭聊天共享后，只发送当前直接请求或接力任务，无法再查阅旧消息。关闭工作区共享后，不再向成员提供任务清单和待处理事项。关闭文件共享后，停止文件发布、读取、下载和补丁验收。用户直接发送的当前消息和配图仍可交给点名的成员。收紧范围时下一轮会启用新会话。关闭开关不会删除本地资料、撤回已发送的数据或清理已下载的文件。重新启用后，成员可以按需查询保留的资料。
-
-#### 话题工作区与 MCP
-
-右侧「当前任务」展示负责人、状态和回复摘要。待决、阻塞事项排在最前，点击「已处理」只清除提醒，不会授权或启动任务。展开「任务详情」可以查看执行过程、交付物、验收结果和来源消息。「共享文件」可直接打开本话题的文件与补丁，「历史」保留搜索、用量和上下文管理。
-
-成员直接回复即可，系统从回复提取摘要。「已回复」表示成员给出了答复，补丁是否通过验收以验收人的回报为准。需要跨话题复用的内容，由用户点击消息下方的「保存到群聊知识库」保存文字快照。后续话题会按预算引用生效中的知识，原消息的图片和工具输出不随文字保存。
-
-`codebay-channel` 提供以下 8 个 MCP 工具，按群聊共享和接力设置显示。旧工具名已移除。
-
-| 工具 | 用途 |
-| --- | --- |
-| `channel_messages` | 使用 `mode=recent/unread/get/sync` 读消息，或用 `mode=reply` 和消息编号单独引用回复。最终答复会自动送达。 |
-| `channel_search` | 按关键词或消息编号查本话题。指定 `scope=channel` 时只查群聊知识库。 |
-| `workspace_get` | 按需查看任务、派单、结果和待处理事项。每类默认返回 12 条，最多 50 条。 |
-| `member_list` | 查看可用成员、忙闲和排队情况。指定 `target` 时查询该成员的技能。 |
-| `member_dispatch` | `mode=ask/assign` 请求协作，`notify` 只通知，`verify` 指定补丁编号和版本发起验收。默认本轮结束后派发，`immediate=true` 可立即触发。 |
-| `task_report` | 用派单消息编号回报 `update/complete`，用 `block/decision` 提出阻塞或待决事项。验收人用 `pass/fail/blocked` 回报绑定版本的验收结果。 |
-| `artifact_publish` | 发布工作目录内的非隐藏文件，单个文件最多 16 MiB。用 `kind=patch` 发布补丁，发布不会自动应用补丁。 |
-| `artifact_read` | `action=list/read/diff/image` 查看列表、内容、差异或消息图片。超过 1 MiB 的文件用 `action=download` 校验后保存到 `codebay-inbox/`，不会覆盖内容不同的同名文件。 |
-
-支持资源订阅的客户端可订阅 `codebay://topic/events`，重连后用 `channel_messages(mode="sync", after=上次返回的游标)` 补读。远端成员沿用已有 SSH 通道。
-
-### 原生代码编辑与语言服务
-
-- 多文件标签、未保存提示、快捷键保存与关闭，交互沿用 IntelliJ IDEA 默认键位。
-- LSP 覆盖 25 种常见语言（Go、TypeScript/JavaScript、Python、Rust、C/C++、Swift、Java、C#、Ruby、PHP、Kotlin、Lua、Zig、Haskell、Dart、Shell、YAML、JSON、HTML/CSS、Markdown、Vue、Svelte、Terraform、TOML 等），提供补全、hover、诊断、格式化、跳转定义、查找使用处与重命名。
-- 多模块仓库按项目自动启动对应语言服务器；状态栏统一展示服务器状态、诊断计数与一键安装。
-- 文件预览支持语法高亮、行号、软换行、查找、图片与 CSV/TSV；Diff 支持并排 / 统一视图、行内高亮、hunk 导航和持久化行批注。
-- 行号菜单可开关 Git 注解列，按行查看作者与提交时间，点击注解直接打开对应提交的 Diff。
-
-### Git 工作台
-
-- 冲突 / 已暂存 / 未暂存 / 未跟踪四区分组，支持区头批量暂存、取消暂存与逐文件操作。
-- 提交框支持暂存计数、快捷键提交和 AI 生成提交信息；文件历史、标题 / 内容搜索与提交 Diff 随手可查。
-- 工作树与**工作树组**：多仓库共享同一条分支，支持全有或全无与回滚。
-- 分支面板支持检出、新建、重命名、删除、快进与 Fetch，破坏性操作带两阶段确认。
-
-### SSH 远程开发
-
-- 本地窗口统一调用本机 Daemon `HostRouter`。基础文件读取走 SSH/SFTP，类型化 Git 读取走有界远端 Git 命令或 SFTP 发现；终端、Agent、LSP、共享目录、文件/Git 写入和有状态操作仍走服务器 daemon（自动同步/安装 Linux 组件）。远端 daemon 不可用时，已有 SSH 权限的基础读取不受其部署状态阻塞。
-- 连接页实时展示连接进度与密码质询，失败原因与连接日志经 daemon `hosts.*` RPC / `host.*` 事件提供，密码取消后不会反复弹窗。
-- 远端 Agent 的启用状态、可执行文件、参数与自定义定义以服务器设置为准；远端项目文件通过 FUSE agent 挂载。
-- 远端频道成员可直接在服务器上干活，本地成员负责本机编译、内网查询或评审，跨端协作自然衔接。
-
-### 效率与桌面体验
-
-- `⌘K` 命令面板搜索会话、项目与命令；`⌥Space` 随时唤起悬浮窗；`⌘4` / `⌥⌘C` 直达频道。
-- daemon 模式支持保留会话退出，下次启动直接 attach 回原屏；窗口、标签与会话索引持久化。
-- 深色 / 浅色主题、中英双语界面、托盘常驻、系统菜单、可点击通知、深链与单实例锁。
-- 自定义 Agent 插件机制、项目级会话扫描与工作区聚合，以及 macOS / Windows 安装包与自动更新。
-
-## 界面一览
+CodeBay Android 采用原生 Compose 的夜航设计，同步会话、话题与 Agent 执行状态。手机不仅能看消息，也能处理审批、继续分配任务、查看成果和复用群级知识。在配对授权及 Mesh 路由可用的前提下，不必让桌面一直开着。
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/agent-workbench.png" alt="多 Agent 工作台：对话、工具调用与 Diff 审查" /></td>
-    <td width="50%"><img src="docs/images/channels-collab.png" alt="频道协作：话题、成员分工与防呆规则" /></td>
+    <td width="33%"><img src="docs/images/mobile-home.png" alt="Android 工作台" /></td>
+    <td width="33%"><img src="docs/images/mobile-chat.png" alt="Android 群聊与多 Agent 协作" /></td>
+    <td width="33%"><img src="docs/images/mobile-stage.png" alt="Android 需求阶段、交付文件与变更" /></td>
   </tr>
   <tr>
-    <td align="center">多 Agent 工作台：对话、工具调用与 Diff 审查</td>
-    <td align="center">频道协作：话题、成员分工与防呆规则</td>
+    <td align="center">工作台</td><td align="center">群聊协作</td><td align="center">阶段成果</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/editor-lsp.png" alt="编辑器、文件树与语言服务" /></td>
-    <td width="50%"><img src="docs/images/git-workbench.png" alt="Git 工作台与文件历史" /></td>
+    <td width="33%"><img src="docs/images/mobile-knowledge.png" alt="Android 群知识库" /></td>
+    <td width="33%"><img src="docs/images/mobile-approvals.png" alt="Android 任务与审批" /></td>
+    <td width="33%"><img src="docs/images/mobile-light.png" alt="Android 浅色主题" /></td>
   </tr>
   <tr>
-    <td align="center">编辑器、文件树与语言服务</td>
-    <td align="center">Git 工作台与文件历史</td>
+    <td align="center">群聊知识</td><td align="center">任务与审批</td><td align="center">浅色主题</td>
   </tr>
 </table>
+
+> 界面截图来自当前桌面原生 UI 和 Android 模拟器的合成演示数据，不包含真实项目、聊天内容或账户凭据。
 
 ## 快速开始
 
 ### 安装
 
+访问 [GitHub Releases](https://github.com/codebay-labs/CodeBay-GO/releases/latest) 下载最新版。
+
 | 平台 | 安装方式 |
 |---|---|
-| macOS 13+ | 从 [Releases](https://github.com/codebay-labs/CodeBay-GO/releases/latest) 下载 `.dmg`，或执行下方 `install.sh`。 |
-| Windows | 从 [Releases](https://github.com/codebay-labs/CodeBay-GO/releases/latest) 下载安装包。 |
-| Linux | 克隆源码后运行 `make build` 打包当前平台；CI 已覆盖构建验证。 |
+| macOS 13+（Apple Silicon） | 下载 ARM64 `.dmg` 安装包。 |
+| Windows（amd64） | 下载 `.exe` 安装包。 |
+| Android | 下载签名 `.apk`，在桌面开启手机配对后扫码。 |
+| Linux / 远端服务器 | 桌面连接可信 SSH 服务器时自动部署远端组件；Linux 桌面可从源码构建。 |
 
-macOS 与 Linux 也可以通过安装脚本安装最新版：
+macOS 也可从 Release 下载并检查官方 `install.sh` 后执行安装。请勿直接将旧版 daemon 覆盖到运行中的数据目录。Mesh 的成果协议涉及多个参与节点，升级时建议桌面、相关远端 daemon 与手机均使用同一版本。
 
-```sh
-curl -fsSL https://github.com/codebay-labs/CodeBay-GO/releases/latest/download/install.sh | sh
-```
+### 创建你的 AI 船员团队
 
-### 第一次打开
+1. 添加本地项目或 SSH 机器，安装需要的 Agent CLI 并完成相应授权。
+2. 在「消息」中创建群聊，添加成员，选择项目目录、Agent、职责与协作规则。
+3. 创建话题并 `@` 分配任务；在「阶段成果」查看需求与实际交付，在「群聊知识」搜索早期成果。
+4. 在「项目管理 → Mesh 组网」按需让可信服务器入网；通过桌面手机配对授权 Android。
 
-1. 添加本地项目，或连接一台 SSH 主机。
-2. CodeBay Go 会自动检测已安装的 Agent，在设置里启用需要的引擎。
-3. 在 composer 里选择 Agent 开始会话；需要团队协作时切到「频道」，添加成员后用 `@` 分配任务。
+## Agent MCP 与权限
 
-## 常用快捷键
+CodeBay 为群内 Agent 提供 `codebay-channel` MCP 工具。按实际群聊共享范围、成员职责和权限展示；关闭聊天、工作空间或文件共享会限制后续访问，不会删除历史资料或撤回已经下载的文件。
 
-| 快捷键 | 作用 |
+| 工具 | 用途 |
 |---|---|
-| `⌘K` | 搜索会话、项目与命令 |
-| `⌥Space` | 打开 / 收起悬浮窗 |
-| `⌘4` / `⌥⌘C` | 进入频道 |
-| `⌘F` | 在终端或编辑器中搜索 |
-| `⌘S` | 保存当前编辑文件 |
+| `channel_messages` | 按游标读近期、未读或指定消息，引用回复。 |
+| `channel_search` | 搜索话题；`scope=channel` 检索群知识，`knowledge_id` 查看精确条目。 |
+| `workspace_get` | 获取任务、派单、结果与待决事项。 |
+| `member_list` | 查询团队成员、状态、队列和目标成员技能。 |
+| `member_dispatch` | 按协作规则请求、分派、通知或发起验收。 |
+| `task_report` | 报告进度、完成情况、待决、阻塞与绑定版本的验收结论。 |
+| `artifact_publish` | 发布授权工作目录文件、补丁及 HTML 静态 Demo，单个文件最多 16 MiB。 |
+| `artifact_read` | 查看精确文件版本、差异、图片与下载；使用 `knowledge_id` 下载群内已授权的固定知识产物。 |
 
-Windows / Linux 下将 `⌘` 对应为 `Ctrl`，`⌥` 对应为 `Alt`。
+支持资源订阅的客户端可订阅 `codebay://topic/events`；重连后用 `channel_messages(mode="sync", after=上次游标)` 补读。
 
-## 开发
+## 开发与文档
 
-环境要求：Go（版本见 `go.mod`）、make，以及 libghostty-vt（未设置 `MYGO_GHOSTTY_VT` 时，mygo 插件会从 user cache 查找或从 GitHub Releases 下载；国内网络可先手动放到缓存目录）。
-
-```sh
-make run      # 编译并启动应用
-make build    # 打包当前平台到 build/<os>-<arch>/
-GOTOOLCHAIN=auto go run ./tools/dev/mockrender  # 用合成数据重新生成 docs/images 里的界面截图
-```
-
-提交前按改动面运行对应测试并重新打包：
+环境：Go（版本见 `go.mod`）、make、libghostty-vt 构建依赖。桌面、无界面 daemon / CLI 和 Relay 共用 `cmd/codebay` 源码，根据构建角色隔离 UI、数据库和服务依赖。
 
 ```sh
-go test ./internal/channels/ -count=1   # 示例：按改动选择对应包
-make build
+make run               # 编译并启动桌面
+make build             # 打包当前平台
+make verify-roles      # 验证构建角色隔离
+go test ./...          # 回归测试
+go vet ./...           # 静态检查
+cd android && ./gradlew testDebugUnitTest assembleDebug
 ```
 
-## 上下文压缩
+`make cli` 和 `make relay` 构建无界面 CLI 与中继；单一命令入口支持 `codebay daemon`、`codebay relay`、`codebay session`、`codebay rpc`、`codebay channel`、`codebay cron`。开发辅助工具位于 `tools/dev`，不进入安装包。
 
-在成员设置中开启上下文压缩后，执行该成员的本机或远端 daemon 使用内置引擎。压缩功能无需单独安装组件。Agent 自身需要的运行环境仍需保留。
-
-升级后，使用旧外置引擎的频道成员会在下次发言时新建会话。频道和话题中的消息仍然保留。开启聊天记录共享后，成员可通过 `channel_messages` 和 `channel_search` 查阅当前话题内有权限访问的历史。旧引擎的压缩引用、未发布的工具输出和内部对话不会导入新会话。
-
-## 更多文档
-
-- [架构与开发说明](docs/architecture.md)
-- [更新日志](CHANGELOG.md)
-- [ACP 交互设计](docs/acp-interaction-design.md)
-- [GitHub Releases](https://github.com/codebay-labs/CodeBay-GO/releases)
+| 文档 | 内容 |
+|---|---|
+| [成果与审计](docs/deliverables.md) | 需求阶段、不可变文件、HTML 预览和证据边界 |
+| [群知识库](docs/group-knowledge.md) | 自动快照、复用、安全和上下文预算 |
+| [Mesh](docs/mesh.md) | 去中心化组网、历史补齐、授权和故障切换 |
+| [架构](docs/architecture.md) | 桌面、daemon、远端与通信职责 |
+| [Android](docs/android-chat.md) | 手机连接、交互与配对 |
+| [ACP](docs/acp-interaction-design.md) | Agent 对话和工具交互 |
+| [更新日志](CHANGELOG.md) | 全部版本变更 |
 
 ## 致谢
 
@@ -192,17 +184,4 @@ make build
 
 ---
 
-<p align="center">如果 CodeBay Go 让你的 Agent 工作流更顺手，欢迎 Star 支持。</p>
-
-
-### 命令入口与构建角色
-
-同一套 `cmd/codebay` 源码提供三种构建，分别部署、不相互混入 UI 与服务依赖：
-
-- 默认构建：桌面窗口与本机 daemon；不带参数打开窗口，使用 `codebay daemon` 启动后台。
-- `-tags codebay_headless`：无 UI 的后台与控制 CLI，远程 Linux 自动部署仍沿用原资源和路径。
-- `-tags codebay_relay`：仅公网中继，`codebay relay -listen :8787`；不携带 daemon、数据库和 UI。
-
-控制命令：`codebay session <spawn|list|attach|kill>`、`codebay rpc <method> [json]`、`codebay channel <command>`、`codebay cron <command>`。开发辅助入口集中于 `tools/dev`，不进入安装包。
-
-`make cli` 和 `make relay` 分别生成 `.build-helpers/cli/codebay` 与 `.build-helpers/relay/codebay`，并提供历史命令名的兼容链接；旧的 daemon、MCP、Git editor、VFS 参数保持兼容。不要手工替换远端运行中的程序或更改其路径。
+<p align="center">You're the captain. AI is your crew. · 如果 CodeBay 帮你完成了更多工作，欢迎 Star。</p>

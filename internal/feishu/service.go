@@ -37,7 +37,6 @@ type link struct {
 	Sent                                 map[string]bool
 	PendingFiles                         map[int64]bool
 	OpenCards                            map[string]string
-	public                               []publicSideRecord
 }
 
 func (l *link) effective(b *binding) options {

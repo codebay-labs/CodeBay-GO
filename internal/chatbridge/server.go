@@ -503,8 +503,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleVerifyTopic(w, r)
 	case "/v1/workspace/search":
 		s.handleWorkspaceSearch(w, r)
+	case "/v1/workspace/knowledge":
+		s.handleWorkspaceKnowledge(w, r)
 	case "/v1/messages/context":
 		s.handleMessageContext(w, r)
+	case "/v1/workspace/deliverables":
+		s.handleDeliverables(w, r)
+	case "/v1/workspace/deliverable/artifact/blob":
+		s.handleDeliverableArtifactBlob(w, r)
+	case "/v1/workspace/deliverable/blob":
+		s.handleDeliverableBlob(w, r)
+	case "/v1/workspace/deliverables/milestone":
+		s.handleDeliverableMilestone(w, r)
 	case "/v1/workspace/artifacts":
 		s.handleWorkspaceArtifacts(w, r)
 	case "/v1/workspace/artifact/read":

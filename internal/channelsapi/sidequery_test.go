@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,12 @@ func TestDaemonSideQueryRPC(t *testing.T) {
 	}
 	if _, err := svc.sideCancel(context.Background(), body); err != nil {
 		t.Fatal(err)
+	}
+	// Old applications may still know the RPC but cannot start a side question.
+	r.RequestID, r.Kind, r.Question = "retired", "btw", "why?"
+	retired, _ := json.Marshal(r)
+	if _, err := svc.sideStart(context.Background(), retired); err == nil || !strings.Contains(err.Error(), protocol.CodeMethodNotFound) {
+		t.Fatalf("retired RPC admitted: %v", err)
 	}
 	msgs, _ := svc.store.ListTopicMessages(top.ID, 0)
 	if len(msgs) != 0 {

@@ -15,7 +15,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"math/big"
 	"net"
@@ -44,6 +43,7 @@ type Config struct {
 	MeshRelayKey string               `json:",omitempty"`
 	Detached     bool                 `json:",omitempty"`
 	ManagedRelay bool                 `json:",omitempty"`
+	BoundedJoin  bool                 `json:",omitempty"`
 	Retired      map[string]Retired   `json:",omitempty"`
 	Managed      bool                 `json:",omitempty"`
 	Hosts        map[string]int       `json:",omitempty"`
@@ -192,19 +192,30 @@ func newIdentity(workspace string, n int, addr string) (Config, error) {
 }
 
 type observation struct {
-	seen     time.Time
-	progress map[int]int64
+	seen            time.Time
+	progress        map[int]int64
+	version         int
+	cutoff          int64
+	ready, complete bool
+}
+type routeObservation struct {
+	seen time.Time
+	path string
 }
 type Network struct {
-	ctx          context.Context
-	mu           sync.Mutex
-	observations map[int]observation
-	autonomous   map[int]time.Time
-	roster       *protocol.MeshRoster
-	Store        *channels.MeshStore
-	server       *http.Server
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
+	ctx             context.Context
+	mu              sync.Mutex
+	bootstrapMu     sync.Mutex
+	bootstrapUntil  time.Time
+	snapshotAttempt map[int]bool
+	peers           map[int]Peer
+	observations    map[int]observation
+	autonomous      map[int]routeObservation
+	roster          *protocol.MeshRoster
+	Store           *channels.MeshStore
+	server          *http.Server
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
 }
 
 func Start(c Config, store *channels.Store, changed func()) (*Network, error) {
@@ -236,7 +247,7 @@ func StartManaged(c Config, store *channels.Store, changed func(), r Relay, rost
 	roots := x509.NewCertPool()
 	type routes struct{ direct, relay *http.Client }
 	clients := map[int]routes{}
-	active := map[string]bool{}
+	active := map[string]int{}
 	for n, p := range c.Peers {
 		if n == c.Node {
 			continue
@@ -246,7 +257,7 @@ func StartManaged(c Config, store *channels.Store, changed func(), r Relay, rost
 			return nil, errors.New("invalid mesh certificate")
 		}
 		block, _ := pem.Decode([]byte(p.Certificate))
-		active[string(block.Bytes)] = true
+		active[string(block.Bytes)] = n
 		newClient := func(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
 			return &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 				Transport: &http.Transport{IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 5 * time.Second,
@@ -299,8 +310,16 @@ func StartManaged(c Config, store *channels.Store, changed func(), r Relay, rost
 		}
 		return nil, err
 	}
+	if c.BoundedJoin {
+		if err = replica.ArmBootstrap(); err != nil {
+			if ln != nil {
+				ln.Close()
+			}
+			return nil, err
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	network := &Network{Store: replica, cancel: cancel, ctx: ctx, observations: map[int]observation{}, autonomous: map[int]time.Time{}, roster: c.Roster}
+	network := &Network{Store: replica, cancel: cancel, ctx: ctx, observations: map[int]observation{}, autonomous: map[int]routeObservation{}, roster: c.Roster, peers: c.Peers, bootstrapUntil: time.Now().Add(10 * time.Second), snapshotAttempt: map[int]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/changes", func(w http.ResponseWriter, r *http.Request) {
 		pos, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
@@ -317,27 +336,57 @@ func StartManaged(c Config, store *channels.Store, changed func(), r Relay, rost
 			return
 		}
 		raw := string(tlsState.PeerCertificates[0].Raw)
-		if !active[raw] && !retired[raw] {
+		if active[raw] == 0 && !retired[raw] {
 			http.Error(w, "mesh member unavailable", 403)
 			return
 		}
 		if encodedRoster != "" {
 			w.Header().Set(rosterHeader, encodedRoster)
 		}
-		if !active[raw] {
+		if active[raw] == 0 {
 			http.Error(w, "mesh membership retired", 403)
 			return
 		}
-		page, err := replica.Page(pos)
+		version, _ := strconv.Atoi(r.Header.Get(receiptHeader))
+		cutoff, known, err := parseHistoryRequest(r, version)
+		if err != nil {
+			http.Error(w, "invalid history request", 400)
+			return
+		}
+		if version < channels.MeshReceiptVersion {
+			if has, e := replica.HasReceipts(); e != nil || has {
+				http.Error(w, "peer receipt protocol required", 409)
+				return
+			}
+		}
+		if r.URL.Query().Get("bootstrap") == "1" && pos == 0 && version == channels.MeshReceiptVersion {
+			if sparse, e := replica.HasReceipts(); e != nil || sparse {
+				http.Error(w, "full history source required for bootstrap", 425)
+				return
+			}
+			confirmed, pending := network.confirmedFor(active[raw])
+			if pending {
+				http.Error(w, "waiting for existing peer capability and confirmation", 425)
+				return
+			}
+			if snap, e := replica.BuildSnapshotContext(r.Context(), active[raw], cutoff, confirmed); e == nil {
+				w.Header().Set(snapshotHeader, "1")
+				writeMeshJSON(w, r, snap, channels.MaxMeshSnapshotBytes)
+				return
+			} else if !errors.Is(e, channels.ErrMeshBootstrapUnavailable) {
+				http.Error(w, "bootstrap unavailable", 503)
+				return
+			}
+		}
+		page, err := replica.PageFor(pos, cutoff, known)
 		if err == nil {
-			page.Progress, err = replica.Progress()
+			err = replica.DecoratePage(&page)
 		}
 		if err != nil {
 			http.Error(w, "unavailable", 503)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(page)
+		writeMeshJSON(w, r, page, pageLimit)
 	})
 	server := &http.Server{Handler: mux, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 35 * time.Second, MaxHeaderBytes: 8192}
 	network.server = server
@@ -383,18 +432,27 @@ func StartManaged(c Config, store *channels.Store, changed func(), r Relay, rost
 			for ctx.Err() == nil {
 				var advanced, more bool
 				var err error
+				path := "direct"
 				if route.direct != nil {
 					advanced, more, err = network.pullRoster(ctx, replica, route.direct, n, name(n), rosterChanged)
 				}
 				if route.relay != nil && (route.direct == nil || err != nil) && ctx.Err() == nil {
+					path = "relay"
 					advanced, more, err = network.pullRoster(ctx, replica, route.relay, n, name(n), rosterChanged)
 				}
 				if err != nil {
 					if delay <= time.Second {
 						log.Printf("mesh peer %d: %v", n, err)
 					}
-					delay = min(30*time.Second, max(2*time.Second, delay*2))
+					if errors.Is(err, errBootstrapPending) {
+						delay = 250 * time.Millisecond
+					} else {
+						delay = min(30*time.Second, max(2*time.Second, delay*2))
+					}
 				} else {
+					network.mu.Lock()
+					network.autonomous[n] = routeObservation{seen: time.Now(), path: path}
+					network.mu.Unlock()
 					if advanced && changed != nil {
 						changed()
 					}
@@ -419,6 +477,32 @@ func (network *Network) pull(ctx context.Context, m *channels.MeshStore, client 
 }
 
 func (network *Network) pullRoster(ctx context.Context, m *channels.MeshStore, client *http.Client, peer int, address string, rosterChanged func(*protocol.MeshRoster)) (bool, bool, error) {
+	ready, err := m.Ready()
+	if err != nil {
+		return false, false, err
+	}
+	if !ready {
+		network.bootstrapMu.Lock()
+		defer network.bootstrapMu.Unlock()
+	}
+	ready, err = m.Ready()
+	if err != nil {
+		return false, false, err
+	}
+	eligible, err := m.CanBootstrap()
+	if err != nil {
+		return false, false, err
+	}
+	allowed, err := m.AllowBootstrap()
+	if err != nil {
+		return false, false, err
+	}
+	attempt := !ready && eligible && allowed && time.Now().Before(network.bootstrapUntil)
+	if !ready && allowed && !time.Now().Before(network.bootstrapUntil) {
+		if err = m.DeclineBootstrap(); err != nil {
+			return false, false, err
+		}
+	}
 	pos, err := m.Cursor(peer)
 	if err != nil {
 		return false, false, err
@@ -428,6 +512,9 @@ func (network *Network) pullRoster(ctx context.Context, m *channels.MeshStore, c
 		return false, false, err
 	}
 	req.Header.Set("Mesh-Workspace", m.Workspace)
+	if err = historyRequest(req, m, attempt); err != nil {
+		return false, false, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return false, false, err
@@ -451,19 +538,47 @@ func (network *Network) pullRoster(ctx context.Context, m *channels.MeshStore, c
 			}
 		}
 	}
+	if resp.StatusCode == 425 && attempt {
+		return false, false, errBootstrapPending
+	}
 	if resp.StatusCode != 200 {
 		return false, false, fmt.Errorf("replication HTTP %d", resp.StatusCode)
 	}
+	if resp.Header.Get(snapshotHeader) == "1" {
+		if !attempt {
+			return false, false, errors.New("unexpected mesh snapshot")
+		}
+		if err = m.StartSnapshotTransfer(); err != nil {
+			return false, false, err
+		}
+		var snap channels.MeshSnapshot
+		if err = readMeshHTTPJSON(resp, channels.MaxMeshSnapshotBytes, &snap); err != nil {
+			_ = m.DeclineBootstrap()
+			return false, false, err
+		}
+		changed, err := m.ApplySnapshot(peer, snap)
+		if err != nil {
+			_ = m.DeclineBootstrap()
+		}
+		if err == nil {
+			network.observePage(peer, channels.MeshPage{Progress: snap.Progress, ReceiptVersion: channels.MeshReceiptVersion, Ready: true, HistoryComplete: true})
+		}
+		return changed, true, err
+	}
 	var page channels.MeshPage
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&page); err != nil {
+	if err = readMeshHTTPJSON(resp, pageLimit, &page); err != nil {
 		return false, false, err
 	}
 	changed, err := m.Apply(peer, pos, page)
 	if err == nil {
-		network.Observe(peer, page.Progress)
-		network.mu.Lock()
-		network.autonomous[peer] = time.Now()
-		network.mu.Unlock()
+		network.observePage(peer, page)
+		if page.ReceiptVersion == 0 || page.Ready {
+			became, e := m.MarkReady(page.Progress)
+			changed = changed || became
+			if e != nil {
+				return false, false, e
+			}
+		}
 	}
 	return changed, len(page.Events) > 0, err
 }
@@ -482,7 +597,12 @@ func (n *Network) Close() {
 func (n *Network) Health(progress map[int]int64) (online, copies int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	online, copies = 1, 1
+	online, copies = 1, 0
+	if ready, err := n.Store.Ready(); err == nil && ready {
+		if has, e := n.Store.HasReceipts(); e == nil && !has {
+			copies = 1
+		}
+	}
 	for _, obs := range n.observations {
 		if time.Since(obs.seen) > 10*time.Second {
 			continue
@@ -495,7 +615,7 @@ func (n *Network) Health(progress map[int]int64) (online, copies int) {
 				break
 			}
 		}
-		if current {
+		if current && obs.ready && obs.complete {
 			copies++
 		}
 	}
@@ -537,13 +657,23 @@ func (n *Network) WatchProjects(store *projects.Store) {
 func (n *Network) Observe(peer int, progress map[int]int64) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.observations[peer] = observation{time.Now(), progress}
+	n.observations[peer] = observation{seen: time.Now(), progress: progress, ready: true, complete: true}
 }
 
 // Autonomous reports a recent successful authenticated direct/Relay page,
 // independent of desktop-owned SSH exchange.
 func (n *Network) Autonomous(peer int) bool {
+	return n.AutonomousRoute(peer) != ""
+}
+
+// AutonomousRoute identifies only the last independently successful route
+// observed within the same freshness window as Health.
+func (n *Network) AutonomousRoute(peer int) string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return time.Since(n.autonomous[peer]) <= 10*time.Second
+	obs := n.autonomous[peer]
+	if time.Since(obs.seen) > 10*time.Second {
+		return ""
+	}
+	return obs.path
 }

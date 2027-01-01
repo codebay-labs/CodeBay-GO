@@ -16,6 +16,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/quota"
+	"github.com/codebay-labs/codebay-go/internal/snapshot"
 )
 
 func (r *Router) handleRemoteEvent(host string, attempt uint64, kind string, raw json.RawMessage) {
@@ -718,4 +719,27 @@ func (r *Router) QuotaTest(ctx context.Context, remote string, src quota.CustomS
 	}
 	res.Host = remote
 	return res, nil
+}
+
+func (r *Router) BeginWorkspaceAudit(ctx context.Context, remote, dir, tree string) (string, error) {
+	raw, err := r.CallHost(ctx, remote, "snapshot.audit.begin", mustRawJSON(map[string]string{"directory": dir, "tree": tree}))
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	err = json.Unmarshal(raw, &out)
+	return out.ID, err
+}
+func (r *Router) FinishWorkspaceAudit(ctx context.Context, remote, id, tree string) (snapshot.AuditResult, error) {
+	var out snapshot.AuditResult
+	raw, err := r.CallHost(ctx, remote, "snapshot.audit.finish", mustRawJSON(map[string]string{"id": id, "tree": tree}))
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	return out, err
+}
+func (r *Router) DiscardWorkspaceAudit(ctx context.Context, remote, id string) {
+	_, _ = r.CallHost(ctx, remote, "snapshot.audit.discard", mustRawJSON(map[string]string{"id": id}))
 }

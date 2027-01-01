@@ -653,7 +653,7 @@ fun QuoteCard(
 }
 
 @Composable
-fun StatusRowCard(message: MessageDto, senderLabel: String, targetLabel: String) {
+fun StatusRowCard(message: MessageDto, senderLabel: String, targetLabel: String, onPreview: (() -> Unit)? = null) {
     val palette = LocalPalette.current
     val detail = message.text.trim()
     var icon = "note"
@@ -736,6 +736,7 @@ fun StatusRowCard(message: MessageDto, senderLabel: String, targetLabel: String)
                 .clip(RoundedCornerShape(14.dp))
                 .background(tint.copy(alpha = 0.07f))
                 .border(1.dp, tint.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+                .then(if (onPreview != null) Modifier.tap(onClick = onPreview).testTag("message-delivery-preview-${message.id}") else Modifier)
                 .padding(horizontal = 9.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -750,6 +751,7 @@ fun StatusRowCard(message: MessageDto, senderLabel: String, targetLabel: String)
             } else {
                 Spacer(Modifier.weight(1f))
             }
+            if (onPreview != null) UiIcon("chevron-right", 13.dp, tint)
         }
     }
 }

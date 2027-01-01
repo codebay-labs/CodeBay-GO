@@ -197,11 +197,11 @@ fun NewTopicOptionsSection(state: ChatUiState, vm: ChatViewModel) {
 @Composable
 fun GroupWorkspaceActionsSection(state: ChatUiState, group: GroupDto, vm: ChatViewModel) {
     val activeTopic = if (state.screen == Screen.TopicChat) ChatHelpers.topicOf(state, state.topicId) else null
-    val mainTopicId = state.routes["group:${group.id}"]?.topicId.orEmpty()
-    val outputTopicId = activeTopic?.rawId ?: mainTopicId
     val outputTitle = activeTopic?.title ?: group.name
 
     WorkspaceSheetDivider()
+    WorkspaceSheetRow(text = Loc.t("成果中心", "Deliverables"), icon = "code", tag = "group-action-deliverables", onClick = { vm.deliveryActions.open(group.id, activeTopic?.rawId.orEmpty(), outputTitle, state.screen) })
+    if (group.kind != "dm") WorkspaceSheetRow(text = Loc.t("群知识库", "Group knowledge"), icon = "folder", tag = "group-action-knowledge", onClick = { vm.knowledgeActions.open(group.id, group.name, state.screen) })
     WorkspaceSheetRow(
         text = if (group.pinned) Loc.t("取消置顶群聊", "Unpin group") else Loc.t("置顶群聊", "Pin group"),
         icon = "arrow-up",
@@ -223,22 +223,6 @@ fun GroupWorkspaceActionsSection(state: ChatUiState, group: GroupDto, vm: ChatVi
         tag = "group-action-search",
         onClick = { vm.workspaceActions.openSearch(group.id, activeTopic?.rawId.orEmpty(), state.screen) },
     )
-    if (outputTopicId.isNotEmpty()) {
-        WorkspaceSheetRow(
-            text = Loc.t("共享产物与代码 Diff", "Shared outputs & Diff"),
-            icon = "code",
-            tag = "group-action-outputs",
-            onClick = {
-                vm.workspaceActions.openWorkspaceOutputs(
-                    groupId = group.id,
-                    topicId = outputTopicId,
-                    topicTitle = outputTitle,
-                    tab = WorkspaceOutputsTab.Artifacts,
-                    returnScreen = state.screen,
-                )
-            },
-        )
-    }
     if (activeTopic != null) {
         WorkspaceSheetDivider()
         WorkspaceSheetRow(
@@ -280,6 +264,7 @@ fun DmManagementActionsSection(state: ChatUiState, peer: MemberView, vm: ChatVie
 
     WorkspaceSheetDivider()
     if (route != null) {
+        WorkspaceSheetRow(text = Loc.t("成果中心", "Deliverables"), icon = "code", tag = "dm-action-deliverables", onClick = { vm.deliveryActions.open(route.groupId, route.topicId, peer.name, Screen.DmChat) })
         WorkspaceSheetRow(
             text = if (pinned) Loc.t("取消置顶私聊", "Unpin chat") else Loc.t("置顶私聊", "Pin chat"),
             icon = "arrow-up",

@@ -18,13 +18,13 @@ type spec struct{ name, desc, fields, cap string }
 // The advertised surface is also the complete public allowlist.
 var specs = []spec{
 	{"channel_messages", "Read recent messages, get by id, fetch unread, sync after a cursor (wait up to 20s), or reply to a different message with id and text. Final answers are delivered automatically.", "mode? id? after? limit? wait? text?", "chat"},
-	{"channel_search", "Search this topic by keyword or #ID, or search user-saved group knowledge with scope=channel.", "text scope?", "chat"},
+	{"channel_search", "Search this topic by keyword or #ID. scope=channel searches reusable group knowledge and stage snapshots; returns JSON items with knowledge_id, source topic and exact artifact reference. Paginate with limit/offset; include_history=true also finds replaced records. Read one knowledge detail by knowledge_id (without text).", "text? scope? knowledge_id? limit? offset? include_history?", "chat"},
 	{"workspace_get", "Get task owners, status, results and unresolved blockers or decisions. Default 12, max 50 per section.", "limit?", "workspace"},
 	{"member_list", "List enabled members and availability. Supply target handle for skills, optionally filtered by text.", "target? text?", ""},
 	{"member_dispatch", "Use assign_review to wake the sender for acceptance after the assignee replies. followup queues instructions immediately for the next available turn without interrupting. notify only publishes, even with immediate=true. ask, assign and verify (patch id) wait for sender turn end unless immediate=true.", "target text mode? immediate? id? version?", "relay"},
 	{"task_report", "Report update/complete for your assignment id, block/decision for missing input, or pass/fail/blocked for a verification assignment id. Direct questions only need a final answer.", "status text id?", ""},
-	{"artifact_publish", "Share a project file or unified patch up to 16 MiB.", "path kind? name? text?", "files"},
-	{"artifact_read", "List files or read by id. Download requires a destination filename. For image use message id and 1-based version.", "action? id? version? path? patches_only?", "files"},
+	{"artifact_publish", "Share an immutable project file, unified patch or HTML demo bundle up to 16 MiB. kind=html_bundle accepts a dedicated static directory (index.html) or an HTML entrypoint with literal relative assets. HTML paths default to a bundle; use kind=file for a standalone file. Dynamic/external resources are not fetched.", "path kind? name? text?", "files"},
+	{"artifact_read", "List files or read by id in this topic. For cross-topic group knowledge artifacts use knowledge_id from channel_search(scope=channel), without id/version; it resolves the exact saved version. Download requires a destination filename. For image use message id and 1-based version.", "action? id? version? path? patches_only? knowledge_id?", "files"},
 	{"cron_manage", "Manage CodeBay Go persistent daemon scheduled tasks (cron jobs) for this channel that survive window close and restart. Actions: list, create, update, toggle, delete, run_now, runs. Schedule supports 5-field cron or @hourly/@daily/@weekly/@monthly/@every 30m.", "action job_id? name? schedule? text? mode? timezone? enabled? overlap? limit?", "cron"},
 	{"member_manage", "Inspect, create, or update channel members and global bot profiles (roles, persona, skills, engine, model, workdir). Actions: get, create, update, profiles, create_profile, update_profile. Handles are auto-generated and immutable after creation (use display_name/name to rename). Permission settings (auto_approve, permission_mode) are read-only and deletion is disabled.", "action member_id? target? profile_id? handle? display_name? name? agent_kind? model? thought_level? member_kind? role_kind? remote? work_dir? role? persona? skill_mode? skills? enabled? compact_percent? text?", ""},
 	{"topic_manage", "List, create, update, or assign tasks inside isolated topics of this channel (e.g. spin up a dedicated bug/feature/investigate topic and assign members to work there). Actions: list, create, assign, update.", "action topic_id? title? kind? description? done_means? status? target? targets? text? immediate? limit?", ""},
@@ -35,7 +35,7 @@ var choices = map[string][]string{
 	"channel_search.scope":      {"topic", "channel"},
 	"member_dispatch.mode":      {"ask", "assign", "notify", "followup", "assign_review", "verify"},
 	"task_report.status":        {"update", "complete", "block", "decision", "pass", "fail", "blocked"},
-	"artifact_publish.kind":     {"file", "patch"},
+	"artifact_publish.kind":     {"file", "patch", "html_bundle"},
 	"artifact_read.action":      {"list", "read", "diff", "download", "image"},
 	"cron_manage.action":        {"list", "create", "update", "toggle", "delete", "run_now", "runs"},
 	"cron_manage.mode":          {"main", "isolated"},
@@ -93,11 +93,11 @@ func toolsFor(caps *capabilities) []any {
 			}
 			typ := "string"
 			switch k {
-			case "id", "version", "limit", "after", "wait":
+			case "id", "version", "limit", "after", "wait", "offset":
 				typ = "integer"
 			case "compact_percent":
 				typ = "integer"
-			case "immediate", "patches_only", "enabled":
+			case "immediate", "patches_only", "enabled", "include_history":
 				typ = "boolean"
 			}
 			prop := map[string]any{"type": typ}
@@ -150,10 +150,13 @@ func Validate(c Call) error {
 		}
 		delete(args, key)
 	}
-	if len(args) > 0 || c.Args.ID < 0 || c.Args.After < 0 || c.Args.Version < 0 || c.Args.Wait < 0 || c.Args.Limit < 0 || len(c.Args.Text) > 32768 || len(c.Args.Name) > 256 {
+	if len(args) > 0 || c.Args.ID < 0 || c.Args.After < 0 || c.Args.Version < 0 || c.Args.Wait < 0 || c.Args.Limit < 0 || c.Args.Offset < 0 || c.Args.Offset > 1000 || len(c.Args.Text) > 32768 || len(c.Args.Name) > 256 {
 		return fmt.Errorf("invalid arguments")
 	}
 	a := c.Args
+	if len(a.KnowledgeID) > 128 || strings.TrimSpace(a.KnowledgeID) != a.KnowledgeID || strings.ContainsAny(a.KnowledgeID, "\x00\r\n") {
+		return fmt.Errorf("invalid knowledge_id")
+	}
 	if len(a.Handle) > 128 || len(a.DisplayName) > 256 || len(a.WorkDir) > 512 {
 		return fmt.Errorf("invalid arguments")
 	}
@@ -236,8 +239,27 @@ func Validate(c Call) error {
 		if a.Status != "decision" && a.Status != "block" && a.ID <= 0 {
 			return fmt.Errorf("assignment id required")
 		}
+	case "channel_search":
+		if a.Scope == "channel" {
+			if a.KnowledgeID != "" {
+				if strings.TrimSpace(a.Text) != "" || a.Limit != 0 || a.Offset != 0 || a.IncludeHistory {
+					return fmt.Errorf("knowledge_id selects one detail; omit query and pagination")
+				}
+			} else if strings.TrimSpace(a.Text) == "" || a.Limit > 20 {
+				return fmt.Errorf("channel knowledge search requires text and at most 20 items")
+			}
+		} else if strings.TrimSpace(a.Text) == "" || a.KnowledgeID != "" || a.IncludeHistory || a.Offset != 0 || a.Limit != 0 {
+			return fmt.Errorf("knowledge fields require scope=channel")
+		}
 	case "artifact_read":
-		if a.Action != "list" && a.ID <= 0 {
+		if a.KnowledgeID != "" {
+			if a.ID != 0 || a.Version != 0 || a.PatchesOnly || a.Action != "" && a.Action != "read" && a.Action != "download" {
+				return fmt.Errorf("knowledge_id selects one exact artifact for read or download")
+			}
+			if a.Action != "download" && a.Path != "" {
+				return fmt.Errorf("path requires download")
+			}
+		} else if a.Action != "list" && a.ID <= 0 {
 			return fmt.Errorf("id required")
 		}
 		if a.Action == "download" && a.Path == "" {

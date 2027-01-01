@@ -11,7 +11,6 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
-	"github.com/codebay-labs/codebay-go/internal/sidequery"
 )
 
 type retry struct {
@@ -601,7 +600,6 @@ func (s *Service) publishText(m channels.Message, final bool, b *binding, l *lin
 		return nil
 	}
 	cards := messageCards(title, color, body)
-	var delivered []publicSideRecord
 	for i, payload := range cards {
 		suffix := "body"
 		if i > 0 {
@@ -614,12 +612,6 @@ func (s *Service) publishText(m channels.Message, final bool, b *binding, l *lin
 		if r.Data.Thread != "" {
 			l.Thread = r.Data.Thread
 		}
-		if m.SenderType == channels.SenderMember && m.Status == channels.MessageDone && m.SenderID != "" {
-			delivered = append(delivered, publicSideRecord{Epoch: l.Epoch, Member: m.SenderID, RemoteID: r.Data.ID, Ref: sidequery.Reference{ID: m.ID, Text: sideCardText(payload)}})
-		}
-	}
-	for _, record := range delivered {
-		l.rememberPublic(record)
 	}
 	return nil
 }

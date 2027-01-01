@@ -1151,6 +1151,9 @@
             "data": {
               "type": "string"
             },
+            "digest": {
+              "type": "string"
+            },
             "end_line": {
               "type": "integer"
             },
@@ -1179,6 +1182,9 @@
               "type": "string"
             },
             "remote": {
+              "type": "string"
+            },
+            "source": {
               "type": "string"
             },
             "start_line": {
@@ -3722,6 +3728,9 @@
               ]
             },
             "directory_version": {
+              "type": "integer"
+            },
+            "history_since": {
               "type": "integer"
             },
             "managed": {
@@ -7738,6 +7747,12 @@
                       "size": {
                         "type": "integer"
                       },
+                      "source_node": {
+                        "type": "integer"
+                      },
+                      "source_only": {
+                        "type": "boolean"
+                      },
                       "version": {
                         "type": "integer"
                       }
@@ -7750,6 +7765,8 @@
                       "mime",
                       "name",
                       "size",
+                      "source_node",
+                      "source_only",
                       "version"
                     ],
                     "type": "object"
@@ -7817,6 +7834,1537 @@
       "x-meta": {
         "RequiredScopes": [
           "workspace:read"
+        ],
+        "AnyOfScopes": null,
+        "LocalOnly": false,
+        "Public": false,
+        "Mutating": false,
+        "Idempotent": true,
+        "HostRoutable": false,
+        "Declared": true
+      },
+      "x-projection": true
+    },
+    {
+      "name": "mobile.workspace.deliverable.artifact.blob",
+      "params": [
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "hash",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "offset",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "version",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "properties": {
+            "data": {
+              "anyOf": [
+                {
+                  "contentEncoding": "base64",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "done": {
+              "type": "boolean"
+            },
+            "hash": {
+              "type": "string"
+            },
+            "next_offset": {
+              "type": "integer"
+            },
+            "offset": {
+              "type": "integer"
+            },
+            "size": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "data",
+            "done",
+            "hash",
+            "next_offset",
+            "offset",
+            "size"
+          ],
+          "type": "object"
+        }
+      },
+      "x-meta": {
+        "RequiredScopes": [
+          "workspace:read"
+        ],
+        "AnyOfScopes": null,
+        "LocalOnly": false,
+        "Public": false,
+        "Mutating": false,
+        "Idempotent": true,
+        "HostRoutable": false,
+        "Declared": true
+      },
+      "x-projection": true
+    },
+    {
+      "name": "mobile.workspace.deliverable.blob",
+      "params": [
+        {
+          "name": "deliverable_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "hash",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "offset",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "properties": {
+            "data": {
+              "anyOf": [
+                {
+                  "contentEncoding": "base64",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "done": {
+              "type": "boolean"
+            },
+            "hash": {
+              "type": "string"
+            },
+            "next_offset": {
+              "type": "integer"
+            },
+            "offset": {
+              "type": "integer"
+            },
+            "size": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "data",
+            "done",
+            "hash",
+            "next_offset",
+            "offset",
+            "size"
+          ],
+          "type": "object"
+        }
+      },
+      "x-meta": {
+        "RequiredScopes": [
+          "workspace:read"
+        ],
+        "AnyOfScopes": null,
+        "LocalOnly": false,
+        "Public": false,
+        "Mutating": false,
+        "Idempotent": true,
+        "HostRoutable": false,
+        "Declared": true
+      },
+      "x-projection": true
+    },
+    {
+      "name": "mobile.workspace.deliverables",
+      "params": [
+        {
+          "name": "before",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "before_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "message_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "stage_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "view",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "properties": {
+            "items": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "agent_kind": {
+                        "type": "string"
+                      },
+                      "artifact_count": {
+                        "type": "integer"
+                      },
+                      "artifacts": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "digest": {
+                                  "type": "string"
+                                },
+                                "id": {
+                                  "type": "integer"
+                                },
+                                "message_id": {
+                                  "type": "integer"
+                                },
+                                "mime": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "size": {
+                                  "type": "integer"
+                                },
+                                "source_node": {
+                                  "type": "integer"
+                                },
+                                "source_only": {
+                                  "type": "boolean"
+                                },
+                                "version": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "digest",
+                                "id",
+                                "mime",
+                                "name",
+                                "size",
+                                "source_node",
+                                "source_only",
+                                "version"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "assignees": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "audit_count": {
+                        "type": "integer"
+                      },
+                      "author": {
+                        "type": "string"
+                      },
+                      "changes": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "added": {
+                                  "type": "integer"
+                                },
+                                "after_blob": {
+                                  "type": "string"
+                                },
+                                "after_digest": {
+                                  "type": "string"
+                                },
+                                "after_size": {
+                                  "type": "integer"
+                                },
+                                "after_source_only": {
+                                  "type": "boolean"
+                                },
+                                "attribution": {
+                                  "type": "string"
+                                },
+                                "before_blob": {
+                                  "type": "string"
+                                },
+                                "before_digest": {
+                                  "type": "string"
+                                },
+                                "before_size": {
+                                  "type": "integer"
+                                },
+                                "before_source_only": {
+                                  "type": "boolean"
+                                },
+                                "omission_reason": {
+                                  "type": "string"
+                                },
+                                "operation": {
+                                  "type": "string"
+                                },
+                                "patch_blob": {
+                                  "type": "string"
+                                },
+                                "patch_size": {
+                                  "type": "integer"
+                                },
+                                "patch_source_only": {
+                                  "type": "boolean"
+                                },
+                                "path": {
+                                  "type": "string"
+                                },
+                                "removed": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "added",
+                                "after_blob",
+                                "after_digest",
+                                "after_size",
+                                "after_source_only",
+                                "attribution",
+                                "before_blob",
+                                "before_digest",
+                                "before_size",
+                                "before_source_only",
+                                "omission_reason",
+                                "operation",
+                                "patch_blob",
+                                "patch_size",
+                                "patch_source_only",
+                                "path",
+                                "removed"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "channel_id": {
+                        "type": "string"
+                      },
+                      "contributors": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "coverage": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "integer"
+                      },
+                      "file_count": {
+                        "type": "integer"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "hosts": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "initiator": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "latest_message_id": {
+                        "type": "integer"
+                      },
+                      "member_id": {
+                        "type": "string"
+                      },
+                      "message_id": {
+                        "type": "integer"
+                      },
+                      "node": {
+                        "type": "string"
+                      },
+                      "pending_notes": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "type": "integer"
+                                },
+                                "text": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "source",
+                                "text"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "replica_count": {
+                        "type": "integer"
+                      },
+                      "reply_count": {
+                        "type": "integer"
+                      },
+                      "request_created_at": {
+                        "type": "integer"
+                      },
+                      "request_excerpt": {
+                        "type": "string"
+                      },
+                      "request_message_id": {
+                        "type": "integer"
+                      },
+                      "request_text": {
+                        "type": "string"
+                      },
+                      "request_text_truncated": {
+                        "type": "boolean"
+                      },
+                      "request_title": {
+                        "type": "string"
+                      },
+                      "result_ids": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "runtime_members": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "agent_kind": {
+                                  "type": "string"
+                                },
+                                "host": {
+                                  "type": "string"
+                                },
+                                "member_id": {
+                                  "type": "string"
+                                },
+                                "message_id": {
+                                  "type": "integer"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "queue_id": {
+                                  "type": "string"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "agent_kind",
+                                "host",
+                                "member_id",
+                                "message_id",
+                                "name",
+                                "queue_id",
+                                "state"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "source_node": {
+                        "type": "integer"
+                      },
+                      "stage_id": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "summary": {
+                        "type": "string"
+                      },
+                      "sync_state": {
+                        "type": "string"
+                      },
+                      "task_result": {
+                        "type": "string"
+                      },
+                      "task_status": {
+                        "type": "string"
+                      },
+                      "test_count": {
+                        "type": "integer"
+                      },
+                      "tests": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "output": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "output",
+                                "status"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "topic_id": {
+                        "type": "string"
+                      },
+                      "turn_count": {
+                        "type": "integer"
+                      },
+                      "verdict": {
+                        "type": "string"
+                      },
+                      "verifiers": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "version": {
+                        "type": "integer"
+                      },
+                      "workdir": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "agent_kind",
+                      "artifact_count",
+                      "artifacts",
+                      "assignees",
+                      "audit_count",
+                      "author",
+                      "changes",
+                      "channel_id",
+                      "contributors",
+                      "coverage",
+                      "created_at",
+                      "file_count",
+                      "host",
+                      "hosts",
+                      "id",
+                      "initiator",
+                      "kind",
+                      "latest_message_id",
+                      "member_id",
+                      "message_id",
+                      "node",
+                      "pending_notes",
+                      "replica_count",
+                      "reply_count",
+                      "request_created_at",
+                      "request_excerpt",
+                      "request_message_id",
+                      "request_text",
+                      "request_text_truncated",
+                      "request_title",
+                      "result_ids",
+                      "runtime_members",
+                      "source_node",
+                      "stage_id",
+                      "status",
+                      "summary",
+                      "sync_state",
+                      "task_result",
+                      "task_status",
+                      "test_count",
+                      "tests",
+                      "title",
+                      "topic_id",
+                      "turn_count",
+                      "verdict",
+                      "verifiers",
+                      "version",
+                      "workdir"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "next_before": {
+              "type": "integer"
+            },
+            "next_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "items",
+            "next_before",
+            "next_id"
+          ],
+          "type": "object"
+        }
+      },
+      "x-meta": {
+        "RequiredScopes": [
+          "workspace:read"
+        ],
+        "AnyOfScopes": null,
+        "LocalOnly": false,
+        "Public": false,
+        "Mutating": false,
+        "Idempotent": true,
+        "HostRoutable": false,
+        "Declared": true
+      },
+      "x-projection": true
+    },
+    {
+      "name": "mobile.workspace.deliverables.milestone",
+      "params": [
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "result_ids",
+          "required": true,
+          "schema": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "summary",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "title",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "topic_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "properties": {
+            "agent_kind": {
+              "type": "string"
+            },
+            "artifact_count": {
+              "type": "integer"
+            },
+            "artifacts": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "digest": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "integer"
+                      },
+                      "message_id": {
+                        "type": "integer"
+                      },
+                      "mime": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "integer"
+                      },
+                      "source_node": {
+                        "type": "integer"
+                      },
+                      "source_only": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "digest",
+                      "id",
+                      "mime",
+                      "name",
+                      "size",
+                      "source_node",
+                      "source_only",
+                      "version"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "assignees": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "audit_count": {
+              "type": "integer"
+            },
+            "author": {
+              "type": "string"
+            },
+            "changes": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "added": {
+                        "type": "integer"
+                      },
+                      "after_blob": {
+                        "type": "string"
+                      },
+                      "after_digest": {
+                        "type": "string"
+                      },
+                      "after_size": {
+                        "type": "integer"
+                      },
+                      "after_source_only": {
+                        "type": "boolean"
+                      },
+                      "attribution": {
+                        "type": "string"
+                      },
+                      "before_blob": {
+                        "type": "string"
+                      },
+                      "before_digest": {
+                        "type": "string"
+                      },
+                      "before_size": {
+                        "type": "integer"
+                      },
+                      "before_source_only": {
+                        "type": "boolean"
+                      },
+                      "omission_reason": {
+                        "type": "string"
+                      },
+                      "operation": {
+                        "type": "string"
+                      },
+                      "patch_blob": {
+                        "type": "string"
+                      },
+                      "patch_size": {
+                        "type": "integer"
+                      },
+                      "patch_source_only": {
+                        "type": "boolean"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "removed": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "added",
+                      "after_blob",
+                      "after_digest",
+                      "after_size",
+                      "after_source_only",
+                      "attribution",
+                      "before_blob",
+                      "before_digest",
+                      "before_size",
+                      "before_source_only",
+                      "omission_reason",
+                      "operation",
+                      "patch_blob",
+                      "patch_size",
+                      "patch_source_only",
+                      "path",
+                      "removed"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "channel_id": {
+              "type": "string"
+            },
+            "contributors": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "coverage": {
+              "type": "string"
+            },
+            "created_at": {
+              "type": "integer"
+            },
+            "file_count": {
+              "type": "integer"
+            },
+            "host": {
+              "type": "string"
+            },
+            "hosts": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "initiator": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "latest_message_id": {
+              "type": "integer"
+            },
+            "member_id": {
+              "type": "string"
+            },
+            "message_id": {
+              "type": "integer"
+            },
+            "node": {
+              "type": "string"
+            },
+            "pending_notes": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "source",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "replica_count": {
+              "type": "integer"
+            },
+            "reply_count": {
+              "type": "integer"
+            },
+            "request_created_at": {
+              "type": "integer"
+            },
+            "request_excerpt": {
+              "type": "string"
+            },
+            "request_message_id": {
+              "type": "integer"
+            },
+            "request_text": {
+              "type": "string"
+            },
+            "request_text_truncated": {
+              "type": "boolean"
+            },
+            "request_title": {
+              "type": "string"
+            },
+            "result_ids": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "runtime_members": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "agent_kind": {
+                        "type": "string"
+                      },
+                      "host": {
+                        "type": "string"
+                      },
+                      "member_id": {
+                        "type": "string"
+                      },
+                      "message_id": {
+                        "type": "integer"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "queue_id": {
+                        "type": "string"
+                      },
+                      "state": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "agent_kind",
+                      "host",
+                      "member_id",
+                      "message_id",
+                      "name",
+                      "queue_id",
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source_node": {
+              "type": "integer"
+            },
+            "stage_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "sync_state": {
+              "type": "string"
+            },
+            "task_result": {
+              "type": "string"
+            },
+            "task_status": {
+              "type": "string"
+            },
+            "test_count": {
+              "type": "integer"
+            },
+            "tests": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "output": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "output",
+                      "status"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "topic_id": {
+              "type": "string"
+            },
+            "turn_count": {
+              "type": "integer"
+            },
+            "verdict": {
+              "type": "string"
+            },
+            "verifiers": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "version": {
+              "type": "integer"
+            },
+            "workdir": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent_kind",
+            "artifact_count",
+            "artifacts",
+            "assignees",
+            "audit_count",
+            "author",
+            "changes",
+            "channel_id",
+            "contributors",
+            "coverage",
+            "created_at",
+            "file_count",
+            "host",
+            "hosts",
+            "id",
+            "initiator",
+            "kind",
+            "latest_message_id",
+            "member_id",
+            "message_id",
+            "node",
+            "pending_notes",
+            "replica_count",
+            "reply_count",
+            "request_created_at",
+            "request_excerpt",
+            "request_message_id",
+            "request_text",
+            "request_text_truncated",
+            "request_title",
+            "result_ids",
+            "runtime_members",
+            "source_node",
+            "stage_id",
+            "status",
+            "summary",
+            "sync_state",
+            "task_result",
+            "task_status",
+            "test_count",
+            "tests",
+            "title",
+            "topic_id",
+            "turn_count",
+            "verdict",
+            "verifiers",
+            "version",
+            "workdir"
+          ],
+          "type": "object"
+        }
+      },
+      "x-meta": {
+        "RequiredScopes": [
+          "chat:send"
+        ],
+        "AnyOfScopes": null,
+        "LocalOnly": false,
+        "Public": false,
+        "Mutating": true,
+        "Idempotent": false,
+        "HostRoutable": false,
+        "Declared": true
+      },
+      "x-projection": true
+    },
+    {
+      "name": "mobile.workspace.knowledge",
+      "params": [
+        {
+          "name": "group_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "include_history",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "q",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "properties": {
+            "items": {
+              "anyOf": [
+                {
+                  "items": {
+                    "properties": {
+                      "artifact": {
+                        "anyOf": [
+                          {
+                            "properties": {
+                              "digest": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "integer"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "local_available": {
+                                "type": "boolean"
+                              },
+                              "message_id": {
+                                "type": "integer"
+                              },
+                              "mime": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "size": {
+                                "type": "integer"
+                              },
+                              "source_node": {
+                                "type": "integer"
+                              },
+                              "source_only": {
+                                "type": "boolean"
+                              },
+                              "topic_id": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "digest",
+                              "id",
+                              "kind",
+                              "local_available",
+                              "message_id",
+                              "mime",
+                              "name",
+                              "size",
+                              "source_node",
+                              "source_only",
+                              "topic_id",
+                              "version"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "automatic": {
+                        "type": "boolean"
+                      },
+                      "channel_id": {
+                        "type": "string"
+                      },
+                      "content": {
+                        "type": "string"
+                      },
+                      "content_truncated": {
+                        "type": "boolean"
+                      },
+                      "created_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "created_by": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "pinned": {
+                        "type": "boolean"
+                      },
+                      "request_message_id": {
+                        "type": "integer"
+                      },
+                      "source_available": {
+                        "type": "boolean"
+                      },
+                      "source_msg_id": {
+                        "type": "integer"
+                      },
+                      "source_topic_title": {
+                        "type": "string"
+                      },
+                      "stage_id": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "superseded_by": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "topic_id": {
+                        "type": "string"
+                      },
+                      "updated_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "channel_id",
+                      "content",
+                      "created_at",
+                      "id",
+                      "kind",
+                      "status",
+                      "title",
+                      "updated_at"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "items"
+          ],
+          "type": "object"
+        }
+      },
+      "x-meta": {
+        "RequiredScopes": [
+          "chat:read"
         ],
         "AnyOfScopes": null,
         "LocalOnly": false,

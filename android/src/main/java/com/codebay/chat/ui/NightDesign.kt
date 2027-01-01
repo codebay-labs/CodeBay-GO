@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.testTag
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.ChatUiState
 import com.codebay.chat.core.ChatViewModel
+import com.codebay.chat.core.Screen
 import kotlin.math.sin
 
 /** Orbit artwork from the supplied night prototype, drawn in native Compose. */
@@ -78,7 +79,20 @@ internal fun NightApprovalCenter(state: ChatUiState, vm: ChatViewModel, onDismis
         .distinctBy { (_, item) -> listOf(item.groupId, item.topicId, item.memberId, item.kind, item.requestId.toString()) }
     IosSheet(Loc.t("任务与审批", "Tasks & approvals"), onDismiss = onDismiss, subtitle = Loc.t("${pending.size} 项待确认", "${pending.size} pending"), modifier = Modifier.testTag("night-approval-center")) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (pending.isEmpty()) AppText(Loc.t("暂无待审批事项", "No pending approvals"), color = p.text2, size = 14.sp, modifier = Modifier.padding(vertical = 20.dp))
+            val active = state.runtime.snapshots.flatMap { (group, snapshot) -> snapshot.topics.flatMap { (topic, runtime) -> runtime.members.map { (member, work) -> Triple(group, topic, member to work) } } }
+                .filter { (_, _, entry) -> entry.second.activeMsgId > 0 && entry.second.state in setOf("running", "needs_input", "error", "quota_exhausted") || entry.second.queue.isNotEmpty() }
+            if (active.isNotEmpty()) AppText(Loc.t("任务与成果", "Tasks and results"), color = p.text, size = 15.sp, weight = FontWeight.Bold)
+            active.forEach { (group, topic, entry) ->
+                val (member, work) = entry
+                val name = state.members.values.firstOrNull { (it.group == group || it.dmId == group) && it.id == member }?.name ?: member
+                if (work.activeMsgId > 0 && work.state in setOf("running", "needs_input", "error", "quota_exhausted")) {
+                    IosRow(title = work.activeTask.ifBlank { name }, subtitle = name, modifier = Modifier.testTag("home-task-stage-${work.activeMsgId}"), onClick = { onDismiss(); vm.deliveryActions.openRequest(group, topic, work.activeMsgId, name, Screen.Home) })
+                }
+                work.queue.forEach { queued ->
+                    IosRow(title = queued.text.ifBlank { Loc.t("排队任务", "Queued task") }, subtitle = "$name · " + Loc.t("排队中", "Queued"), modifier = Modifier.testTag("home-queue-stage-${queued.id}"), onClick = { onDismiss(); vm.deliveryActions.openQueuedRequest(group, topic, member, queued.id, name, Screen.Home) })
+                }
+            }
+            if (pending.isEmpty()) AppText(Loc.t("暂无待审批事项", "No pending approvals"), color = p.text2, size = 14.sp, modifier = Modifier.padding(vertical = 12.dp))
             pending.forEach { (group, item) ->
                 RuntimePendingCard(state, vm, item.groupId.ifEmpty { group }, item, beforeElicit = onDismiss)
             }

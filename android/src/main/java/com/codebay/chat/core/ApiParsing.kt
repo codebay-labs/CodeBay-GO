@@ -241,6 +241,9 @@ object ApiParsing {
             data = root.data ?: "",
             width = (root.width ?: 0L).toInt(),
             height = (root.height ?: 0L).toInt(),
+            immutable = (value as JValue.Obj).optBool("immutable"),
+            source = value.optString("source").orEmpty(),
+            digest = value.optString("digest").orEmpty(),
         )
     }
 

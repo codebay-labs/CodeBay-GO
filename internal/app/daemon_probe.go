@@ -24,10 +24,10 @@ type daemonProbe struct {
 	sessions      int
 }
 
-var channelSideMethods = []string{
-	protocol.MethodChannelsSideStart,
-	protocol.MethodChannelsSidePoll,
-	protocol.MethodChannelsSideCancel,
+var channelDeliverableMethods = []string{
+	protocol.MethodChannelsDeliverablesList,
+	protocol.MethodChannelsDeliverablesBlob,
+	protocol.MethodChannelsDeliverablesArtifactBlob,
 }
 
 // localRequiredMethods are the ACP daemon methods this build relies on. A
@@ -169,11 +169,11 @@ func legacyFeishuDaemon(methods []string) bool {
 }
 
 // staleChannelsDaemon reports a daemon that already hosts channels.* RPCs but
-// predates the channels.side.* methods, so it cannot be adopted by this build.
+// predates the deliverables methods, so it cannot be adopted by this build.
 func staleChannelsDaemon(methods []string) bool {
 	if !hasAllMethods(methods, []string{protocol.MethodChannelsList}) {
 		return false
 	}
-	required := append(append([]string(nil), channelSideMethods...), protocol.MethodChannelsRemoteStatus)
+	required := append(append([]string(nil), channelDeliverableMethods...), protocol.MethodChannelsRemoteStatus)
 	return !hasAllMethods(methods, required)
 }

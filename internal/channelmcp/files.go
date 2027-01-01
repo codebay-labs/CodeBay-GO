@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+
+	"github.com/codebay-labs/codebay-go/internal/htmlbundle"
 )
 
 func Hash(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -34,6 +36,12 @@ func withFiles(cwd string, req Call, send func(Call) Result) Result {
 		return send(req)
 	}
 	p := req.Args.Path
+	if publish && req.Args.Kind == "" {
+		low := strings.ToLower(p)
+		if strings.HasSuffix(low, ".html") || strings.HasSuffix(low, ".htm") {
+			req.Args.Kind = htmlbundle.Kind
+		}
+	}
 	if !validFile(p) {
 		return Result{Error: "expected a relative non-hidden project path"}
 	}
@@ -45,6 +53,18 @@ func withFiles(cwd string, req Call, send func(Call) Result) Result {
 		if r := send(check); r.Error != "" {
 			return r
 		}
+	}
+	if publish && req.Args.Kind == htmlbundle.Kind {
+		raw, warnings, err := htmlbundle.Capture(cwd, p)
+		if err != nil {
+			return Result{Error: err.Error()}
+		}
+		req.Data = raw
+		res := send(req)
+		if res.Error == "" && len(warnings) > 0 {
+			res.Text += "\nPreview warning: " + strings.Join(warnings, " ")
+		}
+		return res
 	}
 	root, err := os.OpenRoot(cwd)
 	if err != nil {

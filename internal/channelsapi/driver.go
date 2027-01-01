@@ -138,12 +138,14 @@ type daemonDriver struct {
 	sess       map[string]*daemonSession
 	remote     RemoteBridge
 	pushLocked chan struct{}
+	auditor    *snapshot.Auditor
 }
 
 func newDaemonDriver(svc *Service) *daemonDriver {
 	return &daemonDriver{
-		svc:  svc,
-		sess: map[string]*daemonSession{},
+		svc:     svc,
+		sess:    map[string]*daemonSession{},
+		auditor: snapshot.DefaultAuditor,
 	}
 }
 
@@ -996,4 +998,39 @@ func (d *daemonDriver) Diff(ctx context.Context, remote, dir, fromTree, toTree s
 		return rb.DiffSnapshot(ctx, remote, dir, fromTree, toTree)
 	}
 	return snapshot.Diff(ctx, dir, fromTree, toTree)
+}
+
+// RemoteAuditBridge leaves baseline content on its execution host.
+type RemoteAuditBridge interface {
+	BeginWorkspaceAudit(context.Context, string, string, string) (string, error)
+	FinishWorkspaceAudit(context.Context, string, string, string) (snapshot.AuditResult, error)
+	DiscardWorkspaceAudit(context.Context, string, string)
+}
+
+func (d *daemonDriver) BeginWorkspaceAudit(ctx context.Context, remote, dir, tree string) (string, error) {
+	if remote != "" {
+		if rb, ok := d.getRemote().(RemoteAuditBridge); ok {
+			return rb.BeginWorkspaceAudit(ctx, remote, dir, tree)
+		}
+		return "", fmt.Errorf("remote audit unavailable")
+	}
+	return d.auditor.BeginTree(ctx, dir, tree)
+}
+func (d *daemonDriver) FinishWorkspaceAudit(ctx context.Context, remote, id, tree string) (snapshot.AuditResult, error) {
+	if remote != "" {
+		if rb, ok := d.getRemote().(RemoteAuditBridge); ok {
+			return rb.FinishWorkspaceAudit(ctx, remote, id, tree)
+		}
+		return snapshot.AuditResult{}, fmt.Errorf("remote audit unavailable")
+	}
+	return d.auditor.FinishTree(ctx, id, tree), nil
+}
+func (d *daemonDriver) DiscardWorkspaceAudit(ctx context.Context, remote, id string) {
+	if remote != "" {
+		if rb, ok := d.getRemote().(RemoteAuditBridge); ok {
+			rb.DiscardWorkspaceAudit(ctx, remote, id)
+		}
+		return
+	}
+	d.auditor.Discard(id)
 }

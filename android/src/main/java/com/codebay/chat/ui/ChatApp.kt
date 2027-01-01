@@ -150,6 +150,10 @@ fun ChatApp(vm: ChatViewModel, activity: ComponentActivity) {
                 Screen.WorkspaceOutputs -> WorkspaceOutputsScreen(state, vm)
                 Screen.SnapshotDiff -> SnapshotDiffScreen(state, vm)
                 Screen.Quota -> QuotaScreen(state, vm)
+                Screen.Deliverables -> DeliverablesScreen(state, vm)
+                Screen.GroupKnowledge -> GroupKnowledgeScreen(state, vm)
+                Screen.DeliverableDetail -> DeliverableDetailScreen(state, vm)
+                Screen.DeliverablePreview -> DeliverablePreviewScreen(state, vm)
             }
             OverlayHost(state, vm)
             MemberManagementOverlayHost(state, vm)

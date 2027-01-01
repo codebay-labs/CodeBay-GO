@@ -1034,12 +1034,12 @@ private fun MessageItem(
             }
         }
     }
-    if (message.kind == "member" && message.workAction.isNotEmpty()) {
+    if ((message.kind == "member" && message.workAction.isNotEmpty()) || message.workAction in setOf("artifact_publish", "change_publish")) {
         val target = message.mentions.firstOrNull()?.let { handle ->
             mentionMembers.firstOrNull { it.handle == handle || it.name == handle }?.name
                 ?: ChatHelpers.memberLabel(handle)
         } ?: ""
-        StatusRowCard(message, item.sender.name, target)
+        StatusRowCard(message, item.sender.name, target, if (message.workAction in setOf("artifact_publish", "change_publish") && message.id > 0L && routeGroupId.isNotBlank() && routeTopicId.isNotBlank()) { { vm.deliveryActions.openMessage(routeGroupId, routeTopicId, message.id, ChatHelpers.chatTitle(state), state.screen) } } else null)
         return
     }
     val quoted = if (message.triggerId > 0L) {
@@ -1119,6 +1119,7 @@ private fun MessageItem(
                                                     }
                                                 }
                                                 if (message.id > 0L) {
+                                                    if (routeGroupId.isNotBlank() && routeTopicId.isNotBlank()) FooterIconAction("code", Loc.t("需求成果", "Request results"), "msg-delivery-${message.id}", palette.bubbleMeText.copy(alpha = 0.62f)) { vm.deliveryActions.openMessage(routeGroupId, routeTopicId, message.id, ChatHelpers.chatTitle(state), state.screen) }
                                                     FooterIconAction(
                                                         "quote",
                                                         Loc.t("引用", "Quote"),
@@ -1331,6 +1332,7 @@ private fun MessageItem(
                                     vm.notify(Loc.t("消息已复制", "Message copied"))
                                 }
                             }
+                            if (message.id > 0L && routeGroupId.isNotBlank() && routeTopicId.isNotBlank()) FooterIconAction("code", Loc.t("本轮成果", "Turn results"), "msg-delivery-${message.id}") { vm.deliveryActions.openMessage(routeGroupId, routeTopicId, message.id, ChatHelpers.chatTitle(state), state.screen) }
                             FooterIconAction(
                                 "quote",
                                 Loc.t("引用", "Quote"),
@@ -1672,7 +1674,7 @@ fun Composer(
             if (mode != "dm" && group != null && members.isNotEmpty()) NightRailChip(Loc.t("@ 成员", "@ Members"), onClick = { mentionExpanded = !mentionExpanded }, modifier = Modifier.testTag("night-mention-toggle"))
             if (mode != "dm" && group != null) NightRailChip(Loc.t("成员协作", "Collaborate"), onClick = { vm.openOverlay(Overlay.GroupInfo) })
             if (activeRoute != null) {
-                NightRailChip(Loc.t("文件区", "Files"), onClick = { vm.workspaceActions.openWorkspaceOutputs(activeRoute.groupId, activeRoute.topicId, group?.name.orEmpty(), returnScreen = state.screen) }, icon = "folder")
+                NightRailChip(Loc.t("成果中心", "Deliverables"), onClick = { vm.deliveryActions.open(activeRoute.groupId, if (state.screen == Screen.Group) "" else activeRoute.topicId, ChatHelpers.chatTitle(state), state.screen) }, modifier = Modifier.testTag("delivery-entry"), icon = "code")
                 NightRailChip(Loc.t("运行控制", "Runtime"), onClick = { vm.runtimeActions.openActions(activeRoute.groupId, activeRoute.topicId) })
             }
         }

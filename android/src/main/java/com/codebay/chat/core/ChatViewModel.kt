@@ -283,6 +283,7 @@ class ChatViewModel internal constructor(
                     // A disconnected route needs a fresh snapshot to reopen the subscription.
                     delay(15000)
                     discoverMesh()
+                    if (state.active && foreground && !state.unpairing) deliveryActions.poll()
                     if (state.active && !state.unpairing && foreground && state.route.meshSize > 0) {
                         drainOutbox()
                         refresh()
@@ -938,7 +939,7 @@ class ChatViewModel internal constructor(
                         val invite = Bridge.parseInvite(payload)
                         val client = pairing.pairQr(payload, null)
                         opened.add(client)
-                        val status = MeshVersion.parse(transport.call(client, "mesh", emptyMap()))
+                        val status = MeshVersion.parse(transport.call(client, "mesh", mapOf("history_window" to "1")))
                         require(ids.add(status.node))
                         require(workspace == null || workspace == status.workspace)
                         workspace = status.workspace
@@ -2982,6 +2983,8 @@ class ChatViewModel internal constructor(
         if (current.unpairing || current.manualRelayBusy) return true
         if (runtimeActions.handleBack()) return true
         if (memberActions.handleBack()) return true
+        if (deliveryActions.back()) return true
+        if (knowledgeActions.back()) return true
         if (workspaceActions.handleBack()) return true
         if (quotaActions.handleBack()) return true
         if (current.overlay != Overlay.None) {
@@ -3041,6 +3044,7 @@ class ChatViewModel internal constructor(
             state.screen != Screen.GroupSettings &&
             state.screen != Screen.TopicSettings &&
             state.screen != Screen.MessageSearch &&
+            state.screen !in setOf(Screen.Deliverables, Screen.DeliverableDetail, Screen.DeliverablePreview, Screen.GroupKnowledge) &&
             state.screen != Screen.WorkspaceOutputs &&
             state.screen != Screen.SnapshotDiff &&
             state.screen != Screen.Quota &&
@@ -3099,6 +3103,8 @@ class ChatViewModel internal constructor(
 
     val memberActions: MemberController by lazy { MemberController(this) }
     val workspaceActions: WorkspaceManageController by lazy { WorkspaceManageController(this) }
+    val knowledgeActions: KnowledgeController by lazy { KnowledgeController(this) }
+    val deliveryActions: DeliveryController by lazy { DeliveryController(this) }
     val quotaActions: QuotaController by lazy { QuotaController(this) }
 
     internal fun isForeground(): Boolean = foreground

@@ -15,6 +15,7 @@ internal data class MeshVersion(
     val progress: Map<String, Long>,
     val online: Int,
     val copies: Int,
+    val historySince: Long = 0,
 ) {
     companion object {
         fun parse(raw: JValue): MeshVersion {
@@ -29,6 +30,7 @@ internal data class MeshVersion(
                 },
                 obj.optLong("online", 1).toInt(),
                 obj.optLong("copies", 1).toInt(),
+                obj.optLong("history_since", 0).also { require(it >= 0) },
             )
         }
     }
@@ -44,6 +46,8 @@ internal fun meshInvites(link: String): List<String> {
 
 // Every node has its own token and certificate. A failed write must never
 // cross a node boundary, even when both routes support idempotency keys.
+internal class OriginUnavailableException : IOException("origin node unavailable")
+
 internal class MeshRouter(
     private val workspace: String,
     private val routes: List<List<Bridge>>,
@@ -65,11 +69,11 @@ internal class MeshRouter(
         order.forEach { it.rpc.disconnect() }
     }
 
-    private suspend fun version(bridge: Bridge, group: String?): MeshVersion {
-        val args = if (group.isNullOrEmpty()) emptyMap() else mapOf("group_id" to group)
+    private suspend fun version(bridge: Bridge, group: String?, enforceFloor: Boolean = true): MeshVersion {
+        val args = if (group.isNullOrEmpty()) mapOf("history_window" to "1") else mapOf("group_id" to group, "history_window" to "1")
         val version = MeshVersion.parse(transport.call(bridge, "mesh", args))
         retryAt.remove(bridge)
-        if (version.workspace != workspace || (nodeIds[bridge]?.let { it != version.node } == true) || floor.any { (k, v) -> (version.progress[k] ?: 0L) < v }) {
+        if (version.workspace != workspace || (nodeIds[bridge]?.let { it != version.node } == true) || (enforceFloor && floor.any { (k, v) -> (version.progress[k] ?: 0L) < v })) {
             throw StaleReplica()
         }
         return version
@@ -104,11 +108,32 @@ internal class MeshRouter(
             if (pending) throw IOException("revocation pending")
             return@withLock result
         }
+        val origin = (args["_origin_node"] as? Number)?.toLong()
+        if (action in setOf("deliverable_blob", "deliverable_artifact_blob")) {
+            require(!write && (origin == null || origin in 1L..255L))
+            val request = args - "_origin_node"
+            for (candidate in (listOfNotNull(active) + order).distinct()) {
+                if (closed) throw IOException("pairing changed")
+                if (origin != null && nodeIds[candidate]?.let { it != origin } == true) continue
+                try {
+                    // An immutable exact-version read may be served on an origin which is behind on unrelated topics.
+                    // Never advance the workspace cursor or select this route from an origin-only request.
+                    val verified = version(candidate, null, false)
+                    if (origin != null && verified.node != origin) continue
+                    val result = transport.call(candidate, action, request)
+                    if (closed || version(candidate, null, false).node != verified.node) continue
+                    return@withLock result
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { continue }
+            }
+            if (origin != null) throw OriginUnavailableException()
+            throw IOException("immutable content unavailable")
+        }
         val group = args["group_id"] as? String
         var unavailable = false
         var denied = false
         var allUnauthorized = true
-        val needsOwner = write || action == "runtime" || action == "file_preview"
+        val needsOwner = write || action == "runtime"
         for (candidate in (listOfNotNull(active) + order).distinct()) {
             if (closed) throw IOException("pairing changed")
             if ((retryAt[candidate] ?: 0) > System.currentTimeMillis()) {

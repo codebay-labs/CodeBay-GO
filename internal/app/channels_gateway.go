@@ -9,6 +9,12 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
+// Existing UI scope and artifact DTOs stay behind the channel gateway.
+type channelScope = channels.Channel
+type channelTopic = channels.Topic
+type channelArtifact = channels.Artifact
+type channelNote = channels.Note
+
 // Errors returned by the channel gateway when neither transport can serve a
 // call. They are deliberately descriptive and neutral so the UI can map them.
 var errChannelDaemonUnavailable = errors.New("the channel daemon is unavailable")
@@ -467,6 +473,12 @@ func (g *channelGateway) ListChannelKnowledge(channelID string, activeOnly bool)
 		"channel_id":  channelID,
 		"active_only": activeOnly,
 	}, &out)
+	return out, err
+}
+
+func (g *channelGateway) SearchChannelKnowledge(channelID, query string, limit int, includeHistory bool) ([]channels.KnowledgeItem, error) {
+	var out []channels.KnowledgeItem
+	err := g.rpc(protocol.MethodChannelsKnowledgeSearch, map[string]any{"channel_id": channelID, "query": query, "limit": limit, "include_history": includeHistory}, &out)
 	return out, err
 }
 

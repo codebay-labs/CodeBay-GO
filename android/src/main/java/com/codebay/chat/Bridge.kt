@@ -489,7 +489,61 @@ class Bridge private constructor(
                 checkedId(args, "member_id")
                 request("dm", linkedMapOf("group_id" to group, "member_id" to member))
             }
-            "mesh" -> request(if (args.containsKey("group_id")) "mesh?group_id=" + checkedId(args, "group_id") else "mesh")
+            "mesh" -> {
+                val query = mutableListOf<String>()
+                if (args.containsKey("group_id")) query.add("group_id=" + checkedId(args, "group_id"))
+                if (args["history_window"] == "1") query.add("history_window=1")
+                request("mesh" + if (query.isEmpty()) "" else "?" + query.joinToString("&"))
+            }
+            "knowledge" -> {
+                val group = checkedId(args, "group_id")
+                val query = args["q"] as? String ?: ""
+                val limit = (args["limit"] as? Number)?.toInt() ?: 40
+                require(query.toByteArray().size <= 256 && limit in 1..100)
+                request("workspace/knowledge?group_id=$group&q=${encodeQuery(query)}&limit=$limit&include_history=${args["include_history"] == true}")
+            }
+            "deliverables" -> {
+                val query = mutableListOf("group_id=" + checkedId(args, "group_id"))
+                if ((args["topic_id"] as? String).orEmpty().isNotEmpty()) query.add("topic_id=" + checkedId(args, "topic_id"))
+                if ((args["stage_id"] as? String).orEmpty().isNotEmpty()) query.add("stage_id=" + checkedId(args, "stage_id"))
+                val message = (args["message_id"] as? Number)?.toLong() ?: 0L
+                if (message > 0) query.add("message_id=$message")
+                val view = args["view"] as? String ?: ""
+                require(view in setOf("", "turns"))
+                if (view.isNotEmpty()) query.add("view=$view")
+                val before = (args["before"] as? Number)?.toLong() ?: 0L
+                val limit = (args["limit"] as? Number)?.toInt() ?: 30
+                require(before >= 0 && limit in 1..100)
+                if (before > 0) { query.add("before=$before"); if ((args["before_id"] as? String).orEmpty().isNotEmpty()) query.add("before_id=" + checkedId(args, "before_id")) }
+                query.add("limit=$limit")
+                request("workspace/deliverables?" + query.joinToString("&"))
+            }
+            "deliverable_blob" -> {
+                val group = checkedId(args, "group_id"); val topic = checkedId(args, "topic_id")
+                val id = checkedId(args, "deliverable_id"); val hash = args["hash"] as? String ?: error("hash")
+                val offset = (args["offset"] as? Number)?.toInt() ?: 0
+                val limit = (args["limit"] as? Number)?.toInt() ?: 131072
+                require(com.codebay.chat.core.validDigest(hash) && offset >= 0 && limit in 1..131072)
+                request("workspace/deliverable/blob?group_id=$group&topic_id=$topic&deliverable_id=$id&hash=$hash&offset=$offset&limit=$limit")
+            }
+            "deliverable_milestone" -> {
+                checkedId(args, "group_id"); checkedId(args, "topic_id")
+                val title = args["title"] as? String ?: error("title")
+                val summary = args["summary"] as? String ?: ""
+                val ids = args["result_ids"] as? List<*> ?: error("result ids")
+                require(title.isNotBlank() && title.toByteArray().size <= 512 && summary.toByteArray().size <= 16384 && ids.size in 1..100 && ids.all { it is String && it.isNotBlank() && it.length <= 200 })
+                request("workspace/deliverables/milestone", args)
+            }
+            "deliverable_artifact_blob" -> {
+                val group = checkedId(args, "group_id"); val topic = checkedId(args, "topic_id")
+                val id = (args["id"] as? Number)?.toLong() ?: 0
+                val version = (args["version"] as? Number)?.toInt() ?: 0
+                val hash = args["hash"] as? String ?: error("hash")
+                val offset = (args["offset"] as? Number)?.toInt() ?: 0
+                val limit = (args["limit"] as? Number)?.toInt() ?: 131072
+                require(id > 0 && version > 0 && com.codebay.chat.core.validDigest(hash) && offset >= 0 && limit in 1..131072)
+                request("workspace/deliverable/artifact/blob?group_id=$group&topic_id=$topic&id=$id&version=$version&hash=$hash&offset=$offset&limit=$limit")
+            }
             "inbox" -> request("inbox")
             "groups" -> request("groups")
             "direct" -> request("direct")

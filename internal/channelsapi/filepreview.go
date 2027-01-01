@@ -42,9 +42,6 @@ func (s *Service) filePreview(ctx context.Context, raw json.RawMessage) (any, er
 	if p.EndLine > 0 && p.Line > 0 && p.EndLine < p.Line {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "end_line must not be before line")
 	}
-	if err := s.requireMeshTarget(channelID, p.TopicID, ""); err != nil {
-		return nil, err
-	}
 	ch, err := s.store.GetChannel(channelID)
 	if err != nil {
 		if errors.Is(err, channels.ErrNotFound) {
@@ -79,6 +76,36 @@ func (s *Service) filePreview(ctx context.Context, raw json.RawMessage) (any, er
 		}
 		topic = t
 		hasTopic = true
+	}
+
+	// An exact captured revision is collaboration data, not a live remote
+	// workspace operation. It can be safely served by any verified replica.
+	captured, found, err := s.store.ReadCapturedFile(channelID, topicID, p.MessageID, p.Path)
+	if found && !errors.Is(err, channels.ErrCapturedFileMetadataOnly) {
+		if errors.Is(err, channels.ErrCapturedFileDeleted) {
+			return nil, protocol.Errorf(protocol.CodeNotFound, "file was deleted in this result")
+		}
+		if err != nil {
+			return nil, protocol.Errorf(protocol.CodeHostUnavailable, "captured result is not available on this node")
+		}
+		preview, e := files.PreviewCaptured(ctx, files.PreviewRequest{Path: p.Path, Line: p.Line, EndLine: p.EndLine, Offset: p.Offset}, captured.Path, captured.Data, captured.CreatedAt)
+		if e != nil {
+			return nil, previewProtocolError(e)
+		}
+		preview.Source = "deliverable"
+		preview.Digest = captured.Digest
+		preview.Remote = captured.Host
+		return preview, nil
+	}
+	if err != nil && !errors.Is(err, channels.ErrCapturedFileMetadataOnly) {
+		return nil, err
+	}
+	// Metadata-only capture can only fall back to a root-confined LIVE file
+	// on the owning execution node; it is deliberately labelled live.
+	// Live-file preview still requires the owning execution node. A replica
+	// must never probe its own disk for an unrelated path.
+	if err := s.requireMeshTarget(channelID, topicID, ""); err != nil {
+		return nil, err
 	}
 
 	remote := strings.TrimSpace(msg.SenderRemote)
@@ -150,6 +177,7 @@ func (s *Service) filePreview(ctx context.Context, raw json.RawMessage) (any, er
 		}
 	}
 	preview.Remote = remote
+	preview.Source = "live"
 	return preview, nil
 }
 

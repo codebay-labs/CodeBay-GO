@@ -291,7 +291,7 @@ func TestDaemonAndQuotaPopoversMutuallyExclusive(tst *testing.T) {
 
 func TestEvaluateDaemonStale(tst *testing.T) {
 	fullMethods := append(append([]string(nil), localRequiredMethods...), protocol.MethodChannelsList, protocol.MethodChannelsRemoteStatus)
-	fullMethods = append(fullMethods, channelSideMethods...)
+	fullMethods = append(fullMethods, channelDeliverableMethods...)
 	defaultSock := paths.DaemonSocket()
 
 	cases := []struct {

@@ -401,15 +401,47 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 	switch c.Name {
 	case "channel_search":
 		if strings.EqualFold(strings.TrimSpace(a.Scope), "channel") {
-			var parts []string
-			items, err := s.SearchChannelKnowledge(ch.ID, a.Text, 20)
+			// Group search remains bound to the active member's channel;
+			// an explicit historical/detail read additionally needs its
+			// actual current attempt, not a caller-supplied topic identity.
+			if t.Turn <= 0 || h.MemberStatus(cid, topic, mid).ActiveMsgID != t.Turn || (t.Attempt != "" && !h.isActiveMCPTurn(t)) || ((a.KnowledgeID != "" || a.IncludeHistory) && !h.isActiveMCPTurn(t)) {
+				return zero, errors.New("expired or inactive turn")
+			}
+			if err := h.requireMCPCallerScope(h.activeTurnCaller(t), "channel_search", "knowledge", protocol.ScopeChatRead, topic); err != nil {
+				return zero, err
+			}
+			result := knowledgeSearchResult{Items: []knowledgeSearchHit{}}
+			includeFiles := ch.Collaboration.SharedFilesEnabled()
+			if a.KnowledgeID != "" {
+				it, err := s.GetChannelKnowledge(cid, a.KnowledgeID)
+				if err != nil {
+					return zero, ErrNotFound
+				}
+				if !includeFiles && (it.Artifact != nil || it.CreatedBy == "auto:artifact") {
+					return zero, ErrFilesOff
+				}
+				result.Items = append(result.Items, knowledgeHit(it, true))
+				return jsonResult(result)
+			}
+			if err := s.EnsureAutomaticKnowledge(cid); err != nil {
+				return zero, err
+			}
+			limit := a.Limit
+			if limit <= 0 {
+				limit = 20
+			}
+			items, next, err := s.searchKnowledgePage(cid, knowledgeTerms(a.Text, false), min(limit, 20), a.Offset, a.IncludeHistory, includeFiles, false)
 			if err != nil {
 				return zero, err
 			}
 			for _, it := range items {
-				parts = append(parts, fmt.Sprintf("[知识·%s] %s: %s", it.Kind.Label(), it.Title, brief(it.Content, 1200)))
+				if !includeFiles && (it.Artifact != nil || it.CreatedBy == "auto:artifact") {
+					continue
+				}
+				result.Items = append(result.Items, knowledgeHit(it, false))
 			}
-			return channelmcp.Result{Text: strings.Join(parts, "\n")}, nil
+			result.NextOffset = next
+			return jsonResult(result)
 		}
 		text, err := s.searchShared(topic, a.Text, ch.Collaboration)
 		return channelmcp.Result{Text: text}, err
@@ -436,6 +468,31 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 		}
 		return jsonResult(list)
 	case "artifact_read", "artifact_download", "artifact_diff":
+		if a.KnowledgeID != "" {
+			if !ch.Collaboration.SharedChatEnabled() {
+				return zero, errChatOff
+			}
+			if !h.isActiveMCPTurn(t) {
+				return zero, errors.New("knowledge artifact requires an active turn")
+			}
+			if err := h.requireMCPCallerScope(h.activeTurnCaller(t), "artifact_read", "knowledge_artifact", protocol.ScopeWorkspaceRead, topic); err != nil {
+				return zero, err
+			}
+			if c.Name == "artifact_download" && m.Kind == MemberJudge {
+				return zero, errors.New("download requires an active workspace member")
+			}
+			file, data, err := s.readKnowledgeArtifact(cid, a.KnowledgeID)
+			if err != nil {
+				return zero, err
+			}
+			if c.Name == "artifact_download" {
+				return channelmcp.Result{Data: data, Digest: file.Digest, Mime: file.Mime}, nil
+			}
+			if len(data) > knowledgeDetailBytes || !utf8.Valid(data) || strings.Contains(string(data), "\x00") || file.Kind == "html_bundle" {
+				return zero, errors.New("use artifact_read(action=download, knowledge_id=..., path=...) for the exact immutable file")
+			}
+			return channelmcp.Result{Text: string(data)}, nil
+		}
 		file, data, err := s.Artifact(topic, a.ID, a.Version)
 		if err != nil {
 			return zero, err
@@ -1508,7 +1565,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	if parent.Member != m.ID || parent.Status != MessageStreaming {
 		return zero, ErrNotFound
 	}
-	r := WorkTurn{Group: parent.Group, Root: parent.Root, Hop: parent.Hop, ReadOnly: parent.ReadOnly, Trigger: parent.Trigger, Action: c.Name, Reference: c.Args.ID}
+	r := WorkTurn{PublicationTurn: t.Turn, Group: parent.Group, Root: parent.Root, Hop: parent.Hop, ReadOnly: parent.ReadOnly, Trigger: parent.Trigger, Action: c.Name, Reference: c.Args.ID}
 	a := c.Args
 	text := strings.TrimSpace(a.Text)
 	var file *Artifact

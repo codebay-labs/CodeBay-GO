@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -69,6 +70,13 @@ type uiState struct {
 	machineEditHost, machineNameDraft                      string
 	machineMeshDraft                                       bool
 	meshStates                                             map[string]string
+	machineMeshPage                                        bool
+	meshTopology                                           *protocol.MeshTopology
+	meshTopologyBusy, meshRemoveOpen                       bool
+	meshTopologyErr, meshActionErr                         string
+	meshActionHost, meshRemoveHost                         string
+	meshRequestAt                                          time.Time
+	meshRequestEpoch                                       uint64
 	machineOpen, machineProject, machineEnabledDraft       bool
 	// Project settings dialog: name, SSH destination, path, sharing and custom Git repos.
 	settingsID  string

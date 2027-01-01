@@ -80,6 +80,8 @@ type WorkspaceStats struct {
 
 // ArtifactItem is the snake_case mobile view of one channels.Artifact row.
 type ArtifactItem struct {
+	SourceOnly  bool   `json:"source_only"`
+	SourceNode  int    `json:"source_node"`
 	ID          int64  `json:"id"`
 	MessageID   int64  `json:"message_id"`
 	Version     int    `json:"version"`
@@ -140,6 +142,8 @@ type artifactUploadRequest struct {
 }
 
 type wireArtifact struct {
+	SourceOnly  bool   `json:"SourceOnly"`
+	SourceNode  int    `json:"SourceNode"`
 	ID          int64  `json:"ID"`
 	Message     int64  `json:"Message"`
 	Version     int    `json:"Version"`
@@ -545,6 +549,7 @@ func (b *IPCBackend) workspaceArtifacts(ctx context.Context, groupID, topicID st
 			break
 		}
 		items = append(items, ArtifactItem{
+			SourceOnly: a.SourceOnly, SourceNode: a.SourceNode,
 			ID:          a.ID,
 			MessageID:   a.Message,
 			Version:     a.Version,

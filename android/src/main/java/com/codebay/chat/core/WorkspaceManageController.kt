@@ -697,8 +697,11 @@ class WorkspaceManageController(private val vm: ChatViewModel) {
 
     fun openSearchHit(hit: SearchHitDto) {
         if (vm.guardMemberUnauthorized()) return
-        val groupId = mgmt.search.groupId
-        if (groupId.isEmpty() || hit.topicId.isEmpty() || hit.messageId <= 0L) return
+        locateMessage(mgmt.search.groupId, hit)
+    }
+
+    fun locateMessage(groupId: String, hit: SearchHitDto) {
+        if (vm.guardMemberUnauthorized() || groupId.isEmpty() || hit.topicId.isEmpty() || hit.messageId <= 0L) return
         val gen = vm.currentMemberGeneration()
         update { it.copy(busy = true) }
         vm.launchMember {

@@ -1883,7 +1883,7 @@ func TestChannelDockControls(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("群聊设置") || !strings.Contains(strings.Join(tt.Texts(), " "), "自动分工") || tt.HasText("群聊协作") || tt.HasText("飞书同步") {
+	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("群聊设置") || !strings.Contains(strings.Join(tt.Texts(), " "), "自动分工") || tt.HasText("群聊协作") || !tt.HasText("飞书与规则") {
 		tst.Fatalf("unexpected default dock: %v", tt.Texts())
 	}
 	click("话题分类")
@@ -1892,7 +1892,7 @@ func TestChannelDockControls(tst *testing.T) {
 	if err != nil || topic.Kind != channels.TopicBug {
 		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
 	}
-	click("群聊设置")
+	click("基础与协作")
 	if !state.channels.chModalOpen || state.channels.chModalTab != 0 {
 		tst.Fatalf("channel settings modal did not open on tab 0")
 	}

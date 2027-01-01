@@ -74,7 +74,9 @@ fun FilePreviewScreen(state: ChatUiState, vm: ChatViewModel) {
         ?: preview.path.substringAfterLast('/').substringAfterLast('\\').ifEmpty { preview.path }
     val pathLabel = dto?.path?.takeIf { it.isNotEmpty() } ?: preview.path
     val remote = dto?.remote.orEmpty()
-    val remoteLabel = if (remote.isNotEmpty()) {
+    val remoteLabel = if (dto?.immutable == true) {
+        Loc.t("成果快照", "Deliverable snapshot")
+    } else if (remote.isNotEmpty()) {
         "${Loc.t("远端", "Remote")} · $remote"
     } else {
         Loc.t("本机", "Local")

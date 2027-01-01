@@ -117,10 +117,8 @@ type channelsState struct {
 	pendingByTopic  map[string]int
 	savedMessages   map[int64]bool
 	edit            *channelEdit
-	sideDialog      *channelSideDialog
 	updates         *ui.Signal[uint64]
 	daemonMethods   map[string]bool
-	daemonSideQuery bool // true when connected daemon registers channels.side.* RPCs
 	daemonRuntime   channelRuntimeSnapshot
 	runtimeFetching bool
 
@@ -391,7 +389,6 @@ func (a *App) initChannels() {
 }
 
 func (a *App) closeChannels() {
-	a.closeChannelSideQuery()
 	if a.channels == nil {
 		return
 	}
@@ -429,7 +426,6 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 	if !supported {
 		return
 	}
-	sideSupported := hasAllMethods(desc.Methods, channelSideMethods)
 	var snap channelRuntimeSnapshot
 	_ = client.callRPC(protocol.MethodChannelsRuntimeSnapshot, map[string]any{}, &snap)
 	a.post(func() {
@@ -437,7 +433,6 @@ func (a *App) probeDaemonChannels(client *agentClient) {
 			a.initChannels()
 		}
 		a.channels.daemonMethods = methods
-		a.channels.daemonSideQuery = sideSupported
 		a.channels.daemonRuntime = snap
 		// A snapshot rebuild (e.g. daemon restart / resync_required) may drop
 		// pending approvals that the UI mirrored from an older daemon instance.
@@ -1261,7 +1256,7 @@ func (a *App) refreshChannelsCache(channelID, topicID string) {
 	if activeCh != nil && !activeCh.IsDM() {
 		if activeCh.KnowledgeCount > 0 {
 			st.savedMessages, _ = gw.SavedMessageIDs(activeCh.ID)
-			if items, kErr := gw.ListChannelKnowledge(activeCh.ID, false); kErr == nil {
+			if items, kErr := gw.SearchChannelKnowledge(activeCh.ID, "", 30, false); kErr == nil {
 				if st.knowledgeByChannel == nil {
 					st.knowledgeByChannel = map[string][]channels.KnowledgeItem{}
 				}
@@ -1329,6 +1324,7 @@ func (a *App) onChannelHubEvent(ev channels.ChangeEvent) {
 				return
 			}
 			a.refreshTopicMessages(ev.TopicID)
+			a.refreshVisibleDeliverables(ev.ChannelID, ev.TopicID)
 			if ev.Kind == channels.ChangeMessage && a.channelStoreReady() {
 				gw := a.channelGW()
 				if previews, err := gw.ChannelPreviews(); err == nil {
@@ -1358,6 +1354,11 @@ func (a *App) onChannelHubEvent(ev channels.ChangeEvent) {
 	default:
 		a.post(func() {
 			a.refreshChannelsCache(ev.ChannelID, ev.TopicID)
+			if ev.Kind == channels.ChangeMeta && st.dock.knowledgeOpen {
+				if v := st.dock.knowledgeView; v != nil && v.channelID == ev.ChannelID && !v.loading {
+					a.loadKnowledgeView(v)
+				}
+			}
 			a.refreshDaemonRuntime()
 		})
 	}
@@ -1734,9 +1735,6 @@ func (a *App) selectChannel(channelID string) {
 func (a *App) selectTopic(channelID, topicID string) {
 	if a.channels == nil {
 		return
-	}
-	if d := a.channels.sideDialog; d != nil && (d.channel != channelID || d.topic != topicID) {
-		a.closeChannelSideQuery()
 	}
 	a.channels.activeID = channelID
 	a.channels.cronOpen = false

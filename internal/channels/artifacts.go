@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
+	"github.com/codebay-labs/codebay-go/internal/htmlbundle"
 )
 
 const artifactSchema = `
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS channel_artifacts(
  artifact INTEGER NOT NULL,version INTEGER NOT NULL,member TEXT NOT NULL,
  author TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,
  digest TEXT NOT NULL,mime TEXT NOT NULL,description TEXT NOT NULL,body BLOB NOT NULL,
+ source_only INTEGER NOT NULL DEFAULT 0,source_node INTEGER NOT NULL DEFAULT 0,body_size INTEGER NOT NULL DEFAULT 0,
  UNIQUE(topic,artifact,version));
  CREATE INDEX IF NOT EXISTS channel_artifact_name ON channel_artifacts(topic,member,name,kind,version DESC);
 `
@@ -29,12 +31,17 @@ type Artifact struct {
 	ID, Message                                   int64
 	Version, Size                                 int
 	Author, Name, Kind, Digest, Mime, Description string
+	SourceOnly                                    bool
+	SourceNode                                    int
 }
 
-const artifactColumns = "artifact,message,version,length(body),author,name,kind,digest,mime,description"
+const artifactColumns = "artifact,message,version,CASE WHEN source_only!=0 THEN body_size ELSE length(body) END,author,name,kind,digest,mime,description,source_only,source_node"
+const MaxReplicatedArtifact = 2 << 20
+
+var ErrArtifactSourceOnly = fmt.Errorf("artifact bytes are available only on the source node")
 
 func (a *Artifact) fields() []any {
-	return []any{&a.ID, &a.Message, &a.Version, &a.Size, &a.Author, &a.Name, &a.Kind, &a.Digest, &a.Mime, &a.Description}
+	return []any{&a.ID, &a.Message, &a.Version, &a.Size, &a.Author, &a.Name, &a.Kind, &a.Digest, &a.Mime, &a.Description, &a.SourceOnly, &a.SourceNode}
 }
 
 func (s *Store) Artifacts(topic string, patches bool) ([]Artifact, error) {
@@ -56,7 +63,10 @@ func (s *Store) Artifacts(topic string, patches bool) ([]Artifact, error) {
 func (s *Store) Artifact(topic string, id int64, v int) (Artifact, []byte, error) {
 	var a Artifact
 	var data []byte
-	err := s.db.QueryRow("SELECT "+artifactColumns+",body FROM channel_artifacts WHERE topic=? AND artifact=? AND (?=0 OR version=?) ORDER BY version DESC LIMIT 1", topic, id, v, v).Scan(append(a.fields(), &data)...)
+	err := s.db.QueryRow("SELECT "+artifactColumns+",CASE WHEN source_only!=0 THEN coalesce((SELECT body FROM channel_artifact_local WHERE message=channel_artifacts.message),X'') ELSE body END FROM channel_artifacts WHERE topic=? AND artifact=? AND (?=0 OR version=?) ORDER BY version DESC LIMIT 1", topic, id, v, v).Scan(append(a.fields(), &data)...)
+	if err == nil && a.SourceOnly && len(data) != a.Size {
+		return a, nil, ErrArtifactSourceOnly
+	}
 	if err == nil && channelmcp.Hash(data) != a.Digest {
 		err = fmt.Errorf("artifact digest mismatch")
 	}
@@ -84,16 +94,16 @@ func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file
 	}
 	if file != nil {
 		var last string
-		query := "SELECT artifact,version,digest,message FROM channel_artifacts WHERE topic=? AND member=? AND name=? AND kind=?"
+		query := "SELECT artifact,version,digest,message,source_only,source_node FROM channel_artifacts WHERE topic=? AND member=? AND name=? AND kind=?"
 		args := []any{topic, m.ID, file.Name, file.Kind}
 		if node := s.meshNode.Load(); node != 0 {
 			// Each origin can publish independently while partitioned. Extend a
 			// locally authored artifact branch only; a simultaneous upload from
 			// another node keeps its own ID, version sequence and body.
-			query += " AND EXISTS(SELECT 1 FROM mesh_log WHERE entity='channel_messages' AND ref=cast(channel_artifacts.artifact AS TEXT) AND origin=? AND body IS NOT NULL)"
-			args = append(args, node)
+			query += " AND (EXISTS(SELECT 1 FROM mesh_log WHERE entity='channel_messages' AND ref=cast(channel_artifacts.artifact AS TEXT) AND origin=? AND body IS NOT NULL) OR (?=1 AND NOT EXISTS(SELECT 1 FROM mesh_log WHERE entity='channel_messages' AND ref=cast(channel_artifacts.artifact AS TEXT))))"
+			args = append(args, node, node)
 		}
-		err = tx.QueryRow(query+" ORDER BY version DESC,message DESC LIMIT 1", args...).Scan(&file.ID, &file.Version, &last, &file.Message)
+		err = tx.QueryRow(query+" ORDER BY version DESC,message DESC LIMIT 1", args...).Scan(&file.ID, &file.Version, &last, &file.Message, &file.SourceOnly, &file.SourceNode)
 		if err != nil && err != sql.ErrNoRows {
 			return msg, err
 		}
@@ -127,7 +137,25 @@ func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file
 			file.ID = msg.ID
 		}
 		file.Message = msg.ID
-		_, err = tx.Exec(`INSERT INTO channel_artifacts(topic,message,artifact,version,member,author,name,kind,digest,mime,description,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, topic, msg.ID, file.ID, file.Version, m.ID, m.Label(), file.Name, file.Kind, file.Digest, file.Mime, file.Description, data)
+		var already int
+		if r.PublicationTurn > 0 {
+			if err = tx.QueryRow("SELECT coalesce(sum(length(a.body)),0) FROM channel_artifacts a JOIN channel_messages m ON a.message=m.id WHERE a.topic=? AND a.source_only=0 AND json_valid(m.work_json) AND json_extract(m.work_json,'$.PublicationTurn')=?", topic, r.PublicationTurn).Scan(&already); err != nil {
+				return msg, err
+			}
+		}
+		file.SourceOnly = len(data) > MaxReplicatedArtifact || already+len(data) > MaxReplicatedDeliverableTotal
+		file.Size = len(data)
+		if file.SourceOnly {
+			file.SourceNode = int(s.meshNode.Load())
+		}
+		bodyData := data
+		if file.SourceOnly {
+			bodyData = []byte{}
+		}
+		_, err = tx.Exec(`INSERT INTO channel_artifacts(topic,message,artifact,version,member,author,name,kind,digest,mime,description,body,source_only,source_node,body_size) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, topic, msg.ID, file.ID, file.Version, m.ID, m.Label(), file.Name, file.Kind, file.Digest, file.Mime, file.Description, bodyData, file.SourceOnly, file.SourceNode, len(data))
+		if err == nil && file.SourceOnly {
+			_, err = tx.Exec("INSERT INTO channel_artifact_local(message,body) VALUES(?,?)", msg.ID, data)
+		}
 		if err != nil {
 			return msg, err
 		}
@@ -160,6 +188,16 @@ func artifactFor(m Member, c channelmcp.Call) (Artifact, error) {
 		return Artifact{}, fmt.Errorf("invalid artifact name or size")
 	}
 	a := Artifact{Author: m.Label(), Name: name, Size: len(c.Data), Kind: "file", Description: c.Args.Text, Digest: channelmcp.Hash(c.Data), Mime: http.DetectContentType(c.Data)}
+	if c.Args.Kind == htmlbundle.Kind {
+		if c.Name == "change_publish" {
+			return a, fmt.Errorf("HTML bundle cannot be a patch")
+		}
+		if err := htmlbundle.Validate(c.Data); err != nil {
+			return a, err
+		}
+		a.Kind = htmlbundle.Kind
+		a.Mime = htmlbundle.MIME
+	}
 	if c.Name == "change_publish" {
 		if !utf8.Valid(c.Data) || !(bytes.Contains(c.Data, []byte("diff --git ")) || bytes.Contains(c.Data, []byte("--- ")) && bytes.Contains(c.Data, []byte("+++ "))) {
 			return a, fmt.Errorf("expected a unified patch")

@@ -606,6 +606,119 @@ class PairingLifecycleTest {
         assertEquals(listOf("one message"), writes)
     }
 
+    @Test fun deliveryStagesFetchExactChildrenAndKeepCollaborationScope() {
+        var stageDone = false
+        var shared = false
+        val calls = mutableListOf<Map<String, Any?>>()
+        val stageId = "stage-g-t-request"
+        fun stage() = com.codebay.chat.core.Json.parse("""{"items":[{"id":"$stageId","stage_id":"$stageId","kind":"stage","channel_id":"g","topic_id":"t","request_message_id":10,"message_id":10,"title":"Implement dashboard","request_text":"Full original requirement","task_status":"in_progress","runtime_members":[{"member_id":"reviewer","name":"Reviewer","state":"running","message_id":12},{"member_id":"queued","state":"queued","queue_id":"opaque-q"}],"status":"${if (stageDone) "done" else "streaming"}","created_at":100,"turn_count":2,"file_count":3,"artifact_count":1,"test_count":2,"contributors":["Dev","Reviewer"],"hosts":["node-1","node-2"],"result_ids":["r1","r2"]}]}""")
+        val rows = com.codebay.chat.core.Json.parse("""{"items":[{"id":"r1","stage_id":"$stageId","kind":"turn","channel_id":"g","topic_id":"t","message_id":11,"author":"Dev","node":"1","created_at":110,"title":"Implemented","status":"done","changes":[{"path":"main.go","operation":"modify","added":3}]},{"id":"r2","stage_id":"$stageId","kind":"turn","channel_id":"g","topic_id":"t","message_id":12,"request_message_id":10,"author":"Reviewer","node":"2","created_at":120,"title":"Review","status":"streaming","tests":[{"name":"go test","status":"running"}]}]}""")
+        val sessions = FakeSessions(SavedSession("100.64.0.10:8787", oldToken))
+        val vm = viewModel(sessions, transport = ChatTransport { _, action, args ->
+            when (action) {
+                "deliverables" -> {
+                    calls.add(args); assertEquals("g", args["group_id"]); assertEquals("t", args["topic_id"])
+                    when { args["stage_id"] == stageId -> rows; args["message_id"] == 12L -> (rows as JValue.Obj).let { root -> JValue.Obj(listOf("items" to JValue.Arr(listOf(root.arr("items").objs()[1])))) }; else -> stage() }
+                }
+                "message_context" -> { assertEquals("g", args["group_id"]); assertEquals("t", args["topic_id"]); assertEquals(10L, args["message_id"]); com.codebay.chat.core.Json.parse("""{"target_id":10,"target_found":true,"messages":[{"id":10,"kind":"user","text":"Full original requirement","status":"done"}]}""") }
+                "artifact_upload" -> { assertEquals("g", args["group_id"]); assertEquals("t", args["topic_id"]); assertEquals("manual.txt", args["name"]); assertTrue("hello".toByteArray().contentEquals(args["data"] as ByteArray)); shared = true; com.codebay.chat.core.Json.parse("""{"ok":true}""") }
+                "inbox" -> com.codebay.chat.core.Json.parse("""{"groups":[{"id":"g","name":"Team"}],"topics":{"g":[{"id":"t","is_main":true}]}}""")
+                else -> JValue.Obj(emptyList())
+            }
+        })
+        vm.deliveryActions.open("g", "t", "Dashboard", Screen.DmChat)
+        settle()
+        val initial = vm.state.delivery.items.single()
+        assertEquals(2L, initial.turnCount); assertEquals(3L, initial.fileCount); assertEquals("streaming", initial.status)
+        vm.deliveryActions.filter(author = "Reviewer", node = "node-2")
+        assertEquals(listOf(initial), vm.state.delivery.visibleItems())
+        vm.deliveryActions.detail(initial); settle()
+        assertEquals(listOf("Dev", "Reviewer"), vm.state.delivery.stageItems.map { it.author })
+        assertEquals(listOf(110L, 120L), vm.state.delivery.stageItems.map { it.createdAt })
+        assertTrue(calls.any { it["stage_id"] == stageId }); assertTrue(calls.any { it["message_id"] == 10L })
+        stageDone = true; vm.deliveryActions.refreshStage(keepExisting = true); settle()
+        assertEquals("done", vm.state.delivery.selected!!.status)
+        vm.deliveryActions.detail(vm.state.delivery.stageItems[1]); settle(); assertEquals("Reviewer", vm.state.delivery.selected!!.author)
+        assertTrue(vm.goBack()); assertEquals(stageId, vm.state.delivery.selected!!.id)
+        assertTrue(vm.goBack()); assertEquals(Screen.Deliverables, vm.state.screen)
+        vm.deliveryActions.uploadArtifact("manual.txt", "hello".toByteArray()); settle(); assertTrue(shared)
+        assertTrue(vm.goBack()); assertEquals(Screen.DmChat, vm.state.screen)
+        vm.deliveryActions.openMessage("g", "t", 12, "Review", Screen.DmChat); settle()
+        assertEquals("Reviewer", vm.state.delivery.selected!!.author); assertTrue(calls.any { it["message_id"] == 12L })
+        assertTrue(vm.goBack()); assertEquals(Screen.DmChat, vm.state.screen)
+        vm.deliveryActions.openRequest("g", "t", 12, "Current task", Screen.DmChat); settle()
+        assertEquals(stageId, vm.state.delivery.selected!!.stageId)
+        assertEquals("Full original requirement", vm.state.delivery.selected!!.requestText)
+        assertEquals(12L, vm.state.delivery.selected!!.runtimeMembers.first().messageId)
+        assertTrue(vm.goBack()); assertEquals(Screen.DmChat, vm.state.screen)
+        vm.deliveryActions.openQueuedRequest("g", "t", "queued", "opaque-q", "Queued", Screen.DmChat); settle()
+        assertEquals(stageId, vm.state.delivery.selected!!.stageId)
+        vm.deliveryActions.locateOriginal(vm.state.delivery.selected!!); settle()
+        assertTrue(vm.state.screen in setOf(Screen.Group, Screen.TopicChat))
+        assertEquals(10L, vm.state.highlightMessageId)
+    }
+
+    @Test fun groupKnowledgeSearchKeepsScopeAndOpensExactSource() {
+        val calls = mutableListOf<Map<String, Any?>>()
+        val bytes = "<html>demo</html>".toByteArray()
+        val digest = com.codebay.chat.core.sha256(bytes)
+        val artifactRow = """{"id":"auto-demo","channel_id":"g","topic_id":"source","source_msg_id":11,"request_message_id":10,"stage_id":"stage-demo","source_topic_title":"Original demo","kind":"fact","title":"Demo","content":"Reusable demo","status":"active","created_by":"auto:artifact","automatic":true,"artifact":{"topic_id":"source","id":9,"message_id":11,"version":3,"name":"demo.html","kind":"file","mime":"text/html","digest":"$digest","size":${bytes.size},"source_only":true,"source_node":2,"local_available":false}}"""
+        val sessions = FakeSessions(SavedSession("100.64.0.10:8787", oldToken))
+        val vm = viewModel(sessions, transport = ChatTransport { _, action, args ->
+            when (action) {
+                "inbox" -> com.codebay.chat.core.Json.parse("""{"groups":[{"id":"g","kind":"group","name":"Team"},{"id":"dm","kind":"dm","name":"Private"}],"topics":{"g":[{"id":"source","title":"Original demo"},{"id":"destination","is_main":true}]}}""")
+                "knowledge" -> {
+                    calls.add(args)
+                    assertEquals("g", args["group_id"]); assertFalse(args.containsKey("topic_id"))
+                    com.codebay.chat.core.Json.parse("""{"items":[${if (args["include_history"] == true) artifactRow.replace("\"source_only\":true", "\"source_only\":false") else artifactRow}]}""")
+                }
+                "deliverable_artifact_blob" -> {
+                    assertEquals("g", args["group_id"]); assertEquals("source", args["topic_id"]); assertEquals(9L, args["id"]); assertEquals(3, args["version"]); assertFalse(args.containsKey("_origin_node")); assertEquals(digest, args["hash"])
+                    com.codebay.chat.core.Json.parse("""{"hash":"$digest","size":${bytes.size},"offset":0,"next_offset":${bytes.size},"done":true,"data":"${Base64.getEncoder().encodeToString(bytes)}"}""")
+                }
+                "deliverables" -> {
+                    assertEquals("g", args["group_id"]); assertEquals("source", args["topic_id"])
+                    if (args["stage_id"] == "stage-demo") com.codebay.chat.core.Json.parse("""{"items":[]}""") else {
+                        assertEquals(10L, args["message_id"])
+                        com.codebay.chat.core.Json.parse("""{"items":[{"id":"stage-demo","stage_id":"stage-demo","kind":"stage","channel_id":"g","topic_id":"source","request_message_id":10,"message_id":10,"status":"done"}]}""")
+                    }
+                }
+                else -> JValue.Obj(emptyList())
+            }
+        })
+        settle()
+        vm.knowledgeActions.open("g", "Team", Screen.TopicChat); settle()
+        assertEquals(Screen.GroupKnowledge, vm.state.screen)
+        val initial = vm.state.knowledge.items.single()
+        assertTrue(initial.automatic); assertEquals("source", initial.topicId); assertEquals("Original demo", initial.sourceTopicTitle)
+        vm.knowledgeActions.query("Demo"); vm.knowledgeActions.refresh(); settle()
+        assertEquals("Demo", calls.last()["q"])
+        fun awaitPreview() {
+            settle()
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (vm.state.delivery.preview?.loading == true && System.nanoTime() < deadline) { Thread.sleep(5); settle() }
+        }
+        vm.knowledgeActions.preview(vm.state.knowledge.items.single()); awaitPreview()
+        assertEquals(Screen.DeliverablePreview, vm.state.screen)
+        assertNull(vm.state.delivery.preview!!.bytes); assertTrue(vm.state.delivery.preview!!.error.isNotBlank())
+        assertTrue(vm.goBack()); assertEquals(Screen.GroupKnowledge, vm.state.screen)
+        vm.knowledgeActions.toggleHistory(); settle(); assertEquals(true, calls.last()["include_history"])
+        vm.knowledgeActions.preview(vm.state.knowledge.items.single()); awaitPreview()
+        assertEquals(Screen.DeliverablePreview, vm.state.screen)
+        assertNotNull(vm.state.delivery.preview!!.error, vm.state.delivery.preview!!.bytes)
+        assertTrue(vm.state.delivery.preview!!.bytes!!.contentEquals(bytes))
+        assertTrue(vm.goBack()); assertEquals(Screen.GroupKnowledge, vm.state.screen)
+        vm.knowledgeActions.source(vm.state.knowledge.items.single()); settle()
+        assertEquals(Screen.DeliverableDetail, vm.state.screen); assertEquals("stage-demo", vm.state.delivery.selected!!.stageId)
+        assertTrue(vm.goBack()); assertEquals(Screen.GroupKnowledge, vm.state.screen)
+        assertTrue(vm.goBack()); assertEquals(Screen.TopicChat, vm.state.screen)
+        vm.knowledgeActions.open("dm", "Private", Screen.DmChat); settle(); assertEquals(Screen.TopicChat, vm.state.screen)
+        val wrong = com.codebay.chat.core.Json.parse("""{"items":[${artifactRow.replace("\"channel_id\":\"g\"", "\"channel_id\":\"other\"")}]}""")
+        assertTrue(runCatching { com.codebay.chat.core.KnowledgeParsing.parse(wrong, "g") }.isFailure)
+        val wrongTopic = com.codebay.chat.core.Json.parse("""{"items":[${artifactRow.replaceFirst("\"topic_id\":\"source\"", "\"topic_id\":\"other\"")}]}""")
+        assertTrue(runCatching { com.codebay.chat.core.KnowledgeParsing.parse(wrongTopic, "g") }.isFailure)
+    }
+
     private class FakeSessions(initial: SavedSession? = null) : SessionStore {
         var saved: SavedSession? = initial
         var saveResult = true

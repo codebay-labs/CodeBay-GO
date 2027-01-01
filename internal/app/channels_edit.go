@@ -201,9 +201,6 @@ func (a *App) refreshEditedTopic(p channels.EditRequest) {
 		q.preview = channelQuotePreview(channels.Message{Text: p.Text})
 		st.quotes[p.TopicID] = q
 	}
-	if st.sideDialog != nil && st.sideDialog.topic == p.TopicID {
-		a.closeChannelSideQuery()
-	}
 	if st.dock.topicID == p.TopicID {
 		st.dock.result = ""
 		st.dock.query = ""

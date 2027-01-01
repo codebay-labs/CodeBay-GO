@@ -381,7 +381,7 @@ fun RuntimePendingCards(state: ChatUiState, vm: ChatViewModel, groupId: String, 
 }
 
 @Composable
-internal fun RuntimePendingCard(state: ChatUiState, vm: ChatViewModel, groupId: String, item: RuntimePendingDto, beforeElicit: () -> Unit = {}) {
+internal fun RuntimePendingCard(state: ChatUiState, vm: ChatViewModel, groupId: String, item: RuntimePendingDto, beforeElicit: () -> Unit = {}, showStageLink: Boolean = true) {
     val palette = LocalPalette.current
     val actions = vm.runtimeActions
     val busy = state.runtime.busy || state.variant == com.codebay.chat.core.Variant.Unauthorized
@@ -454,6 +454,8 @@ internal fun RuntimePendingCard(state: ChatUiState, vm: ChatViewModel, groupId: 
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        val activeId = RuntimeHelpers.memberRuntimeInTopic(state, item.groupId.ifBlank { groupId }, item.topicId, item.memberId)?.activeMsgId ?: 0
+        if (showStageLink && activeId > 0) NightRailChip(Loc.t("查看任务成果", "View task results"), { beforeElicit(); vm.deliveryActions.openRequest(item.groupId.ifBlank { groupId }, item.topicId, activeId, memberName) }, Modifier.testTag("runtime-pending-stage-${item.requestId}"))
         if (item.kind == "permission") {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -614,6 +616,7 @@ private fun RuntimeMemberSheet(state: ChatUiState, vm: ChatViewModel) {
                 onClick = { actions.openQueue(groupId, topicId, memberId) },
             )
         }
+        if (canInterrupt && (runtime?.activeMsgId ?: 0L) > 0L) IosRow(title = Loc.t("当前任务与成果", "Current task and results"), modifier = Modifier.testTag("runtime-current-stage-$memberId"), onClick = { vm.deliveryActions.openRequest(groupId, topicId, runtime!!.activeMsgId, displayName) })
         if (canInterrupt) {
             HLine(modifier = Modifier.padding(start = 16.dp))
             IosRow(
@@ -725,6 +728,7 @@ private fun RuntimeQueueSheet(state: ChatUiState, vm: ChatViewModel) {
                         size = 11.sp,
                     )
                 }
+                NightRailChip(Loc.t("查看任务成果", "View task results"), { vm.deliveryActions.openQueuedRequest(groupId, topicId, memberId, item.id, member?.name ?: memberId) }, Modifier.testTag("runtime-queued-stage-${item.id}"))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (index > 0) {
                         RuntimePillButton(

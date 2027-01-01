@@ -160,7 +160,7 @@ func TestHighRiskMethodMetadata(t *testing.T) {
 	}
 
 	localOnly := []string{
-		protocol.MethodMeshGrants, protocol.MethodMeshPrepare, protocol.MethodMeshInstall, protocol.MethodMeshExchange, protocol.MethodMeshStatus,
+		protocol.MethodMeshGrants, protocol.MethodMeshPrepare, protocol.MethodMeshInstall, protocol.MethodMeshExchange, protocol.MethodMeshStatus, protocol.MethodMeshTopology,
 		channelmcp.Method,
 		protocol.MethodAgentAutoApprove,
 		protocol.MethodAgentSetPolicies,
@@ -297,6 +297,8 @@ func TestHighRiskMethodMetadata(t *testing.T) {
 		protocol.MethodChannelsMessagesSearchIDs,
 		protocol.MethodChannelsEditPreview,
 		protocol.MethodChannelsKnowledgeSavedIDs,
+		protocol.MethodChannelsKnowledgeList,
+		protocol.MethodChannelsKnowledgeSearch,
 	} {
 		meta, ok := h.rpc.MethodMeta(method)
 		if !ok || meta.LocalOnly || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeChatRead}) {

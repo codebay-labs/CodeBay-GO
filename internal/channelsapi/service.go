@@ -75,6 +75,10 @@ func New(opts Options) (*Service, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	if err := store.RecoverDeliverables(); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	svc := &Service{
 		store:     store,
 		agents:    opts.Agents,
@@ -329,6 +333,10 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.RegisterWithMeta(protocol.MethodChannelsWorkspaceGet, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), s.workspaceGet)
 	reg.RegisterWithMeta(protocol.MethodChannelsCloseNote, rpc.ScopedMeta(true, false, protocol.ScopeChatSend), s.closeNote)
 	reg.RegisterWithMeta(protocol.MethodChannelsSearch, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.search)
+	reg.RegisterWithMeta(protocol.MethodChannelsDeliverablesList, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), s.deliverables)
+	reg.RegisterWithMeta(protocol.MethodChannelsDeliverablesArtifactBlob, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead).HostRouted(), s.deliverableArtifactBlob)
+	reg.RegisterWithMeta(protocol.MethodChannelsDeliverablesBlob, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead).HostRouted(), s.deliverableBlob)
+	reg.RegisterWithMeta(protocol.MethodChannelsDeliverablesMilestone, rpc.ScopedMeta(true, false, protocol.ScopeChatSend), s.deliverableMilestone)
 	reg.RegisterWithMeta(protocol.MethodChannelsArtifacts, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), s.artifacts)
 	reg.RegisterWithMeta(protocol.MethodChannelsPublishFile, rpc.ScopedMeta(true, false, protocol.ScopeFilesWrite), s.publishFile)
 	reg.RegisterWithMeta(protocol.MethodChannelsReadArtifact, rpc.ScopedMeta(false, true, protocol.ScopeWorkspaceRead), s.readArtifact)
@@ -1244,12 +1252,18 @@ func (s *Service) readArtifact(ctx context.Context, raw json.RawMessage) (any, e
 		return nil, err
 	}
 	file, data, err := s.store.Artifact(p.TopicID, p.ID, p.Version)
+	if errors.Is(err, channels.ErrArtifactSourceOnly) {
+		return nil, protocol.Errorf(protocol.CodeHostUnavailable, "artifact source node %d required", file.SourceNode)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if b := protocol.BlobFromContext(ctx); b != nil {
 		b.Data = data
 		return map[string]any{"artifact": file}, nil
+	}
+	if len(data) > channels.MaxReplicatedArtifact {
+		return nil, protocol.Errorf(protocol.CodePayloadTooLarge, "use scoped artifact chunk read")
 	}
 	return map[string]any{"artifact": file, "data": data}, nil
 }
@@ -1437,10 +1451,17 @@ func (s *Service) knowledgeList(_ context.Context, raw json.RawMessage) (any, er
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	return s.store.ListChannelKnowledge(p.ChannelID, p.ActiveOnly)
+	if strings.TrimSpace(p.ChannelID) == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "channel_id is required")
+	}
+	out, err := s.store.ListChannelKnowledge(p.ChannelID, p.ActiveOnly)
+	if errors.Is(err, channels.ErrNotFound) {
+		return nil, protocol.Errorf(protocol.CodeNotFound, "knowledge channel not found")
+	}
+	return out, err
 }
 
-func (s *Service) knowledgeSave(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *Service) knowledgeSave(ctx context.Context, raw json.RawMessage) (any, error) {
 	var item channels.KnowledgeItem
 	if err := decodeParams(raw, &item); err != nil {
 		return nil, err
@@ -1448,8 +1469,28 @@ func (s *Service) knowledgeSave(_ context.Context, raw json.RawMessage) (any, er
 	var out channels.KnowledgeItem
 	var err error
 	if item.ID == "" {
+		if err = s.requireKnowledgeChannel(item.ChannelID); err != nil {
+			return nil, err
+		}
 		out, err = s.store.AddKnowledge(item)
 	} else {
+		prior, e := s.requireKnowledgeItem(ctx, item.ID, item.ChannelID)
+		if e != nil {
+			return nil, e
+		}
+		item.ChannelID = prior.ChannelID
+		// A compact search result is not a complete editable note. Pin/archive
+		// operations may use its metadata, but must preserve the original text.
+		if item.ContentTruncated {
+			if !strings.HasPrefix(prior.Content, strings.TrimSuffix(item.Content, "…")) {
+				return nil, protocol.Errorf(protocol.CodeInvalidParams, "reload complete knowledge content before editing")
+			}
+			item.Content = prior.Content
+			item.ContentTruncated = false
+			if strings.HasPrefix(prior.Title, strings.TrimSuffix(item.Title, "…")) {
+				item.Title = prior.Title
+			}
+		}
 		out, err = s.store.UpdateKnowledge(item)
 	}
 	if err == nil {
@@ -1458,7 +1499,7 @@ func (s *Service) knowledgeSave(_ context.Context, raw json.RawMessage) (any, er
 	return out, err
 }
 
-func (s *Service) knowledgeDelete(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *Service) knowledgeDelete(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		ID        string `json:"id"`
 		ChannelID string `json:"channel_id"`
@@ -1466,23 +1507,92 @@ func (s *Service) knowledgeDelete(_ context.Context, raw json.RawMessage) (any, 
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	err := s.store.DeleteKnowledge(p.ID)
+	prior, err := s.requireKnowledgeItem(ctx, p.ID, p.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	err = s.store.DeleteKnowledge(p.ID)
 	if err == nil {
-		s.emitMeta(p.ChannelID, "")
+		s.emitMeta(prior.ChannelID, "")
 	}
 	return map[string]bool{"ok": err == nil}, err
 }
 
+func (s *Service) requireKnowledgeItem(ctx context.Context, id, channelID string) (channels.KnowledgeItem, error) {
+	if strings.TrimSpace(id) == "" {
+		return channels.KnowledgeItem{}, protocol.Errorf(protocol.CodeInvalidParams, "knowledge id is required")
+	}
+	// Legacy trusted local clients could send the item ID alone. Remote/restricted
+	// callers must name the selected group; a mismatching group never resolves.
+	if strings.TrimSpace(channelID) == "" {
+		caller, ok := protocol.CallerFromContext(ctx)
+		if !ok || caller.Kind != protocol.CallerLocalIPC {
+			return channels.KnowledgeItem{}, protocol.Errorf(protocol.CodeInvalidParams, "channel_id is required")
+		}
+	}
+	item, err := s.store.GetKnowledge(id)
+	if errors.Is(err, channels.ErrNotFound) || err == nil && channelID != "" && channelID != item.ChannelID {
+		return channels.KnowledgeItem{}, protocol.Errorf(protocol.CodeNotFound, "knowledge item not found in channel")
+	}
+	return item, err
+}
+func (s *Service) requireKnowledgeChannel(channelID string) error {
+	if strings.TrimSpace(channelID) == "" {
+		return protocol.Errorf(protocol.CodeInvalidParams, "channel_id is required")
+	}
+	if _, err := s.store.GetChannel(channelID); errors.Is(err, channels.ErrNotFound) {
+		return protocol.Errorf(protocol.CodeNotFound, "knowledge channel not found")
+	} else {
+		return err
+	}
+}
 func (s *Service) knowledgeSearch(_ context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		ChannelID string `json:"channel_id"`
-		Query     string `json:"query"`
-		Limit     int    `json:"limit"`
+		ChannelID      string `json:"channel_id"`
+		Query          string `json:"query"`
+		Limit          int    `json:"limit"`
+		Compact        bool   `json:"compact"`
+		IncludeHistory bool   `json:"include_history"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	return s.store.SearchChannelKnowledge(p.ChannelID, p.Query, p.Limit)
+	if strings.TrimSpace(p.ChannelID) == "" {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "channel_id is required")
+	}
+	if p.Limit < 0 || len(p.Query) > 4096 || p.Compact && len(p.Query) > 256 {
+		return nil, protocol.Errorf(protocol.CodeInvalidParams, "invalid knowledge query or limit")
+	}
+	if p.Limit <= 0 {
+		p.Limit = 20
+	}
+	p.Limit = min(p.Limit, 100)
+	out, err := s.store.SearchChannelKnowledgeWithHistory(p.ChannelID, p.Query, p.Limit, p.IncludeHistory)
+	if errors.Is(err, channels.ErrNotFound) {
+		return nil, protocol.Errorf(protocol.CodeNotFound, "knowledge channel not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []channels.KnowledgeItem{}
+	}
+	// Only compact mobile reads are clipped. Desktop/Agent may use their existing
+	// bounded search and explicitly open the exact source for full context.
+	if p.Compact {
+		for i := range out {
+			it := &out[i]
+			n := len(it.Content)
+			if n > 4096 {
+				it.Content = clipMobileText(it.Content, 4093, false)
+			}
+			it.ContentTruncated = it.ContentTruncated || n > 4096
+			if len(it.Title) > 512 {
+				it.Title = clipMobileText(it.Title, 509, false)
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) archivesList(_ context.Context, raw json.RawMessage) (any, error) {
@@ -1558,6 +1668,11 @@ func (s *Service) sideStart(_ context.Context, raw json.RawMessage) (any, error)
 	}
 	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, p.MemberID); err != nil {
 		return nil, err
+	}
+	// Retain the legacy read-only progress RPC for older clients, but never
+	// admit a new AI side question after the feature has been retired.
+	if p.Kind != "progress" {
+		return nil, protocol.Errorf(protocol.CodeMethodNotFound, "AI side questions have been retired; send a normal topic message")
 	}
 	return struct{}{}, s.sideJobs.Start(sidequery.Principal{Key: "desktop"}, p)
 }

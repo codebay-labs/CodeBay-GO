@@ -32,6 +32,9 @@ type Call struct {
 type Args struct {
 	ID             int64     `json:"id,omitempty"`
 	After          int64     `json:"after,omitempty"`
+	Offset         int       `json:"offset,omitempty"`
+	KnowledgeID    string    `json:"knowledge_id,omitempty"`
+	IncludeHistory bool      `json:"include_history,omitempty"`
 	Version        int       `json:"version,omitempty"`
 	Limit          int       `json:"limit,omitempty"`
 	Wait           int       `json:"wait,omitempty"`

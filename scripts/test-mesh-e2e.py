@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -121,13 +122,31 @@ def exercise(args, relay_only):
                 relay = start_relay()
             for i in (1, 2, 3):
                 prepare(i)
+            # Start the founder before Mesh enrollment and simulate legacy
+            # history, without ever using the installed application database.
+            founder = Path(env(1)["HOME"])
+            config = founder / "mesh.json"
+            pending = founder / "mesh.json.test-pending"
+            config.rename(pending)
+            start(1)
+            legacy = rpc(1, "channels.create", name="legacy", project_key="test/legacy")
+            older = rpc(1, "channels.send", channel_id=legacy["id"], text="e2e-older-legacy")
+            recent = rpc(1, "channels.send", channel_id=legacy["id"], text="e2e-recent-legacy")
+            stop(1)
+            with sqlite3.connect(founder / "channels.sqlite") as db:
+                db.execute("UPDATE channel_messages SET created_at=? WHERE id=?", (int(time.time() * 1000) - 10 * 86400000, older["id"]))
+            pending.rename(config)
             start(1)
             start(2)
+            assert has(1, older, "older-legacy"), "founder lost its local older history"
+            wait_for("B imported recent legacy history", lambda: has(2, recent, "recent-legacy"))
+            assert not has(2, older, "older-legacy"), "older legacy message unnecessarily transferred"
             first, m1 = channel(1, "founder")
             wait_for("B replicated A", lambda: has(2, m1, "founder"))
             stop(1)
             start(3)
             wait_for("C receives A-origin history from B without A", lambda: has(3, m1, "founder"))
+            assert has(3, recent, "recent-legacy") and not has(3, older, "older-legacy")
             try:
                 rpc(3, "channels.send", channel_id=first["id"], text="wrong-owner")
             except RuntimeError as exc:
@@ -167,7 +186,7 @@ def exercise(args, relay_only):
                     assert payload.count(f"e2e-{label}") == 1, (i, label)
                     assert "wrong-owner" not in payload
             failure = ", relay outage and recovery" if relay_only else ""
-            print(f"PASS {mode}: 3 real daemons, founder offline, multi-origin writes, forwarding, owner guard, restart, dedup{failure}", flush=True)
+            print(f"PASS {mode}: 3 real daemons, bounded legacy backfill, founder offline, multi-origin writes, forwarding, owner guard, restart, dedup{failure}", flush=True)
         except BaseException:
             for i in (1, 2, 3):
                 log = root / str(i) / "log"

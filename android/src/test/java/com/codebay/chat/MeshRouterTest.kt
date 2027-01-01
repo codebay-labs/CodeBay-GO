@@ -11,6 +11,19 @@ class MeshRouterTest {
     private val b = SavedSession("100.64.0.11:8787", "b".repeat(64))
     private val session = a.copy(workspace = "space", replicas = listOf(b))
 
+    @Test fun boundedMeshHistoryAdvertisesCapabilityAndCoverage() = runBlocking {
+        val repo = ChatRepository(ChatTransport { _, action, args ->
+            if (action == "mesh") {
+                assertEquals("1", args["history_window"])
+                Json.parse("""{"workspace":"space","node":1,"owner":0,"progress":{},"history_since":12345,"copies":0,"online":1}""")
+            } else JValue.Null
+        }) {}
+        repo.updatePairing(Bridge.restore(a.endpoint,a.token), meshSession=session)
+        repo.callRaw("inbox")
+        assertEquals(12345L,repo.routeStatus().historySince)
+        assertEquals(0,repo.routeStatus().copies)
+    }
+
     @Test fun encryptedPayloadRoundTrip() {
         assertEquals(session, SessionCodec.decode(SessionCodec.encode(session)))
         assertEquals(a, SessionCodec.decode(SessionCodec.encode(a)))
@@ -223,5 +236,34 @@ class MeshRouterTest {
         assertEquals(listOf(a.endpoint), writes)
         repo.callRaw("inbox")
         assertEquals(2, repo.routeStatus().meshSize)
+    }
+
+    @Test fun sourceOnlyReadNeverSubstitutesAnotherNodeOrAdvancesFloor() = runBlocking {
+        var originOnline = true
+        val requests = mutableListOf<String>(); val progress = mutableListOf<Map<String, Long>>()
+        val bound = session.copy(nodeId = 1, replicas = listOf(b.copy(nodeId = 2)))
+        val repo = ChatRepository(ChatTransport { bridge, action, args ->
+            val origin = bridge.address == b.endpoint
+            if (origin && !originOnline) throw IOException("offline")
+            if (action == "mesh") Json.parse("""{"workspace":"space","node":${if (origin) 2 else 1},"owner":1,"progress":{"1":${if (origin) 2 else 10}}}""")
+            else { assertFalse(args.containsKey("_origin_node")); requests.add(bridge.address); JValue.Str("exact bytes") }
+        }) {}
+        repo.updatePairing(Bridge.restore(a.endpoint, a.token), meshSession = bound, progress = mapOf("1" to 10), saveProgress = { progress.add(it) })
+        assertEquals(JValue.Str("exact bytes"), repo.callRaw("deliverable_artifact_blob", mapOf("_origin_node" to 2L)))
+        assertEquals(listOf(b.endpoint), requests); assertTrue(progress.isEmpty()); assertEquals(a.endpoint, repo.currentAddress())
+        originOnline = false
+        assertTrue(runCatching { repo.callRaw("deliverable_artifact_blob", mapOf("_origin_node" to 2L)) }.exceptionOrNull() is OriginUnavailableException)
+        assertEquals(listOf(b.endpoint), requests)
+    }
+
+    @Test fun immutableFilePreviewMayReadReplicaWhileOwnerOffline() = runBlocking {
+        val repo = ChatRepository(ChatTransport { bridge, action, _ ->
+            if (bridge.address == a.endpoint) throw IOException("offline")
+            if (action == "mesh") Json.parse("""{"workspace":"space","node":2,"owner":1,"progress":{}}""")
+            else Json.parse("""{"immutable":true,"text":"saved"}""")
+        }) {}
+        repo.updatePairing(Bridge.restore(a.endpoint, a.token), meshSession = session)
+        val response = repo.callRaw("file_preview", mapOf("group_id" to "g")) as JValue.Obj
+        assertTrue(response.bool("immutable"))
     }
 }

@@ -150,6 +150,8 @@ internal data class WireEvent(
 )
 
 internal data class WireMobileArtifactItem(
+    val `source_only`: Boolean?,
+    val `source_node`: Long?,
     val `id`: Long?,
     val `message_id`: Long?,
     val `version`: Long?,
@@ -165,6 +167,8 @@ internal data class WireMobileArtifactItem(
         fun decode(value: JValue): WireMobileArtifactItem {
             val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileArtifactItem")
             return WireMobileArtifactItem(
+                (obj.get("source_only") as? JValue.Bool)?.value,
+                (obj.get("source_node") as? JValue.Num)?.longOrNull(),
                 (obj.get("id") as? JValue.Num)?.longOrNull(),
                 (obj.get("message_id") as? JValue.Num)?.longOrNull(),
                 (obj.get("version") as? JValue.Num)?.longOrNull(),
@@ -276,6 +280,286 @@ internal data class WireMobileCountResponse(
     }
 }
 
+internal data class WireMobileDeliverable(
+    val `request_excerpt`: String?,
+    val `request_text`: String?,
+    val `request_text_truncated`: Boolean?,
+    val `initiator`: String?,
+    val `assignees`: List<String>?,
+    val `verifiers`: List<String>?,
+    val `verdict`: String?,
+    val `task_status`: String?,
+    val `latest_message_id`: Long?,
+    val `task_result`: String?,
+    val `reply_count`: Long?,
+    val `audit_count`: Long?,
+    val `runtime_members`: List<WireMobileDeliveryRuntimeMember>?,
+    val `pending_notes`: List<WireMobileDeliveryPendingNote>?,
+    val `request_message_id`: Long?,
+    val `stage_id`: String?,
+    val `request_title`: String?,
+    val `request_created_at`: Long?,
+    val `turn_count`: Long?,
+    val `file_count`: Long?,
+    val `artifact_count`: Long?,
+    val `test_count`: Long?,
+    val `contributors`: List<String>?,
+    val `hosts`: List<String>?,
+    val `source_node`: Long?,
+    val `id`: String?,
+    val `channel_id`: String?,
+    val `topic_id`: String?,
+    val `message_id`: Long?,
+    val `member_id`: String?,
+    val `author`: String?,
+    val `host`: String?,
+    val `agent_kind`: String?,
+    val `node`: String?,
+    val `workdir`: String?,
+    val `kind`: String?,
+    val `title`: String?,
+    val `summary`: String?,
+    val `status`: String?,
+    val `created_at`: Long?,
+    val `version`: Long?,
+    val `changes`: List<WireMobileDeliverableChange>?,
+    val `artifacts`: List<WireMobileDeliverableArtifact>?,
+    val `tests`: List<WireMobileDeliverableTest>?,
+    val `sync_state`: String?,
+    val `coverage`: String?,
+    val `replica_count`: Long?,
+    val `result_ids`: List<String>?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileDeliverable {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileDeliverable")
+            return WireMobileDeliverable(
+                (obj.get("request_excerpt") as? JValue.Str)?.value,
+                (obj.get("request_text") as? JValue.Str)?.value,
+                (obj.get("request_text_truncated") as? JValue.Bool)?.value,
+                (obj.get("initiator") as? JValue.Str)?.value,
+                (obj.get("assignees") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Str)?.value },
+                (obj.get("verifiers") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Str)?.value },
+                (obj.get("verdict") as? JValue.Str)?.value,
+                (obj.get("task_status") as? JValue.Str)?.value,
+                (obj.get("latest_message_id") as? JValue.Num)?.longOrNull(),
+                (obj.get("task_result") as? JValue.Str)?.value,
+                (obj.get("reply_count") as? JValue.Num)?.longOrNull(),
+                (obj.get("audit_count") as? JValue.Num)?.longOrNull(),
+                (obj.get("runtime_members") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileDeliveryRuntimeMember.decode(it) } },
+                (obj.get("pending_notes") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileDeliveryPendingNote.decode(it) } },
+                (obj.get("request_message_id") as? JValue.Num)?.longOrNull(),
+                (obj.get("stage_id") as? JValue.Str)?.value,
+                (obj.get("request_title") as? JValue.Str)?.value,
+                (obj.get("request_created_at") as? JValue.Num)?.longOrNull(),
+                (obj.get("turn_count") as? JValue.Num)?.longOrNull(),
+                (obj.get("file_count") as? JValue.Num)?.longOrNull(),
+                (obj.get("artifact_count") as? JValue.Num)?.longOrNull(),
+                (obj.get("test_count") as? JValue.Num)?.longOrNull(),
+                (obj.get("contributors") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Str)?.value },
+                (obj.get("hosts") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Str)?.value },
+                (obj.get("source_node") as? JValue.Num)?.longOrNull(),
+                (obj.get("id") as? JValue.Str)?.value,
+                (obj.get("channel_id") as? JValue.Str)?.value,
+                (obj.get("topic_id") as? JValue.Str)?.value,
+                (obj.get("message_id") as? JValue.Num)?.longOrNull(),
+                (obj.get("member_id") as? JValue.Str)?.value,
+                (obj.get("author") as? JValue.Str)?.value,
+                (obj.get("host") as? JValue.Str)?.value,
+                (obj.get("agent_kind") as? JValue.Str)?.value,
+                (obj.get("node") as? JValue.Str)?.value,
+                (obj.get("workdir") as? JValue.Str)?.value,
+                (obj.get("kind") as? JValue.Str)?.value,
+                (obj.get("title") as? JValue.Str)?.value,
+                (obj.get("summary") as? JValue.Str)?.value,
+                (obj.get("status") as? JValue.Str)?.value,
+                (obj.get("created_at") as? JValue.Num)?.longOrNull(),
+                (obj.get("version") as? JValue.Num)?.longOrNull(),
+                (obj.get("changes") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileDeliverableChange.decode(it) } },
+                (obj.get("artifacts") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileDeliverableArtifact.decode(it) } },
+                (obj.get("tests") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileDeliverableTest.decode(it) } },
+                (obj.get("sync_state") as? JValue.Str)?.value,
+                (obj.get("coverage") as? JValue.Str)?.value,
+                (obj.get("replica_count") as? JValue.Num)?.longOrNull(),
+                (obj.get("result_ids") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Str)?.value },
+            )
+        }
+    }
+}
+
+internal data class WireMobileDeliverableArtifact(
+    val `source_only`: Boolean?,
+    val `source_node`: Long?,
+    val `message_id`: Long?,
+    val `id`: Long?,
+    val `version`: Long?,
+    val `name`: String?,
+    val `mime`: String?,
+    val `size`: Long?,
+    val `digest`: String?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileDeliverableArtifact {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileDeliverableArtifact")
+            return WireMobileDeliverableArtifact(
+                (obj.get("source_only") as? JValue.Bool)?.value,
+                (obj.get("source_node") as? JValue.Num)?.longOrNull(),
+                (obj.get("message_id") as? JValue.Num)?.longOrNull(),
+                (obj.get("id") as? JValue.Num)?.longOrNull(),
+                (obj.get("version") as? JValue.Num)?.longOrNull(),
+                (obj.get("name") as? JValue.Str)?.value,
+                (obj.get("mime") as? JValue.Str)?.value,
+                (obj.get("size") as? JValue.Num)?.longOrNull(),
+                (obj.get("digest") as? JValue.Str)?.value,
+            )
+        }
+    }
+}
+
+internal data class WireMobileDeliverableBlob(
+    val `hash`: String?,
+    val `size`: Long?,
+    val `offset`: Long?,
+    val `data`: String?,
+    val `next_offset`: Long?,
+    val `done`: Boolean?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileDeliverableBlob {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileDeliverableBlob")
+            return WireMobileDeliverableBlob(
+                (obj.get("hash") as? JValue.Str)?.value,
+                (obj.get("size") as? JValue.Num)?.longOrNull(),
+                (obj.get("offset") as? JValue.Num)?.longOrNull(),
+                (obj.get("data") as? JValue.Str)?.value,
+                (obj.get("next_offset") as? JValue.Num)?.longOrNull(),
+                (obj.get("done") as? JValue.Bool)?.value,
+            )
+        }
+    }
+}
+
+internal data class WireMobileDeliverableChange(
+    val `before_source_only`: Boolean?,
+    val `after_source_only`: Boolean?,
+    val `patch_source_only`: Boolean?,
+    val `before_size`: Long?,
+    val `after_size`: Long?,
+    val `patch_size`: Long?,
+    val `before_digest`: String?,
+    val `after_digest`: String?,
+    val `omission_reason`: String?,
+    val `path`: String?,
+    val `operation`: String?,
+    val `added`: Long?,
+    val `removed`: Long?,
+    val `before_blob`: String?,
+    val `after_blob`: String?,
+    val `patch_blob`: String?,
+    val `attribution`: String?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileDeliverableChange {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileDeliverableChange")
+            return WireMobileDeliverableChange(
+                (obj.get("before_source_only") as? JValue.Bool)?.value,
+                (obj.get("after_source_only") as? JValue.Bool)?.value,
+                (obj.get("patch_source_only") as? JValue.Bool)?.value,
+                (obj.get("before_size") as? JValue.Num)?.longOrNull(),
+                (obj.get("after_size") as? JValue.Num)?.longOrNull(),
+                (obj.get("patch_size") as? JValue.Num)?.longOrNull(),
+                (obj.get("before_digest") as? JValue.Str)?.value,
+                (obj.get("after_digest") as? JValue.Str)?.value,
+                (obj.get("omission_reason") as? JValue.Str)?.value,
+                (obj.get("path") as? JValue.Str)?.value,
+                (obj.get("operation") as? JValue.Str)?.value,
+                (obj.get("added") as? JValue.Num)?.longOrNull(),
+                (obj.get("removed") as? JValue.Num)?.longOrNull(),
+                (obj.get("before_blob") as? JValue.Str)?.value,
+                (obj.get("after_blob") as? JValue.Str)?.value,
+                (obj.get("patch_blob") as? JValue.Str)?.value,
+                (obj.get("attribution") as? JValue.Str)?.value,
+            )
+        }
+    }
+}
+
+internal data class WireMobileDeliverableList(
+    val `items`: List<WireMobileDeliverable>?,
+    val `next_before`: Long?,
+    val `next_id`: String?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileDeliverableList {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileDeliverableList")
+            return WireMobileDeliverableList(
+                (obj.get("items") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileDeliverable.decode(it) } },
+                (obj.get("next_before") as? JValue.Num)?.longOrNull(),
+                (obj.get("next_id") as? JValue.Str)?.value,
+            )
+        }
+    }
+}
+
+internal data class WireMobileDeliverableTest(
+    val `name`: String?,
+    val `status`: String?,
+    val `output`: String?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileDeliverableTest {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileDeliverableTest")
+            return WireMobileDeliverableTest(
+                (obj.get("name") as? JValue.Str)?.value,
+                (obj.get("status") as? JValue.Str)?.value,
+                (obj.get("output") as? JValue.Str)?.value,
+            )
+        }
+    }
+}
+
+internal data class WireMobileDeliveryPendingNote(
+    val `kind`: String?,
+    val `text`: String?,
+    val `source`: Long?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileDeliveryPendingNote {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileDeliveryPendingNote")
+            return WireMobileDeliveryPendingNote(
+                (obj.get("kind") as? JValue.Str)?.value,
+                (obj.get("text") as? JValue.Str)?.value,
+                (obj.get("source") as? JValue.Num)?.longOrNull(),
+            )
+        }
+    }
+}
+
+internal data class WireMobileDeliveryRuntimeMember(
+    val `member_id`: String?,
+    val `name`: String?,
+    val `state`: String?,
+    val `message_id`: Long?,
+    val `queue_id`: String?,
+    val `host`: String?,
+    val `agent_kind`: String?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileDeliveryRuntimeMember {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileDeliveryRuntimeMember")
+            return WireMobileDeliveryRuntimeMember(
+                (obj.get("member_id") as? JValue.Str)?.value,
+                (obj.get("name") as? JValue.Str)?.value,
+                (obj.get("state") as? JValue.Str)?.value,
+                (obj.get("message_id") as? JValue.Num)?.longOrNull(),
+                (obj.get("queue_id") as? JValue.Str)?.value,
+                (obj.get("host") as? JValue.Str)?.value,
+                (obj.get("agent_kind") as? JValue.Str)?.value,
+            )
+        }
+    }
+}
+
 internal data class WireMobileDmResponse(
     val `id`: String?,
 ) {
@@ -310,6 +594,8 @@ internal data class WireMobileFilePreview(
     val `path`: String?,
     val `name`: String?,
     val `remote`: String?,
+    val `source`: String?,
+    val `digest`: String?,
     val `kind`: String?,
     val `mime_type`: String?,
     val `bytes`: Long?,
@@ -334,6 +620,8 @@ internal data class WireMobileFilePreview(
                 (obj.get("path") as? JValue.Str)?.value,
                 (obj.get("name") as? JValue.Str)?.value,
                 (obj.get("remote") as? JValue.Str)?.value,
+                (obj.get("source") as? JValue.Str)?.value,
+                (obj.get("digest") as? JValue.Str)?.value,
                 (obj.get("kind") as? JValue.Str)?.value,
                 (obj.get("mime_type") as? JValue.Str)?.value,
                 (obj.get("bytes") as? JValue.Num)?.longOrNull(),
@@ -484,6 +772,92 @@ internal data class WireMobileInboxResponse(
                 (obj.get("groups") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileGroup.decode(it) } },
                 (obj.get("topics") as? JValue.Obj)?.fields?.mapNotNull { (key, item) -> (item as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileTopic.decode(it) } }?.let { key to it } }?.toMap(),
                 (obj.get("previews") as? JValue.Obj)?.fields?.mapNotNull { (key, item) -> (item as? JValue.Obj)?.let { WireMobilePreview.decode(it) }?.let { key to it } }?.toMap(),
+            )
+        }
+    }
+}
+
+internal data class WireMobileKnowledgeArtifactRef(
+    val `topic_id`: String?,
+    val `id`: Long?,
+    val `message_id`: Long?,
+    val `version`: Long?,
+    val `name`: String?,
+    val `kind`: String?,
+    val `mime`: String?,
+    val `digest`: String?,
+    val `size`: Long?,
+    val `source_only`: Boolean?,
+    val `source_node`: Long?,
+    val `local_available`: Boolean?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileKnowledgeArtifactRef {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileKnowledgeArtifactRef")
+            return WireMobileKnowledgeArtifactRef(
+                (obj.get("topic_id") as? JValue.Str)?.value,
+                (obj.get("id") as? JValue.Num)?.longOrNull(),
+                (obj.get("message_id") as? JValue.Num)?.longOrNull(),
+                (obj.get("version") as? JValue.Num)?.longOrNull(),
+                (obj.get("name") as? JValue.Str)?.value,
+                (obj.get("kind") as? JValue.Str)?.value,
+                (obj.get("mime") as? JValue.Str)?.value,
+                (obj.get("digest") as? JValue.Str)?.value,
+                (obj.get("size") as? JValue.Num)?.longOrNull(),
+                (obj.get("source_only") as? JValue.Bool)?.value,
+                (obj.get("source_node") as? JValue.Num)?.longOrNull(),
+                (obj.get("local_available") as? JValue.Bool)?.value,
+            )
+        }
+    }
+}
+
+internal data class WireMobileKnowledgeItem(
+    val `id`: String?,
+    val `channel_id`: String?,
+    val `topic_id`: String?,
+    val `source_msg_id`: Long?,
+    val `kind`: String?,
+    val `title`: String?,
+    val `content`: String?,
+    val `status`: String?,
+    val `pinned`: Boolean?,
+    val `created_by`: String?,
+    val `superseded_by`: String?,
+    val `created_at`: String?,
+    val `updated_at`: String?,
+    val `automatic`: Boolean?,
+    val `artifact`: WireMobileKnowledgeArtifactRef?,
+    val `stage_id`: String?,
+    val `request_message_id`: Long?,
+    val `source_topic_title`: String?,
+    val `source_available`: Boolean?,
+    val `content_truncated`: Boolean?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileKnowledgeItem {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileKnowledgeItem")
+            return WireMobileKnowledgeItem(
+                (obj.get("id") as? JValue.Str)?.value,
+                (obj.get("channel_id") as? JValue.Str)?.value,
+                (obj.get("topic_id") as? JValue.Str)?.value,
+                (obj.get("source_msg_id") as? JValue.Num)?.longOrNull(),
+                (obj.get("kind") as? JValue.Str)?.value,
+                (obj.get("title") as? JValue.Str)?.value,
+                (obj.get("content") as? JValue.Str)?.value,
+                (obj.get("status") as? JValue.Str)?.value,
+                (obj.get("pinned") as? JValue.Bool)?.value,
+                (obj.get("created_by") as? JValue.Str)?.value,
+                (obj.get("superseded_by") as? JValue.Str)?.value,
+                (obj.get("created_at") as? JValue.Str)?.value,
+                (obj.get("updated_at") as? JValue.Str)?.value,
+                (obj.get("automatic") as? JValue.Bool)?.value,
+                (obj.get("artifact") as? JValue.Obj)?.let { WireMobileKnowledgeArtifactRef.decode(it) },
+                (obj.get("stage_id") as? JValue.Str)?.value,
+                (obj.get("request_message_id") as? JValue.Num)?.longOrNull(),
+                (obj.get("source_topic_title") as? JValue.Str)?.value,
+                (obj.get("source_available") as? JValue.Bool)?.value,
+                (obj.get("content_truncated") as? JValue.Bool)?.value,
             )
         }
     }
@@ -652,6 +1026,7 @@ internal data class WireMobileMeshStatus(
     val `node`: Long?,
     val `owner`: Long?,
     val `progress`: Map<String, Long>?,
+    val `history_since`: Long?,
 ) {
     companion object {
         fun decode(value: JValue): WireMobileMeshStatus {
@@ -666,6 +1041,7 @@ internal data class WireMobileMeshStatus(
                 (obj.get("node") as? JValue.Num)?.longOrNull(),
                 (obj.get("owner") as? JValue.Num)?.longOrNull(),
                 (obj.get("progress") as? JValue.Obj)?.fields?.mapNotNull { (key, item) -> (item as? JValue.Num)?.longOrNull()?.let { key to it } }?.toMap(),
+                (obj.get("history_since") as? JValue.Num)?.longOrNull(),
             )
         }
     }
@@ -1674,6 +2050,19 @@ internal data class WireMobileWorkspaceArtifactsResponse(
     }
 }
 
+internal data class WireMobileWorkspaceKnowledgeResponse(
+    val `items`: List<WireMobileKnowledgeItem>?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileWorkspaceKnowledgeResponse {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileWorkspaceKnowledgeResponse")
+            return WireMobileWorkspaceKnowledgeResponse(
+                (obj.get("items") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Obj)?.let { WireMobileKnowledgeItem.decode(it) } },
+            )
+        }
+    }
+}
+
 internal data class WireMobileWorkspaceOption(
     val `id`: String?,
     val `name`: String?,
@@ -1799,7 +2188,12 @@ internal object GeneratedRpc {
         "POST topics/delete" to "mobile.topics.delete",
         "POST topics/verify" to "mobile.topics.verify",
         "GET workspace/search" to "mobile.workspace.search",
+        "GET workspace/knowledge" to "mobile.workspace.knowledge",
         "GET messages/context" to "mobile.messages.context",
+        "GET workspace/deliverables" to "mobile.workspace.deliverables",
+        "GET workspace/deliverable/artifact/blob" to "mobile.workspace.deliverable.artifact.blob",
+        "GET workspace/deliverable/blob" to "mobile.workspace.deliverable.blob",
+        "POST workspace/deliverables/milestone" to "mobile.workspace.deliverables.milestone",
         "GET workspace/artifacts" to "mobile.workspace.artifacts",
         "GET workspace/snapshots" to "mobile.workspace.snapshots",
         "GET workspace/snapshot/diff" to "mobile.workspace.snapshot.diff",
@@ -1853,7 +2247,12 @@ internal object GeneratedRpc {
         "mobile.topics.delete" to listOf(setOf("ok")),
         "mobile.topics.verify" to listOf(setOf("at", "command", "cwd", "duration_ms", "exit_code", "state")),
         "mobile.workspace.search" to listOf(setOf("hits", "query")),
+        "mobile.workspace.knowledge" to listOf(setOf("items")),
         "mobile.messages.context" to listOf(setOf("has_more", "has_newer", "messages", "target_found", "target_id")),
+        "mobile.workspace.deliverables" to listOf(setOf("items", "next_before", "next_id")),
+        "mobile.workspace.deliverable.artifact.blob" to listOf(setOf("data", "done", "hash", "next_offset", "offset", "size")),
+        "mobile.workspace.deliverable.blob" to listOf(setOf("data", "done", "hash", "next_offset", "offset", "size")),
+        "mobile.workspace.deliverables.milestone" to listOf(setOf("agent_kind", "artifact_count", "artifacts", "assignees", "audit_count", "author", "changes", "channel_id", "contributors", "coverage", "created_at", "file_count", "host", "hosts", "id", "initiator", "kind", "latest_message_id", "member_id", "message_id", "node", "pending_notes", "replica_count", "reply_count", "request_created_at", "request_excerpt", "request_message_id", "request_text", "request_text_truncated", "request_title", "result_ids", "runtime_members", "source_node", "stage_id", "status", "summary", "sync_state", "task_result", "task_status", "test_count", "tests", "title", "topic_id", "turn_count", "verdict", "verifiers", "version", "workdir")),
         "mobile.workspace.artifacts" to listOf(setOf("artifacts", "max_upload_bytes", "shared_files_enabled", "stats", "topic_resolved")),
         "mobile.workspace.snapshots" to listOf(setOf("snapshots")),
         "mobile.workspace.snapshot.diff" to listOf(setOf("additions", "deletions", "files_changed", "message_id", "patch", "to_current", "total_bytes")),
@@ -1907,7 +2306,12 @@ internal object GeneratedRpc {
         "mobile.topics.delete" to setOf("group_id", "topic_id"),
         "mobile.topics.verify" to setOf("group_id", "topic_id"),
         "mobile.workspace.search" to setOf("group_id", "q"),
+        "mobile.workspace.knowledge" to setOf("group_id"),
         "mobile.messages.context" to setOf("group_id", "topic_id", "message_id"),
+        "mobile.workspace.deliverables" to setOf("group_id"),
+        "mobile.workspace.deliverable.artifact.blob" to setOf("group_id", "topic_id", "id", "version", "hash"),
+        "mobile.workspace.deliverable.blob" to setOf("group_id", "topic_id", "deliverable_id", "hash"),
+        "mobile.workspace.deliverables.milestone" to setOf("group_id", "topic_id", "title", "result_ids"),
         "mobile.workspace.artifacts" to setOf("group_id", "topic_id"),
         "mobile.workspace.snapshots" to setOf("group_id", "topic_id"),
         "mobile.workspace.snapshot.diff" to setOf("group_id", "topic_id", "message_id"),

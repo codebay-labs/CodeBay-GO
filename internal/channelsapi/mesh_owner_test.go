@@ -62,7 +62,7 @@ func TestMeshExecutionRPCsRejectReplica(t *testing.T) {
 		}
 	}
 	p := map[string]any{"channel_id": foreign.ID, "topic_id": top, "member_id": foreign.Members[0].ID, "message_id": msg.ID}
-	for name, fn := range map[string]func(context.Context, json.RawMessage) (any, error){"send": svc.send, "resend": svc.resend, "clear": svc.topicClear, "cancelTopic": svc.cancelTopic, "cancelMember": svc.cancelMember, "pause": svc.pause, "reset": svc.resetMember, "promote": svc.queuePromote, "remove": svc.queueRemove, "queueClear": svc.queueClear, "worktree": svc.removeWorktree, "snapshotRevert": svc.snapshotRevert, "snapshotDiff": svc.snapshotDiff} {
+	for name, fn := range map[string]func(context.Context, json.RawMessage) (any, error){"send": svc.send, "resend": svc.resend, "clear": svc.topicClear, "cancelTopic": svc.cancelTopic, "cancelMember": svc.cancelMember, "pause": svc.pause, "reset": svc.resetMember, "promote": svc.queuePromote, "remove": svc.queueRemove, "queueClear": svc.queueClear, "worktree": svc.removeWorktree, "snapshotRevert": svc.snapshotRevert, "snapshotDiff": svc.snapshotDiff, "milestone": svc.deliverableMilestone} {
 		ownerConflict(name, fn, p)
 	}
 	ownerConflict("sideStart", svc.sideStart, map[string]any{"ChannelID": foreign.ID, "TopicID": top, "MemberID": foreign.Members[0].ID})

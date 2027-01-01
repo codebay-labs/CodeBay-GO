@@ -24,9 +24,11 @@ var ErrNotFound = errors.New("channels: not found")
 // Store persists channels, topics, shared members, per-topic message timelines,
 // per-topic member ACP session state, and reserved external bindings in SQLite.
 type Store struct {
-	db       *sql.DB
-	meshNode atomic.Int32
-	meshMu   sync.RWMutex
+	db               *sql.DB
+	meshNode         atomic.Int32
+	meshMu           sync.RWMutex
+	deliverableAckMu sync.Mutex
+	deliverableAcks  map[int]deliverableObservation
 }
 
 // Open opens (or creates) the channels SQLite database at path and applies any
@@ -169,6 +171,10 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := initWorkspace(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := initAutoKnowledgeSchema(db); err != nil {
 		db.Close()
 		return nil, err
 	}

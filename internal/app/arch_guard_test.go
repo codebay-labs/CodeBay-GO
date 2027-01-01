@@ -34,6 +34,7 @@ var archGuardBannedImports = map[string]string{
 	"internal/daemon":        "the UI must not embed daemon internals",
 	"internal/rpc":           "RPC dispatch belongs to the daemon",
 	"internal/channelsapi":   "RPC handlers belong to the daemon",
+	"internal/sidequery":     "retired desktop side-question feature; progress queries remain daemon-owned",
 	"internal/settingsapi":   "RPC handlers belong to the daemon",
 	"internal/systemapi":     "RPC handlers belong to the daemon",
 	"internal/relay":         "relay transport belongs to the daemon",
@@ -80,6 +81,8 @@ var archGuardBannedStoreCalls = map[string][]string{
 	"internal/completion": {"NewClient"},
 	"internal/channels":   {"Open", "NewHub"},
 	"internal/sidequery":  {"New", "NewWithSettings"},
+	// Project capture is daemon-owned; the desktop may only present immutable RPC bytes.
+	"internal/htmlbundle": {"Capture"},
 }
 
 // archGuardBannedLiterals are durable-storage table names or file names that
@@ -96,15 +99,17 @@ var archGuardBannedLiterals = map[string]string{
 // They are protocol definitions, thin clients, shared UI helpers or small
 // standalone utilities that do not own daemon-side state.
 var archGuardAllowedImports = map[string]bool{
-	"internal/agentopts":   true,
-	"internal/attention":   true,
-	"internal/channelmcp":  true,
-	"internal/client":      true,
-	"internal/cron":        true,
+	"internal/agentopts":  true,
+	"internal/attention":  true,
+	"internal/channelmcp": true,
+	"internal/client":     true,
+	"internal/cron":       true,
+	// Reviewed UI exception: isolated, ephemeral loopback sandbox for immutable
+	// artifact bytes fetched via scoped RPC; no durable project or database access.
+	"internal/htmlbundle":  true,
 	"internal/ipc":         true,
 	"internal/paths":       true,
 	"internal/protocol":    true,
-	"internal/sidequery":   true,
 	"internal/updateproxy": true,
 	"internal/verifyapi":   true,
 }

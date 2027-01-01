@@ -24,44 +24,9 @@ func progressShortcut(text string) (channels.SideCommand, bool) {
 	return channels.SideCommand{}, false
 }
 
-type publicSideRecord struct {
-	Epoch, Member, RemoteID string
-	Ref                     sidequery.Reference
-}
-
-func sideCardText(payload obj) string {
-	body, _ := payload["body"].(obj)
-	elements, _ := body["elements"].([]obj)
-	var lines []string
-	for _, elem := range elements {
-		text, _ := elem["text"].(obj)
-		v, _ := text["content"].(string)
-		if v != "" {
-			lines = append(lines, v)
-		}
-	}
-	return sidequery.Sanitize(strings.Join(lines, "\n"))
-}
-func (l *link) rememberPublic(r publicSideRecord) {
-	if r.Ref.Text == "" {
-		return
-	}
-	r.Ref.Text = truncateRunes(r.Ref.Text, 1500)
-	for i, v := range l.public {
-		if v.RemoteID == r.RemoteID {
-			l.public[i] = r
-			return
-		}
-	}
-	l.public = append(l.public, r)
-	if len(l.public) > 48 {
-		l.public = append([]publicSideRecord(nil), l.public[len(l.public)-48:]...)
-	}
-}
-
 type sideScope struct {
 	app, tenant, chat, who, topic, channel, epoch string
-	private, groupAI                              bool
+	private                                       bool
 	revision                                      uint64
 }
 type sideRefresh struct {
@@ -81,7 +46,7 @@ func (s *Service) sideValid(sc sideScope) (*link, bool) {
 		return nil, false
 	}
 	l := s.links(b)[sc.topic]
-	if l == nil || l.Channel != sc.channel || l.Epoch != sc.epoch || l.Detached || l.Paused || !l.effective(b).Enabled || sc.groupAI && (!b.SideQuestions || l.Override != nil && !l.Override.SideQuestions) {
+	if l == nil || l.Channel != sc.channel || l.Epoch != sc.epoch || l.Detached || l.Paused || !l.effective(b).Enabled {
 		return nil, false
 	}
 	top, e := s.store.GetTopic(sc.topic)
@@ -107,37 +72,36 @@ func (s *Service) handleSideQuery(v envelope, m incoming, who string, addressed 
 	if !b.can(who, false) || l.Detached || l.Paused || !l.effective(b).Enabled || !addressed && !l.effective(b).Free {
 		return nil
 	}
-	sc := sideScope{app: s.cfg.App, tenant: v.Header.Tenant, chat: m.Chat, who: who, topic: tid, channel: l.Channel, epoch: l.Epoch, private: private, groupAI: !private && b.SideQuestions && (l.Override == nil || l.Override.SideQuestions), revision: s.revision}
+	sc := sideScope{app: s.cfg.App, tenant: v.Header.Tenant, chat: m.Chat, who: who, topic: tid, channel: l.Channel, epoch: l.Epoch, private: private, revision: s.revision}
 	if _, ok := s.sideValid(sc); !ok {
 		return denied
 	}
+	if cmd.Kind != "progress" {
+		return s.navigationReply(m, "旁路提问已下线，请直接在话题中发送需求。可用 /progress 查看执行进度。")
+	}
 	if attachments {
-		return s.navigationReply(m, "旁路提问不支持附件。")
+		return s.navigationReply(m, "进度查询不支持附件。")
 	}
 	if problem != "" {
 		return s.navigationReply(m, problem)
 	}
 	req := sidequery.FromCommand(uuid(v.Header.ID, m.ID, "side"), l.Channel, tid, cmd)
-	if req.Target == "" && cmd.Kind == "btw" && m.Parent != "" {
-		for _, r := range l.public {
-			if r.Epoch == l.Epoch && r.RemoteID == m.Parent {
-				req.MemberID = r.Member
-				break
-			}
-		}
-	}
 	if err := m.start(); err != nil {
 		return err
 	}
 	return s.launchSide(sc, req, m.Root, "", "")
 }
 
-// launchSide is invoked with the service lock held. The model and database
+// launchSide is invoked with the service lock held. The read-only database
 // reads run without it; each delivery revalidates the original scope.
 func (s *Service) launchSide(sc sideScope, req sidequery.Request, root, message, key string) error {
+	// Also guard old interactive refresh cards, not just new commands.
+	if req.Kind != "progress" {
+		return denied
+	}
 	if s.sideRunning >= 16 {
 		if message != "" {
-			return s.api.patch(s.ctx, message, card("旁路查询", "grey", "查询较多，请稍后刷新"))
+			return s.api.patch(s.ctx, message, card("执行进度", "grey", "查询较多，请稍后刷新"))
 		}
 		_, err := s.api.send(s.ctx, sc.chat, root, "text", obj{"text": "查询较多，请稍后重试。"}, uuid(req.RequestID, "busy"))
 		return err
@@ -151,26 +115,8 @@ func (s *Service) launchSide(sc sideScope, req sidequery.Request, root, message,
 	go func() {
 		defer s.wg.Done()
 		defer func() { s.mu.Lock(); s.sideRunning--; s.mu.Unlock() }()
-		p := sidequery.Principal{Key: uuid(sc.app, sc.tenant, sc.who), Group: !sc.private, GroupAI: sc.groupAI,
-			Authorize: func() bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.sideValid(sc); return ok },
-			Public: func(member string) []sidequery.Reference {
-				s.mu.Lock()
-				defer s.mu.Unlock()
-				l, ok := s.sideValid(sc)
-				if !ok {
-					return nil
-				}
-				var refs []sidequery.Reference
-				for i := len(l.public) - 1; i >= 0; i-- {
-					r := l.public[i]
-					if r.Epoch == sc.epoch && r.Member == member && r.Ref.ID > l.Floor {
-						if _, err := s.store.TopicMessage(sc.topic, r.Ref.ID); err == nil {
-							refs = append(refs, r.Ref)
-						}
-					}
-				}
-				return refs
-			}}
+		p := sidequery.Principal{Key: uuid(sc.app, sc.tenant, sc.who), Group: !sc.private,
+			Authorize: func() bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.sideValid(sc); return ok }}
 		ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 		defer cancel()
 		type outcome struct {
@@ -187,7 +133,7 @@ func (s *Service) launchSide(sc sideScope, req sidequery.Request, root, message,
 		case <-timer.C:
 			s.mu.Lock()
 			if _, ok := s.sideValid(sc); ok && message == "" {
-				if sent, err := s.api.send(ctx, sc.chat, root, "interactive", card("旁路查询", "blue", "正在查询，原任务继续执行"), uuid(req.RequestID, "pending")); err == nil {
+				if sent, err := s.api.send(ctx, sc.chat, root, "interactive", card("执行进度", "blue", "正在查询，原任务继续执行"), uuid(req.RequestID, "pending")); err == nil {
 					message = sent.Data.ID
 				}
 			}
@@ -231,7 +177,7 @@ func (s *Service) launchSide(sc sideScope, req sidequery.Request, root, message,
 			}
 		}
 		body, _ = fitText(redact(body), cardMaxRunes, cardMaxBytes, "\n…（内容过长，请在 CodeBay 查看）")
-		payload := buildCard("旁路查询 · 原任务继续执行", "blue", append(paragraphs(body), buttons...))
+		payload := buildCard("执行进度 · 原任务继续执行", "blue", append(paragraphs(body), buttons...))
 		if message != "" {
 			if err := s.api.patch(s.ctx, message, payload); err != nil {
 				// A missing message is the only unambiguous failure we retry as text.
@@ -256,7 +202,7 @@ func (s *Service) launchSide(sc sideScope, req sidequery.Request, root, message,
 			req.Kind = "progress"
 			req.Question = ""
 			req.Page = v.r.Page
-			if v.r.Pages <= 1 && len(v.r.Members) == 1 && (req.Target != "" || req.MemberID != "" || v.r.Answer != "") {
+			if v.r.Pages <= 1 && len(v.r.Members) == 1 && (req.Target != "" || req.MemberID != "") {
 				req.MemberID = v.r.Members[0].MemberID
 				req.Target = ""
 			}

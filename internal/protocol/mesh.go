@@ -7,6 +7,7 @@ const (
 	MethodMeshInstall  = "mesh.install"
 	MethodMeshExchange = "mesh.exchange"
 	MethodMeshStatus   = "mesh.status"
+	MethodMeshTopology = "mesh.topology"
 	SettingMeshHosts   = "projectMeshHosts"
 )
 
@@ -41,22 +42,35 @@ type MeshInstall struct {
 	Roster *MeshRoster
 	Detach bool
 	MeshPrepare
-	Peers    map[int]MeshPeer
-	RelayURL string
-	RelayKey string
+	Peers          map[int]MeshPeer
+	RelayURL       string
+	RelayKey       string
+	ReceiptVersion int `json:",omitempty"`
 }
 type MeshExchange struct {
-	Workspace string
-	From      int
-	After     int64
-	Offset    int
-	Data      []byte
-	More      bool
+	Workspace      string
+	From           int
+	After          int64
+	Offset         int
+	Data           []byte
+	More           bool
+	ReceiptVersion int           `json:",omitempty"`
+	HistoryCutoff  int64         `json:",omitempty"`
+	KnownProgress  map[int]int64 `json:",omitempty"`
+	Snapshot       bool          `json:",omitempty"`
+	AcceptGzip     bool          `json:",omitempty"`
+	Encoding       string        `json:",omitempty"`
 }
 type MeshReply struct {
-	Received int64
-	Data     []byte
-	More     bool
+	Received          int64
+	Data              []byte
+	More              bool
+	ReceiptVersion    int           `json:",omitempty"`
+	HistoryCutoff     int64         `json:",omitempty"`
+	KnownProgress     map[int]int64 `json:",omitempty"`
+	BootstrapEligible bool          `json:",omitempty"`
+	AcceptGzip        bool          `json:",omitempty"`
+	Encoding          string        `json:",omitempty"`
 }
 type MeshHostState struct {
 	Host  string `json:"host"`
@@ -80,3 +94,31 @@ type MeshGrants struct {
 }
 
 const EventHostMesh = "host.mesh"
+
+// MeshTopology is a sanitized local-only read model. Observations are made
+// by this daemon, never inferred from another node's configuration.
+type MeshTopology struct {
+	Active     bool               `json:"active"`
+	Managed    bool               `json:"managed"`
+	LocalSlot  int                `json:"local_slot"`
+	Version    uint64             `json:"version"`
+	Online     int                `json:"online"`
+	Copies     int                `json:"copies"`
+	ObservedAt int64              `json:"observed_at"`
+	Nodes      []MeshTopologyNode `json:"nodes"`
+}
+type MeshTopologyNode struct {
+	Host             string   `json:"host,omitempty"`
+	Slot             int      `json:"slot"`
+	Local            bool     `json:"local,omitempty"`
+	Retired          bool     `json:"retired,omitempty"`
+	State            string   `json:"state,omitempty"`
+	DirectConfigured bool     `json:"direct_configured,omitempty"`
+	RelayConfigured  bool     `json:"relay_configured,omitempty"`
+	ObservedRoute    string   `json:"observed_route,omitempty"`
+	HistorySince     int64    `json:"history_since,omitempty"`
+	HistoryComplete  bool     `json:"history_complete,omitempty"`
+	HistoryKnown     bool     `json:"history_known,omitempty"`
+	HistoryReady     bool     `json:"history_ready,omitempty"`
+	PhoneRoutes      []string `json:"phone_routes,omitempty"`
+}

@@ -1,5 +1,7 @@
 package chatbridge
 
+import "github.com/codebay-labs/codebay-go/internal/protocol"
+
 // MobileResultShapes lists the actual public wire DTOs used by each projection.
 // Multiple shapes represent alternate successful responses (message paging).
 func MobileResultShapes(method string) []any {
@@ -50,8 +52,16 @@ func MobileResultShapes(method string) []any {
 		return []any{TopicVerifyResult{}}
 	case "mobile.workspace.search":
 		return []any{WorkspaceSearchResponse{}}
+	case "mobile.workspace.knowledge":
+		return []any{workspaceKnowledgeResponse{}}
 	case "mobile.messages.context":
 		return []any{MessageContextResponse{}}
+	case "mobile.workspace.deliverables":
+		return []any{protocol.DeliverableList{}}
+	case "mobile.workspace.deliverable.blob", "mobile.workspace.deliverable.artifact.blob":
+		return []any{protocol.DeliverableBlob{}}
+	case "mobile.workspace.deliverables.milestone":
+		return []any{protocol.Deliverable{}}
 	case "mobile.workspace.artifacts":
 		return []any{WorkspaceArtifactsResponse{}}
 	case "mobile.workspace.snapshots":
@@ -122,6 +132,16 @@ func MobileRequestShape(method string) (body any, query []string, required []str
 		return queryShape(message, message)
 	case "mobile.workspace.search":
 		return queryShape([]string{"group_id", "topic_id", "q"}, []string{"group_id", "q"})
+	case "mobile.workspace.knowledge":
+		return queryShape([]string{"group_id", "q", "limit", "include_history"}, group)
+	case "mobile.workspace.deliverables":
+		return queryShape([]string{"group_id", "topic_id", "before", "before_id", "limit", "view", "stage_id", "message_id"}, group)
+	case "mobile.workspace.deliverable.artifact.blob":
+		return queryShape([]string{"group_id", "topic_id", "id", "version", "hash", "offset", "limit"}, []string{"group_id", "topic_id", "id", "version", "hash"})
+	case "mobile.workspace.deliverable.blob":
+		return queryShape([]string{"group_id", "topic_id", "deliverable_id", "hash", "offset", "limit"}, []string{"group_id", "topic_id", "deliverable_id", "hash"})
+	case "mobile.workspace.deliverables.milestone":
+		return bodyShape(mobileMilestoneRequest{}, "group_id", "topic_id", "title", "result_ids")
 	case "mobile.workspace.snapshot.diff":
 		return queryShape([]string{"group_id", "topic_id", "message_id", "to_current"}, message)
 	case "mobile.file.preview":

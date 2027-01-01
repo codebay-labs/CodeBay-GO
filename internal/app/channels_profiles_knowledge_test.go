@@ -1,8 +1,13 @@
 package app
 
 import (
+	"context"
+	"image/png"
+	"os"
+	"strings"
 	"testing"
 
+	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 	"github.com/egoist/mygo/ui"
@@ -95,13 +100,10 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	h.selectTopic(ch.ID, other.ID)
 	view.Frame()
 	view.Frame()
-	if !view.HasText("1 条") {
-		tst.Fatalf("collapsed knowledge count lost after topic change: %v", view.Texts())
-	}
-	if err := view.Click("群聊知识库"); err != nil {
+	if err := view.Click("群聊知识"); err != nil {
 		tst.Fatal(err)
 	}
-	view.Frame()
+	waitForCondition(tst, view, func() bool { return view.HasText("接口采用幂等键") }, "manual knowledge entry")
 	if !a.channels.dock.knowledgeOpen || !view.HasText("接口采用幂等键") {
 		tst.Fatalf("dock knowledge list missing item: open=%v topic=%q active=%q texts=%v", a.channels.dock.knowledgeOpen, a.channels.dock.topicID, a.channels.activeTopicID, view.Texts())
 	}
@@ -117,11 +119,151 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatal("knowledge drawer should reset when switching channels")
 	}
 	// The previous group's sidebar preview still includes its last message.
-	if err := view.Click("群聊知识库"); err != nil {
+	if err := view.Click("群聊知识"); err != nil {
 		tst.Fatal(err)
 	}
-	view.Frame()
-	if !a.channels.dock.knowledgeOpen || !view.HasText("0 条") || !view.HasText("点击消息下方的「保存到群聊知识库」，让其他话题复用这条消息。") || len(a.channels.savedMessages) != 0 {
+	waitForCondition(tst, view, func() bool {
+		return view.HasText("暂无可复用成果，阶段完成或共享 Demo 后将自动沉淀。")
+	}, "empty automatic knowledge")
+	if !a.channels.dock.knowledgeOpen || !view.HasText("0 条") || !view.HasText("暂无可复用成果，阶段完成或共享 Demo 后将自动沉淀。") || len(a.channels.savedMessages) != 0 {
 		tst.Fatalf("knowledge leaked across channels: open=%v topic=%q active=%q saved=%v texts=%v", a.channels.dock.knowledgeOpen, a.channels.dock.topicID, a.channels.activeTopicID, a.channels.savedMessages, view.Texts())
+	}
+}
+
+func TestChannelAutomaticKnowledgeCrossTopicDemo(tst *testing.T) {
+	a, ch, _, dev := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	source := ch.Topics[0]
+	h.hub.SendUserMessageWithMentions(context.Background(), ch.ID, source.ID, "验证原型", []string{dev.ID}, nil)
+	h.settle()
+	ticket := channelmcp.Ticket{ID: channels.SessionKey(ch.ID, source.ID, dev.ID), Turn: h.hub.MemberStatus(ch.ID, source.ID, dev.ID).ActiveMsgID}
+	for _, body := range []string{"<h1>Demo v1</h1>", "<h1>Demo v2</h1>"} {
+		r := h.hub.ChannelTool("", ticket, channelmcp.Call{Name: "artifact_publish", Args: channelmcp.Args{Path: "prototype.html"}, Data: []byte(body)})
+		if r.Error != "" {
+			tst.Fatal(r.Error)
+		}
+	}
+	h.hub.OnTurnDone(context.Background(), ch.ID, source.ID, dev.ID, "原型已完成验证")
+	h.settle()
+	other, err := h.store.CreateTopic(channels.Topic{ChannelID: ch.ID, Title: "复用原型"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	h.refreshChannelsCache(ch.ID, other.ID)
+	h.selectTopic(ch.ID, other.ID)
+	a.switchMode(workspace.Channels)
+	a.dockCollapsed = false
+	a.dockWidth = 450
+	a.dockSt().widthRestored = true
+	tt := ui.NewTester(a.View, 1440, 1120)
+	tt.Frame()
+	if err = tt.Click(t("群聊知识", "Group knowledge")); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	waitForCondition(tst, tt, func() bool {
+		v := a.channels.dock.knowledgeView
+		if v == nil || !v.loaded {
+			return false
+		}
+		for _, item := range v.items {
+			if item.Automatic && item.Artifact != nil && item.Artifact.Name == "prototype.html" && item.Artifact.Version == 2 {
+				return true
+			}
+		}
+		return false
+	}, "latest automatic Demo from another topic")
+	v := a.channels.dock.knowledgeView
+	var demo channels.KnowledgeItem
+	for _, item := range v.items {
+		if item.Automatic && item.Artifact != nil && item.Artifact.Version == 2 {
+			demo = item
+			break
+		}
+	}
+	if demo.Artifact == nil || demo.Artifact.TopicID != source.ID || !demo.Artifact.LocalAvailable || demo.Artifact.Version != 2 {
+		tst.Fatalf("wrong artifact reference: %+v", demo)
+	}
+	for _, want := range []string{t("可复用成果 · 自动沉淀", "Reusable results · automatic"), "prototype.html", "v2", t("本机可预览", "Readable here")} {
+		if !tt.HasText(want) {
+			tst.Fatal(want, tt.Texts())
+		}
+	}
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "(kn-auto-artifact-") {
+			tst.Fatal("machine reference exposed in stage card", text)
+		}
+	}
+	if capture := os.Getenv("CODEBAY_KNOWLEDGE_CAPTURE"); capture != "" {
+		f, e := os.Create(capture)
+		if e != nil {
+			tst.Fatal(e)
+		}
+		if e = png.Encode(f, tt.Image()); e != nil {
+			tst.Fatal(e)
+		}
+		f.Close()
+	}
+	if err = tt.Click(t("预览 Demo", "Preview demo")); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	waitForCondition(tst, tt, func() bool { d := a.channels.dock.demo; return d != nil && !d.loading && d.preview != nil }, "exact immutable Demo preview")
+	if err = tt.Click(t("关闭", "Close")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	// Reuse creates a draft only, and uses the exact authorized knowledge reference.
+	before := h.count("channels.send")
+	a.reuseKnowledgeDraft(ch.ID, demo)
+	draft := *a.channels.draftPtr(other.ID)
+	if !strings.Contains(draft, `artifact_read(knowledge_id="`+demo.ID+`", action="download", path="prototype.html")`) || !strings.Contains(draft, demo.ID) || h.count("channels.send") != before {
+		tst.Fatal(draft)
+	}
+	for _, item := range v.items {
+		if item.Automatic && item.Artifact == nil {
+			a.reuseKnowledgeDraft(ch.ID, item)
+			if !strings.Contains(*a.channels.draftPtr(other.ID), `channel_search(scope="channel", knowledge_id="`+item.ID+`")`) {
+				tst.Fatal("incorrect stage reuse draft")
+			}
+			break
+		}
+	}
+	tt.Scroll(ui.Point{X: 1200, Y: 600}, 0, -2000)
+	tt.Frame()
+	if err = tt.Click(t("历史版本", "Older versions")); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	waitForCondition(tst, tt, func() bool {
+		for _, item := range v.items {
+			if item.Artifact != nil && item.Artifact.Version == 1 && item.Status == channels.KnowledgeSuperseded {
+				return true
+			}
+		}
+		return false
+	}, "older immutable Demo version")
+	if !tt.HasText(t("已替代版本", "Superseded versions")) {
+		tst.Fatal(tt.Texts())
+	}
+	// Group tab and history/search state survive topic changes, not channel changes.
+	h.selectTopic(ch.ID, source.ID)
+	tt.Frame()
+	if !a.channels.dock.knowledgeOpen || a.channels.dock.knowledgeView != v || !v.history {
+		tst.Fatal("group tab lost after topic change", tt.Texts())
+	}
+	h.selectTopic(ch.ID, other.ID)
+	tt.Frame()
+	if !a.channels.dock.knowledgeOpen || a.channels.dock.knowledgeView != v || !v.history {
+		tst.Fatal("group tab lost after switching back", tt.Texts())
+	}
+	tt.Scroll(ui.Point{X: 1200, Y: 600}, 0, -2000)
+	tt.Frame()
+	if err = tt.Click(t("来源阶段", "Source stage")); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	waitForCondition(tst, tt, func() bool {
+		d := a.channels.dock.deliverables
+		return d != nil && d.selected && d.focus != nil && d.focus.item != nil && d.focus.item.RequestMessageID == demo.RequestMessageID && d.focus.item.TopicID == source.ID
+	}, "knowledge links exact stage")
+	if a.channels.dock.knowledgeOpen || a.channels.activeTopicID != source.ID {
+		tst.Fatal("knowledge navigation did not leave tab for source topic", tt.Texts())
 	}
 }

@@ -263,6 +263,8 @@ type FilePreview struct {
 	Path          string `json:"path"`
 	Name          string `json:"name"`
 	Remote        string `json:"remote,omitempty"`
+	Source        string `json:"source,omitempty"`
+	Digest        string `json:"digest,omitempty"`
 	Kind          string `json:"kind"`
 	MimeType      string `json:"mime_type,omitempty"`
 	Bytes         int64  `json:"bytes"`

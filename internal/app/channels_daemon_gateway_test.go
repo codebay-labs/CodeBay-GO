@@ -229,12 +229,18 @@ func TestChannelsDaemonGatewayZeroLocalStore(t *testing.T) {
 			active = c
 		}
 	}
-	if active.KnowledgeCount != 1 {
-		t.Fatalf("knowledge_count after save = %d, want 1", active.KnowledgeCount)
+	if active.KnowledgeCount < 1 {
+		t.Fatalf("knowledge_count after save = %d", active.KnowledgeCount)
 	}
 	rendered := a.channelGW().RenderKnowledge(active)
-	if len(rendered) != 1 || rendered[0].ID != item.ID {
-		t.Fatalf("render knowledge = %+v", rendered)
+	foundManual := false
+	for _, k := range rendered {
+		if k.ID == item.ID {
+			foundManual = true
+		}
+	}
+	if !foundManual {
+		t.Fatalf("render knowledge missing manual item: %+v", rendered)
 	}
 	saved, err := a.channelGW().SavedMessageIDs(ch.ID)
 	if err != nil || !saved[firstMsg.ID] {
@@ -249,8 +255,10 @@ func TestChannelsDaemonGatewayZeroLocalStore(t *testing.T) {
 		t.Fatalf("delete knowledge: %v", err)
 	}
 	a.refreshChannelsCache(ch.ID, top.ID)
-	if len(a.channels.knowledgeByChannel[ch.ID]) != 0 {
-		t.Fatalf("knowledge cache not cleared: %+v", a.channels.knowledgeByChannel[ch.ID])
+	for _, k := range a.channels.knowledgeByChannel[ch.ID] {
+		if k.ID == item.ID {
+			t.Fatalf("deleted manual item still cached: %+v", k)
+		}
 	}
 
 	// Members and profiles.
@@ -491,8 +499,14 @@ func TestChannelsDaemonGatewayRenderUsesCachesOnly(t *testing.T) {
 	a.refreshChannelsCache(ch.ID, top.ID)
 	a.loadTopicWork(top.ID)
 	h.core.settle()
-	if len(a.channels.knowledgeByChannel[ch.ID]) != 1 {
-		t.Fatalf("knowledge cache = %+v", a.channels.knowledgeByChannel[ch.ID])
+	foundKnowledge := false
+	for _, k := range a.channels.knowledgeByChannel[ch.ID] {
+		if k.Title == "cached knowledge" {
+			foundKnowledge = true
+		}
+	}
+	if !foundKnowledge {
+		t.Fatalf("manual knowledge cache = %+v", a.channels.knowledgeByChannel[ch.ID])
 	}
 	if len(a.channels.artifactsByTopic[top.ID]) == 0 {
 		t.Fatalf("artifact cache empty: %+v", a.channels.artifactsByTopic[top.ID])

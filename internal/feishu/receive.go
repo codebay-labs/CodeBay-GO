@@ -225,6 +225,11 @@ func (s *Service) handle(v envelope) error {
 		}
 	}
 	if cmd, recognized, problem := channels.ParseSideCommand(text); recognized {
+		// A legacy /btw command must not become a new task (even if the
+		// parser normalizes its text into a progress query).
+		if len(words) > 0 && strings.EqualFold(words[0], "/btw") {
+			cmd.Kind = "btw"
+		}
 		return s.handleSideQuery(v, m, who, addressed, cmd, problem, len(images) > 0 || m.Kind != "text")
 	}
 	if m.Kind == "text" && len(words) > 0 {

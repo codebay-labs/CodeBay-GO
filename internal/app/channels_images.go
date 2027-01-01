@@ -325,7 +325,7 @@ func (a *App) openChannelFileLink(channel, topic string, message int64, target s
 				case errors.As(err, &pe) && pe.Code == protocol.CodeConflict:
 					d.previewErr = t("路径缩写匹配多个目录，请使用包含完整版本号的路径。", "Several directories match this abbreviation. Use the full version path.")
 				default:
-					d.previewErr = err.Error()
+					d.previewErr = deliverableReadError(err)
 				}
 				return
 			}
@@ -384,7 +384,7 @@ func (rpc *agentClient) channelFilePreview(ctx context.Context, channel, topic s
 		if err := rpc.callRPC(protocol.MethodChannelsFilePreview, params, &next); err != nil {
 			return file, err
 		}
-		if next.Kind != "text" || next.Path != file.Path || next.Remote != file.Remote || next.Bytes != file.Bytes || next.ModTime != file.ModTime {
+		if next.Kind != "text" || next.Path != file.Path || next.Remote != file.Remote || next.Bytes != file.Bytes || next.ModTime != file.ModTime || next.Source != file.Source || next.Digest != file.Digest {
 			return file, errChannelPreviewChanged
 		}
 		if next.StartLine != file.EndLine || next.EndLine <= file.EndLine {

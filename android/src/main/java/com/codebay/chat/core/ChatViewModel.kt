@@ -1985,8 +1985,9 @@ class ChatViewModel internal constructor(
                 }
                 val merged = LinkedHashMap<Long, MessageDto>()
                 keep.forEach { merged[it.id] = it }
+                val existingById = currentPage.list.associateBy { it.id }
                 incoming.forEach { message ->
-                    val old = merged[message.id]
+                    val old = merged[message.id] ?: existingById[message.id]
                     merged[message.id] = if (old != null) ToolWindows.reconcile(old, message) else message
                 }
                 val sorted = merged.values.sortedBy { it.id }

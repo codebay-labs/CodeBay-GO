@@ -428,9 +428,10 @@ class CoreTest {
         val route = Route("g", "a")
         val page = repo.fetchPage(route, 0L) { true }
         assertNotNull(page)
-        assertEquals(listOf(4L, 5L), page!!.messages.map { it.id })
+        assertEquals(listOf(5L), page!!.messages.map { it.id })
         assertEquals("abc", page.messages.last().text)
         assertTrue(page.hasMore)
+        assertEquals(listOf(4L), repo.fetchPage(route, 5L) { true }!!.messages.map { it.id })
         var failed = false
         runBlocking {
             try {

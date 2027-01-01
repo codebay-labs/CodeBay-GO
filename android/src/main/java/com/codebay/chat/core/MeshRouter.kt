@@ -4,6 +4,7 @@ import com.codebay.chat.Bridge
 import com.codebay.chat.HttpFailure
 import com.codebay.chat.PairRouteKind
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,9 +59,9 @@ internal class MeshRouter(
 ) {
     private class StaleReplica : IOException()
     private val mutex = Mutex()
-    private var floor = initial
-    private var active: Bridge? = null
-    private val retryAt = mutableMapOf<Bridge, Long>()
+    @Volatile private var floor = initial
+    @Volatile private var active: Bridge? = null
+    private val retryAt = ConcurrentHashMap<Bridge, Long>()
     @Volatile private var closed = false
     private val order = routes.flatten().sortedBy { Bridge.routeKind(it.address) != PairRouteKind.Lan }
 
@@ -79,7 +80,91 @@ internal class MeshRouter(
         return version
     }
 
+    // A file or immutable result does not advance the conversation cursor.
+    // Independent read requests must not wait behind inbox/history synchronization,
+    // nor discard a successful file because an unrelated topic was updated.
+    private suspend fun content(
+        action: String,
+        args: Map<String, Any?>,
+        write: Boolean,
+    ): JValue {
+        val origin = (args["_origin_node"] as? Number)?.toLong()
+        val isFile = action == "file_preview"
+        require(!write && (origin == null || !isFile && origin in 1L..255L))
+        val request = args - "_origin_node"
+        val group = if (isFile) args["group_id"] as? String else null
+        val now = System.currentTimeMillis()
+        val candidates = (listOfNotNull(active) + order).distinct().sortedBy { (retryAt[it] ?: 0L) > now }
+        val remaining = candidates.toMutableList()
+        var preferredOwner: Long? = null
+        var allUnauthorized = true
+        var allMissing = true
+        while (remaining.isNotEmpty()) {
+            val ownerIndex = preferredOwner?.let { owner -> remaining.indexOfFirst { nodeIds[it] == owner } } ?: -1
+            val candidate = remaining.removeAt(if (ownerIndex >= 0) ownerIndex else 0)
+            if (closed) throw IOException("pairing changed")
+            if (origin != null && nodeIds[candidate]?.let { it != origin } == true) continue
+            var dispatched = false
+            var verified: MeshVersion? = null
+            try {
+                // Immutable exact-version reads can bypass the workspace floor.
+                // Live preview still requires a current replica and backend owner/root checks.
+                val before = version(candidate, group, enforceFloor = isFile)
+                verified = before
+                if (origin != null && before.node != origin) continue
+                allUnauthorized = false
+                dispatched = true
+                val result = transport.call(candidate, action, request)
+                if (closed) throw IOException("pairing changed")
+                val after = version(candidate, null, enforceFloor = false)
+                if (closed || after.node != before.node || (isFile &&
+                    before.progress.any { (k, v) -> (after.progress[k] ?: 0L) < v })) {
+                    allUnauthorized = false
+                    allMissing = false
+                    continue
+                }
+                return result
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: HttpFailure) {
+                if (failure.status != 401) allUnauthorized = false
+                if (!dispatched || failure.status != 404) allMissing = false
+                // A verified replica rejecting a live read because it is not
+                // the owner need not be retried through its other endpoints.
+                // Prefer the owner while retaining immutable replica fallback.
+                val checked = verified
+                if (isFile && dispatched && failure.status == 409 && checked != null &&
+                    checked.owner > 0 && checked.owner != checked.node) {
+                    preferredOwner = checked.owner
+                    remaining.removeAll { nodeIds[it] == checked.node }
+                }
+            } catch (_: Exception) {
+                allUnauthorized = false
+                allMissing = false
+            }
+        }
+        if (closed) throw IOException("pairing changed")
+        if (origin != null) throw OriginUnavailableException()
+        if (isFile && candidates.isNotEmpty()) {
+            if (allUnauthorized) throw HttpFailure(401)
+            if (allMissing) throw HttpFailure(404)
+        }
+        throw IOException(if (isFile) "file preview unavailable" else "immutable content unavailable")
+    }
+
     suspend fun call(
+        action: String,
+        args: Map<String, Any?>,
+        write: Boolean,
+        key: String?,
+        selected: (Bridge, MeshVersion) -> Unit,
+    ): JValue {
+        if (action == "file_preview" || action == "deliverable_blob" || action == "deliverable_artifact_blob") {
+            return content(action, args, write)
+        }
+        return routedCall(action, args, write, key, selected)
+    }
+
+    private suspend fun routedCall(
         action: String,
         args: Map<String, Any?>,
         write: Boolean,
@@ -107,27 +192,6 @@ internal class MeshRouter(
             }
             if (pending) throw IOException("revocation pending")
             return@withLock result
-        }
-        val origin = (args["_origin_node"] as? Number)?.toLong()
-        if (action in setOf("deliverable_blob", "deliverable_artifact_blob")) {
-            require(!write && (origin == null || origin in 1L..255L))
-            val request = args - "_origin_node"
-            for (candidate in (listOfNotNull(active) + order).distinct()) {
-                if (closed) throw IOException("pairing changed")
-                if (origin != null && nodeIds[candidate]?.let { it != origin } == true) continue
-                try {
-                    // An immutable exact-version read may be served on an origin which is behind on unrelated topics.
-                    // Never advance the workspace cursor or select this route from an origin-only request.
-                    val verified = version(candidate, null, false)
-                    if (origin != null && verified.node != origin) continue
-                    val result = transport.call(candidate, action, request)
-                    if (closed || version(candidate, null, false).node != verified.node) continue
-                    return@withLock result
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { continue }
-            }
-            if (origin != null) throw OriginUnavailableException()
-            throw IOException("immutable content unavailable")
         }
         val group = args["group_id"] as? String
         var unavailable = false

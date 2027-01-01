@@ -24,6 +24,7 @@ import (
 const (
 	mobilePageBudget       = 900 << 10
 	mobileMaxTools         = 20
+	mobileFinishedTools    = 3
 	mobileMaxImages        = 4
 	mobileImageBudget      = 420 << 10
 	mobileCommandLimit     = 4 << 10
@@ -127,7 +128,7 @@ func mobileToolRow(tool channels.ToolSummary) (map[string]any, bool) {
 
 // mobileTools returns the newest valid tool rows plus the total valid count so
 // streaming messages show real progress while keeping every row bounded.
-func mobileTools(tools []channels.ToolSummary) ([]map[string]any, int) {
+func mobileTools(tools []channels.ToolSummary, window int) ([]map[string]any, int) {
 	if len(tools) == 0 {
 		return nil, 0
 	}
@@ -140,8 +141,8 @@ func mobileTools(tools []channels.ToolSummary) ([]map[string]any, int) {
 	if total == 0 {
 		return nil, 0
 	}
-	out := make([]map[string]any, 0, min(total, mobileMaxTools))
-	for i := len(tools) - 1; i >= 0 && len(out) < mobileMaxTools; i-- {
+	out := make([]map[string]any, 0, min(total, window))
+	for i := len(tools) - 1; i >= 0 && len(out) < window; i-- {
 		row, ok := mobileToolRow(tools[i])
 		if !ok {
 			continue
@@ -392,7 +393,13 @@ func mobileMessageFields(m channels.Message) map[string]any {
 	if m.Source != "" {
 		fields["source"] = m.Source
 	}
-	if tools, total := mobileTools(m.Tools); total > 0 {
+	// A completed turn only needs a small recent tool window on the
+	// timeline. The full audited history remains available through tools paging.
+	window := mobileMaxTools
+	if m.Status == channels.MessageDone {
+		window = mobileFinishedTools
+	}
+	if tools, total := mobileTools(m.Tools, window); total > 0 {
 		fields["tools"] = tools
 		fields["tool_count"] = total
 	}

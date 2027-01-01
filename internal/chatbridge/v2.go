@@ -1,6 +1,8 @@
 package chatbridge
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -18,8 +20,16 @@ func (s *Server) serveRPC(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", 403)
 		return
 	}
+	// Opt-in application payload compression. Old phones and ordinary RPC
+	// callers still receive text frames; the authenticated tunnel remains TLS.
+	encodingHeader := "X-CodeBay-RPC-Encoding"
+	compressResponses := r.Header.Get(encodingHeader) == "gzip"
+	headers := http.Header{}
+	if compressResponses {
+		headers.Set(encodingHeader, "gzip")
+	}
 	u := websocket.Upgrader{HandshakeTimeout: 10 * time.Second}
-	c, err := u.Upgrade(w, r, nil)
+	c, err := u.Upgrade(w, r, headers)
 	if err != nil {
 		return
 	}
@@ -62,8 +72,21 @@ func (s *Server) serveRPC(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	write := func(raw []byte) bool {
+		if len(raw) > ipc.MaxPayload {
+			return false
+		}
+		kind := websocket.TextMessage
+		if compressResponses && len(raw) >= 4096 {
+			var buf bytes.Buffer
+			z, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+			_, err := z.Write(raw)
+			closeErr := z.Close()
+			if err == nil && closeErr == nil && buf.Len()+64 < len(raw) {
+				raw, kind = buf.Bytes(), websocket.BinaryMessage
+			}
+		}
 		c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		return len(raw) <= ipc.MaxPayload && c.WriteMessage(websocket.TextMessage, raw) == nil
+		return c.WriteMessage(kind, raw) == nil
 	}
 	token, _ := bearerToken(r)
 	valid := func() bool {

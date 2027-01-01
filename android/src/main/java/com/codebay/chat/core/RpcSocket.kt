@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPInputStream
 import kotlin.concurrent.thread
 
 /** One pinned byte stream for either HTTP bodies or the inner WebSocket. */
@@ -43,7 +44,7 @@ internal class RpcPipe(val input: InputStream, val output: OutputStream, val own
             val pin = bridge.fingerprint()
             if (Bridge.isRelayEndpoint(address)) {
                 val (host, port, path) = RelayE2ee.parseEndpoint(address)
-                val ws = RelayWebSocket(host, port, path.trimEnd('/') + "/tunnel", 6000, timeout)
+                val ws = RelayWebSocket(host, port, path.trimEnd('/') + "/tunnel", bridge.connectTimeoutMs, timeout)
                 try {
                     val tls = RelayTlsChannel(ws, host, port, requireNotNull(pin))
                     return RpcPipe(tls.inputStream(), object : OutputStream() {
@@ -61,9 +62,16 @@ internal class RpcPipe(val input: InputStream, val output: OutputStream, val own
             val port = address.substringAfterLast(':').toInt()
             val plain = Socket(java.net.Proxy.NO_PROXY)
             try {
-                plain.connect(InetSocketAddress(host, port), 6000)
-                plain.soTimeout = timeout
-                val socket = pin?.let { PinnedTls.socketFactory(it).createSocket(plain, host, port, true) } ?: plain
+                // Honor the short reachability budget configured for LAN
+                // candidates; otherwise every unavailable private IP costs six seconds.
+                plain.connect(InetSocketAddress(host, port), bridge.connectTimeoutMs)
+                plain.soTimeout = maxOf(1000, bridge.connectTimeoutMs)
+                val socket = pin?.let {
+                    (PinnedTls.socketFactory(it).createSocket(plain, host, port, true) as javax.net.ssl.SSLSocket).apply {
+                        soTimeout = maxOf(1000, bridge.connectTimeoutMs)
+                        startHandshake()
+                    }
+                } ?: plain
                 socket.soTimeout = timeout
                 return RpcPipe(socket.getInputStream().buffered(), socket.getOutputStream(), socket)
             } catch (e: Exception) {
@@ -72,6 +80,31 @@ internal class RpcPipe(val input: InputStream, val output: OutputStream, val own
             }
         }
     }
+}
+
+// Only negotiated binary frames are gzip. Enforce the same limit after
+// inflation as on regular JSON frames, before parsing any untrusted payload.
+internal fun decodeRpcMessage(opcode: Int, bytes: ByteArray, gzipAllowed: Boolean): JValue.Obj {
+    val raw = when (opcode) {
+        1 -> bytes
+        2 -> {
+            if (!gzipAllowed) throw IOException("unexpected compressed RPC frame")
+            val sink = ByteArrayOutputStream()
+            GZIPInputStream(bytes.inputStream()).use { input ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (sink.size() + n > GeneratedRpc.maxFrame) throw IOException("inflated RPC exceeds frame limit")
+                    sink.write(buf, 0, n)
+                }
+            }
+            sink.toByteArray()
+        }
+        else -> throw IOException("unexpected RPC opcode")
+    }
+    if (raw.size > GeneratedRpc.maxFrame) throw IOException("RPC exceeds frame limit")
+    return Json.parse(raw.toString(Charsets.UTF_8)) as JValue.Obj
 }
 
 internal class RpcSocket(
@@ -99,9 +132,10 @@ internal class RpcSocket(
         fun start() {
             val key = Base64.getEncoder().encodeToString(ByteArray(16).also(random::nextBytes))
             val head = "GET /v2/rpc HTTP/1.1\r\nHost: ${host()}\r\nAuthorization: Bearer ${bridge.credential().second}\r\n" +
-                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\nX-CodeBay-RPC-Encoding: gzip\r\n\r\n"
             pipe.output.write(head.toByteArray())
             val headers = pipe.headers(101)
+            val gzipAllowed = headers["x-codebay-rpc-encoding"] == "gzip"
             val accept = MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray())
             if (headers["sec-websocket-accept"] != Base64.getEncoder().encodeToString(accept) ||
                 !headers["upgrade"].equals("websocket", true)) throw IOException("invalid upgrade")
@@ -111,20 +145,25 @@ internal class RpcSocket(
                 try {
                     val buf = ByteArrayOutputStream()
                     var fragmented = false
+                    var messageOpcode = 1
                     while (current === this) {
                         val f = readRelayServerFrame(pipe.input, GeneratedRpc.maxFrame)
                         when (f.opcode) {
                             9 -> { send(10, f.payload); continue }
                             10 -> continue
                             8 -> break
-                            if (fragmented) 0 else 1 -> Unit
+                            0 -> if (!fragmented) throw IOException("unexpected continuation")
+                            1, 2 -> {
+                                if (fragmented) throw IOException("unexpected frame")
+                                messageOpcode = f.opcode
+                            }
                             else -> throw IOException("unexpected frame")
                         }
                         if (buf.size() + f.payload.size > GeneratedRpc.maxFrame) throw IOException("frame too large")
                         buf.write(f.payload)
                         fragmented = !f.fin
                         if (fragmented) continue
-                        val msg = Json.parse(buf.toString("UTF-8")) as JValue.Obj
+                        val msg = decodeRpcMessage(messageOpcode, buf.toByteArray(), gzipAllowed)
                         buf.reset()
                         if (current !== this) break
                         val id = msg.optLong("id")

@@ -25,7 +25,7 @@ import (
 
 const (
 	// PageLimit is the fixed /v1/messages page size.
-	PageLimit = 50
+	PageLimit = 20
 	// DefaultUpstreamTimeout bounds every desktop IPC call.
 	DefaultUpstreamTimeout = 10 * time.Second
 	// DefaultMaxBodyBytes bounds JSON request bodies.

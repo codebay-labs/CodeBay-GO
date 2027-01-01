@@ -1,6 +1,8 @@
 package daemoncmd
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -474,5 +476,82 @@ func TestV2BlobFailures(t *testing.T) {
 	e.srv.ServeHTTP(w, r.WithContext(relay.WithTrustedPeer(r.Context(), "phone")))
 	if w.Code != 401 && w.Code != 403 {
 		t.Fatalf("revoked: %d", w.Code)
+	}
+}
+
+func TestV2NegotiatedGzipMessagesAndLegacyFallback(t *testing.T) {
+	e := newBridgeE2E(t)
+	body := strings.Repeat("sample log line with repeatable content\n", 4000)
+	if _, err := e.h.channels.Store().AppendMessage(channels.Message{
+		ChannelID: e.channelID, TopicID: e.topicID, SenderType: channels.SenderMember,
+		SenderID: "fixture", Text: body, Status: channels.MessageDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.srv.ServeHTTP(w, r.WithContext(relay.WithTrustedPeer(r.Context(), "phone")))
+	}))
+	defer srv.Close()
+	for _, compressed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(compressed), func(t *testing.T) {
+			header := http.Header{"Authorization": {"Bearer " + e.token}}
+			if compressed {
+				header.Set("X-CodeBay-RPC-Encoding", "gzip")
+			}
+			c, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/v2/rpc", header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.SetReadDeadline(time.Now().Add(4 * time.Second))
+			if (response.Header.Get("X-CodeBay-RPC-Encoding") == "gzip") != compressed {
+				t.Fatal("response did not negotiate compression")
+			}
+			if err = c.WriteJSON(map[string]any{"id": 1, "method": "mobile.messages", "params": map[string]string{"group_id": e.channelID, "topic_id": e.topicID}}); err != nil {
+				t.Fatal(err)
+			}
+			kind, raw, err := c.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if compressed {
+				if kind != websocket.BinaryMessage {
+					t.Fatal("expected compressed binary response")
+				}
+				if len(raw) > 4096 {
+					t.Fatalf("compressed response too large: %d", len(raw))
+				}
+				z, err := gzip.NewReader(bytes.NewReader(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err = io.ReadAll(z)
+				z.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if kind != websocket.TextMessage {
+				t.Fatal("legacy route was sent binary")
+			}
+			var envelope struct {
+				Result struct {
+					Messages []struct {
+						Text string `json:"text"`
+					} `json:"messages"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(raw, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, m := range envelope.Result.Messages {
+				if m.Text == body {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("message content changed")
+			}
+		})
 	}
 }

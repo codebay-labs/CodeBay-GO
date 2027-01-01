@@ -35,7 +35,7 @@ class Bridge private constructor(
     val address: String,
     private val token: String,
     private val tlsFingerprint: String? = null,
-    private val connectTimeoutMs: Int = 6000,
+    internal val connectTimeoutMs: Int = 6000,
     private val readTimeoutMs: Int = 20000,
 ) {
     companion object {

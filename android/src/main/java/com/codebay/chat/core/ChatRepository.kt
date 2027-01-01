@@ -603,73 +603,48 @@ class ChatRepository private constructor(
         before: Long,
         isCurrent: () -> Boolean,
     ): PageLoad? {
-        val rows = mutableListOf<MessageDto>()
-        var rawRows: MutableList<JValue>? = mutableListOf()
-        var cursor = before
-        var more = false
-        while (true) {
-            val args = linkedMapOf<String, Any?>(
-                "group_id" to route.groupId,
-                "topic_id" to route.topicId,
-            )
-            if (cursor > 0) args["before"] = cursor
-            val response = call("messages", args)
-            val batch = ApiParsing.parseMessagePage(response)
-            if (rawRows != null) {
-                if (batch.split || batch.nextPart.isNotEmpty()) {
-                    rawRows = null
-                } else {
-                    val items = ((response as? JValue.Obj)?.get("messages") as? JValue.Arr)?.items.orEmpty()
-                    rawRows.addAll(items.map(::cachedRow))
-                }
+        val args = linkedMapOf<String, Any?>(
+            "group_id" to route.groupId,
+            "topic_id" to route.topicId,
+        )
+        if (before > 0) args["before"] = before
+        val response = call("messages", args)
+        val batch = ApiParsing.parseMessagePage(response)
+        if (!isCurrent()) return null
+        val items = batch.messages.toMutableList()
+        if (items.isEmpty() && (batch.split || batch.nextPart.isNotEmpty())) throw ApiException("empty batch")
+        if (before > 0 && items.any { it.id >= before }) throw ApiException("invalid cursor")
+        // Reassemble a single fragmented message for correctness, but do not
+        // fetch more old pages just to fill a fixed-size screen. Older pages
+        // load on demand, and complete split pages can be cached immediately.
+        if (batch.nextPart.isNotEmpty()) {
+            if (items.size != 1) throw ApiException("invalid fragment")
+            val row = items[0]
+            val text = StringBuilder(row.text)
+            var next = batch.nextPart
+            val visited = HashSet<String>()
+            while (next.isNotEmpty()) {
+                if (!visited.add(next)) throw ApiException("repeated continuation")
+                val partResponse = call(
+                    "messages",
+                    linkedMapOf(
+                        "group_id" to route.groupId,
+                        "topic_id" to route.topicId,
+                        "part" to next,
+                    ),
+                )
+                if (!isCurrent()) return null
+                val part = ApiParsing.parseMessagePart(partResponse)
+                if (part.id != row.id || part.text.isEmpty()) throw ApiException("message changed")
+                text.append(part.text)
+                next = part.nextPart
             }
-            val items = batch.messages.toMutableList()
-            if (!isCurrent()) return null
-            if (items.isEmpty()) {
-                if (batch.split || batch.nextPart.isNotEmpty()) throw ApiException("empty batch")
-                more = false
-                break
-            }
-            if (cursor > 0 && items.any { it.id >= cursor }) throw ApiException("invalid cursor")
-            if (batch.nextPart.isNotEmpty()) {
-                if (items.size != 1) throw ApiException("invalid fragment")
-                val row = items[0]
-                val text = StringBuilder(row.text)
-                var next = batch.nextPart
-                val visited = HashSet<String>()
-                while (next.isNotEmpty()) {
-                    if (!visited.add(next)) throw ApiException("repeated continuation")
-                    val partResponse = call(
-                        "messages",
-                        linkedMapOf(
-                            "group_id" to route.groupId,
-                            "topic_id" to route.topicId,
-                            "part" to next,
-                        ),
-                    )
-                    if (!isCurrent()) return null
-                    val part = ApiParsing.parseMessagePart(partResponse)
-                    if (part.id != row.id || part.text.isEmpty()) throw ApiException("message changed")
-                    text.append(part.text)
-                    next = part.nextPart
-                }
-                items[0] = row.copy(text = text.toString())
-            }
-            rows.addAll(0, items)
-            cursor = items[0].id
-            more = batch.hasMore
-            if (!batch.split || !more) break
-            if (rows.size >= 50) break
+            items[0] = row.copy(text = text.toString())
         }
-        if (rows.size > 50) {
-            val dropped = rows.size - 50
-            rows.subList(0, dropped).clear()
-            rawRows?.let { list ->
-                if (list.size >= dropped) list.subList(0, dropped).clear()
-            }
-            more = true
-        }
-        return PageLoad(MessagePageDto(messages = rows.toList(), hasMore = more), rawRows)
+        val rawRows = if (batch.nextPart.isEmpty()) {
+            ((response as? JValue.Obj)?.get("messages") as? JValue.Arr)?.items.orEmpty().takeLast(50).map(::cachedRow)
+        } else null
+        return PageLoad(MessagePageDto(messages = items.takeLast(50), hasMore = items.isNotEmpty() && (batch.hasMore || items.size > 50)), rawRows)
     }
 
     private fun cachedRow(value: JValue): JValue =

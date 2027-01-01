@@ -14,6 +14,22 @@ import org.junit.Test
 class RpcSocketTest {
     @Test fun retryRetainsKeyAndResumesCursor() = exerciseSocket(false)
     @Test fun rejectedSubscriptionClosesBeforeWrite() = exerciseSocket(true)
+    @Test fun negotiatedGzipResponse() = exerciseSocket(false, true)
+
+    @Test fun lanRoutesKeepShortConnectBudget() {
+        val lan = Bridge.restore("192.168.1.10:8788", "a".repeat(64), "f".repeat(64))
+        val relay = Bridge.restore("https://relay.example.com/r/desktop-12345678", "a".repeat(64), "f".repeat(64))
+        assertEquals(450, lan.connectTimeoutMs)
+        assertEquals(6000, relay.connectTimeoutMs)
+    }
+
+    @Test fun gzipRejectsUnnegotiatedAndOversizedInflation() {
+        fun compressed(size: Int): ByteArray = java.io.ByteArrayOutputStream().also { sink ->
+            java.util.zip.GZIPOutputStream(sink).use { it.write(ByteArray(size) { 'a'.code.toByte() }) }
+        }.toByteArray()
+        assertThrows(java.io.IOException::class.java) { decodeRpcMessage(2, compressed(16), false) }
+        assertThrows(java.io.IOException::class.java) { decodeRpcMessage(2, compressed(GeneratedRpc.maxFrame + 1), true) }
+    }
 
     @Test fun generatedContractRejectsMissingRequiredInputBeforeConnecting() {
         val paired = Bridge.restore("100.64.0.1:8787", "a".repeat(64))
@@ -23,7 +39,7 @@ class RpcSocketTest {
         }
     }
 
-    private fun exerciseSocket(reject: Boolean) {
+    private fun exerciseSocket(reject: Boolean, compressed: Boolean = false) {
         ServerSocket(0, 2, java.net.InetAddress.getLoopbackAddress()).use { listener ->
             listener.soTimeout = 5000
             val paired = Bridge.restore("100.64.0.1:8787", "a".repeat(64))
@@ -44,10 +60,12 @@ class RpcSocketTest {
                         val headers = StringBuilder()
                         while (!headers.endsWith("\r\n\r\n")) headers.append(input.readUnsignedByte().toChar())
                         assertTrue(headers.startsWith("GET /v2/rpc HTTP/1.1"))
+                        if (compressed) assertTrue(headers.contains("X-CodeBay-RPC-Encoding: gzip"))
                         val key = headers.toString().substringAfter("Sec-WebSocket-Key: ").substringBefore("\r")
                         val hash = MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray())
                         val accept = Base64.getEncoder().encodeToString(hash)
-                        out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n".toByteArray())
+                        val encoding = if (compressed) "X-CodeBay-RPC-Encoding: gzip\r\n" else ""
+                        out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n$encoding\r\n".toByteArray())
                         fun receive(): JValue.Obj {
                             assertEquals(129, input.readUnsignedByte())
                             val b = input.readUnsignedByte()
@@ -57,10 +75,12 @@ class RpcSocketTest {
                             val bytes = ByteArray(n) { (input.readUnsignedByte() xor mask[it % 4].toInt()).toByte() }
                             return Json.parse(String(bytes)) as JValue.Obj
                         }
-                        fun send(text: String) {
-                            val data = text.toByteArray()
+                        fun send(text: String, gzip: Boolean = false) {
+                            val data = if (!gzip) text.toByteArray() else java.io.ByteArrayOutputStream().also { sink ->
+                                java.util.zip.GZIPOutputStream(sink).use { it.write(text.toByteArray()) }
+                            }.toByteArray()
                             require(data.size < 126)
-                            out.write(byteArrayOf(129.toByte(), data.size.toByte()) + data)
+                            out.write(byteArrayOf((if (gzip) 130 else 129).toByte(), data.size.toByte()) + data)
                         }
                         val sub = receive()
                         assertEquals("events.subscribe", sub.string("method"))
@@ -82,7 +102,7 @@ class RpcSocketTest {
                         val msg = receive()
                         assertEquals("mobile.messages.send", msg.string("method"))
                         keys.add(msg.string("idempotency_key"))
-                        if (attempt == 1) send("""{"id":${msg.long("id")},"result":{"ok":true}}""")
+                        if (attempt == 1) send("""{"id":${msg.long("id")},"result":{"ok":true}}""", compressed)
                     }
                 }
             }

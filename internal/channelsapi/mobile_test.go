@@ -457,3 +457,38 @@ func TestCompactPageBudget(t *testing.T) {
 		t.Fatalf("budget or continuation: %d", len(raw))
 	}
 }
+
+// Completed turns are numerous in old topics. Fetch just a small recent tool
+// window on the timeline; the existing tools RPC must retain the entire audit.
+func TestMobileCompletedTurnKeepsSmallTimelineAndFullToolHistory(t *testing.T) {
+	tools := make([]channels.ToolSummary, 50)
+	for i := range tools {
+		tools[i] = channels.ToolSummary{Name: fmt.Sprintf("tool-%d", i), Status: "completed", Output: strings.Repeat("x", 8<<10)}
+	}
+	m := channels.Message{ID: 1, Status: channels.MessageDone, Text: "complete", Tools: tools}
+	page, err := mobilePage([]channels.Message{m}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Messages []struct {
+			Tools []map[string]any `json:"tools"`
+			Count int              `json:"tool_count"`
+		} `json:"messages"`
+	}
+	if err = json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	row := result.Messages[0]
+	if row.Count != 50 || len(row.Tools) != 3 || row.Tools[0]["name"] != "tool-47" || len(raw) > 30<<10 {
+		t.Fatalf("completed timeline window: count=%d rows=%d bytes=%d", row.Count, len(row.Tools), len(raw))
+	}
+	older, total, start := mobileToolPage(tools, 47, 20)
+	if total != 50 || start != 27 || len(older) != 20 || older[0]["name"] != "tool-27" || older[19]["name"] != "tool-46" {
+		t.Fatal("older tool history was lost")
+	}
+}

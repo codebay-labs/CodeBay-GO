@@ -2,7 +2,10 @@ package com.codebay.chat
 
 import com.codebay.chat.core.*
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -266,4 +269,68 @@ class MeshRouterTest {
         val response = repo.callRaw("file_preview", mapOf("group_id" to "g")) as JValue.Obj
         assertTrue(response.bool("immutable"))
     }
+    @Test fun successfulFilePreviewSurvivesUnrelatedMeshProgress() = runBlocking {
+        var frontier = 10
+        val repo = ChatRepository(ChatTransport { bridge, action, _ ->
+            val node = if (bridge.address == a.endpoint) 1 else 2
+            if (action == "mesh") Json.parse("""{"workspace":"space","node":$node,"owner":1,"progress":{"1":$frontier}}""")
+            else if (action == "file_preview" && node == 1) {
+                frontier++
+                Json.parse("""{"path":"go.mod","text":"module example","source":"live"}""")
+            } else throw HttpFailure(409)
+        }) {}
+        repo.updatePairing(Bridge.restore(a.endpoint, a.token), meshSession = session, progress = mapOf("1" to 10))
+        val preview = repo.callRaw("file_preview", mapOf("group_id" to "g")) as JValue.Obj
+        assertEquals("module example", preview.string("text"))
+    }
+
+    @Test fun filePreviewDoesNotWaitForUnrelatedInboxRequest() = runBlocking {
+        val inboxStarted = CompletableDeferred<Unit>()
+        val releaseInbox = CompletableDeferred<Unit>()
+        val repo = ChatRepository(ChatTransport { _, action, _ ->
+            when (action) {
+                "mesh" -> Json.parse("""{"workspace":"space","node":1,"owner":1,"progress":{}}""")
+                "inbox" -> { inboxStarted.complete(Unit); releaseInbox.await(); JValue.Null }
+                "file_preview" -> JValue.Str("file")
+                else -> error(action)
+            }
+        }) {}
+        repo.updatePairing(Bridge.restore(a.endpoint, a.token), meshSession = session)
+        val inbox = async { repo.callRaw("inbox") }
+        inboxStarted.await()
+        try {
+            assertEquals(JValue.Str("file"), withTimeout(500) { repo.callRaw("file_preview", mapOf("group_id" to "g")) })
+        } finally {
+            releaseInbox.complete(Unit)
+            inbox.await()
+        }
+    }
+
+    @Test fun previewFallsBackToOwnerWithoutChangingTimelineRoute() = runBlocking {
+        val reads = mutableListOf<Long>()
+        val bound = session.copy(nodeId = 1, replicas = listOf(b.copy(nodeId = 2)))
+        val repo = ChatRepository(ChatTransport { bridge, action, _ ->
+            val node = if (bridge.address == b.endpoint) 2L else 1L
+            when (action) {
+                "mesh" -> Json.parse("""{"workspace":"space","node":$node,"owner":2,"progress":{"1":10}}""")
+                "inbox" -> JValue.Null
+                "file_preview" -> {
+                    reads.add(node)
+                    if (node != 2L) throw HttpFailure(409)
+                    JValue.Str("owner-file")
+                }
+                else -> error(action)
+            }
+        }) {}
+        repo.updatePairing(
+            Bridge.restore(a.endpoint, a.token),
+            routes = listOf(PairRoute(PairRouteKind.Tailscale, a.endpoint), PairRoute(PairRouteKind.Tailscale, "100.64.0.12:8787")),
+            meshSession = bound,
+        )
+        repo.callRaw("inbox")
+        assertEquals(JValue.Str("owner-file"), repo.callRaw("file_preview", mapOf("group_id" to "g")))
+        assertEquals(listOf(1L, 2L), reads)
+        assertEquals(a.endpoint, repo.currentAddress())
+    }
+
 }

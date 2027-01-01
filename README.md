@@ -50,6 +50,8 @@
 
 多个文件在同一阶段直接列出，不再各占一张成果卡。历史、源节点与版本按需查看，正常状态保持界面简洁。HTML Demo 在隔离预览中运行，包内相对资源、CSS 与 JavaScript 可交互；需要外部 API 的动态应用仍须独立配置服务。
 
+<p align="center"><img src="docs/images/stage-evidence.png" alt="阶段详情中的多节点协作过程、文件修改与 Diff" width="100%" /></p>
+
 [成果中心与审计设计](docs/deliverables.md)
 
 ### 3. 自动群聊知识库
@@ -68,7 +70,11 @@
 
 在桌面「项目管理 → Mesh 组网」添加可信 SSH 服务器，各成员节点独立持久化协作数据，通过已验证的直连或 Relay 同步；桌面不是中心转发服务器。拓扑绿色实线表示本机观察到的直连，蓝色虚线表示 Relay，未探测到的链路不会绘制。
 
-<p align="center"><img src="docs/images/mesh-topology.png" alt="Mesh 组网拓扑、直连及 Relay 线路、成员管理" width="100%" /></p>
+<p align="center"><img src="docs/images/mesh-multi.png" alt="五节点 Mesh 组网拓扑，直连、Relay 和未观测节点" width="100%" /></p>
+
+<details><summary>查看完整组网管理页面</summary>
+<p align="center"><img src="docs/images/mesh-topology.png" alt="Mesh 组网成员管理与线路信息" width="100%" /></p>
+</details>
 
 - 新加入的空节点默认补齐最近 **7 天**，保留必要的历史引用，既有副本不裁剪；快照不可用时完整回填。
 - 小型交付正文按有界预算复制（单文件 **2 MiB**、单轮 **4 MiB**）；大成果只复制清单、版本、哈希及来源节点，查看时按需读取。
@@ -80,6 +86,13 @@
 ### 5. 原生开发工作台
 
 <p align="center"><img src="docs/images/agent-workbench.png" alt="ACP 对话、工具调用与代码 Diff 审阅" width="100%" /></p>
+<p align="center">多 Agent ACP 会话 · 工具卡片和代码审阅</p>
+
+<p align="center"><img src="docs/images/editor-lsp.png" alt="原生资源管理器、语言服务和代码编辑器" width="100%" /></p>
+<p align="center">原生开发工作台 · 文件树、代码编辑和 Agent 并行</p>
+
+<p align="center"><img src="docs/images/git-workbench.png" alt="Git 工作台：提交历史、分支与变更文件" width="100%" /></p>
+<p align="center">Git 工作台 · 提交历史、分支、暂存和 Diff</p>
 
 | 能力 | 说明 |
 |---|---|
@@ -110,9 +123,17 @@ CodeBay Android 采用原生 Compose 的夜航设计，同步会话、话题与 
   <tr>
     <td align="center">群聊知识</td><td align="center">任务与审批</td><td align="center">浅色主题</td>
   </tr>
+  <tr>
+    <td width="33%"><img src="docs/images/mobile-contacts.png" alt="Android 多 Agent 通讯录" /></td>
+    <td width="33%"><img src="docs/images/mobile-member.png" alt="Android 成员环境与职责编辑" /></td>
+    <td width="33%"><img src="docs/images/mobile-quota.png" alt="Android 多模型订阅额度" /></td>
+  </tr>
+  <tr>
+    <td align="center">团队通讯录</td><td align="center">成员编辑</td><td align="center">订阅额度</td>
+  </tr>
 </table>
 
-> 界面截图来自当前桌面原生 UI 和 Android 模拟器的合成演示数据，不包含真实项目、聊天内容或账户凭据。
+> 界面截图来自当前桌面原生 UI 和 Android 模拟器。Harbor Studio 是虚构示例团队，包含多个协作群、话题、Agent 及节点；所有代码、提交、消息、模型额度与演示内容均为合成夹具，不包含真实项目或账户凭据。
 
 ## 快速开始
 
@@ -166,7 +187,14 @@ go vet ./...           # 静态检查
 cd android && ./gradlew testDebugUnitTest assembleDebug
 ```
 
-`make cli` 和 `make relay` 构建无界面 CLI 与中继；单一命令入口支持 `codebay daemon`、`codebay relay`、`codebay session`、`codebay rpc`、`codebay channel`、`codebay cron`。开发辅助工具位于 `tools/dev`，不进入安装包。
+`make cli` 和 `make relay` 构建无界面 CLI 与中继；单一命令入口支持 `codebay daemon`、`codebay relay`、`codebay session`、`codebay rpc`、`codebay channel`、`codebay cron`。开发辅助工具位于 `tools/dev`，不进入安装包。README 截图可以通过隔离数据夹具重新渲染（使用合成演示数据，不读取真实工作区）：
+
+```sh
+CODEBAY_README_CHANNEL_DIR=/tmp/readme-channels go test ./internal/app -run TestReadmeChannelsScreens -count=1
+CODEBAY_README_DEV_CAPTURE=/tmp/readme-dev go test ./internal/app -run TestREADMEDevScreens -count=1
+```
+
+开发工作台截图需要本地安装 Git 与 gopls。
 
 | 文档 | 内容 |
 |---|---|

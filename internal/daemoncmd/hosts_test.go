@@ -28,6 +28,7 @@ type fakeHostCall struct {
 // serves the raw IPC frames the host router expects on its call/events links
 // and on tunnel streams.
 type fakeHostDaemon struct {
+	meshPeer     *handler
 	mu           sync.Mutex
 	calls        []fakeHostCall
 	evClients    []*ipc.Client
@@ -110,6 +111,11 @@ func (f *fakeHostDaemon) serve(c *ipc.Client) {
 		filesErr := f.filesReadErr
 		filesRead := f.filesRead
 		f.mu.Unlock()
+		if f.meshPeer != nil && strings.HasPrefix(req.Method, "mesh.") {
+			reply := f.meshPeer.rpc.Handle(localRPCContext(), frame.Payload)
+			_ = c.Send(ipc.Frame{Type: ipc.TypeRPC, Payload: reply})
+			continue
+		}
 		if req.Method == "events.subscribe" {
 			f.mu.Lock()
 			f.evClients = append(f.evClients, c)

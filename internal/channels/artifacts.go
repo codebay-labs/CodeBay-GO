@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS channel_artifacts(
  artifact INTEGER NOT NULL,version INTEGER NOT NULL,member TEXT NOT NULL,
  author TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,
  digest TEXT NOT NULL,mime TEXT NOT NULL,description TEXT NOT NULL,body BLOB NOT NULL,
- UNIQUE(topic,artifact,version), UNIQUE(topic,member,name,kind,version));
+ UNIQUE(topic,artifact,version));
+ CREATE INDEX IF NOT EXISTS channel_artifact_name ON channel_artifacts(topic,member,name,kind,version DESC);
 `
 
 type Artifact struct {
@@ -65,6 +66,8 @@ func (s *Store) Artifact(topic string, id int64, v int) (Artifact, []byte, error
 // An MCP post is a published message, independent of the in-progress agent
 // placeholder. Commit its note and optional blob in the same transaction.
 func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file *Artifact, data []byte, origin ...string) (Message, error) {
+	s.meshMu.RLock()
+	defer s.meshMu.RUnlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Message{}, err
@@ -81,7 +84,16 @@ func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file
 	}
 	if file != nil {
 		var last string
-		err = tx.QueryRow("SELECT artifact,version,digest,message FROM channel_artifacts WHERE topic=? AND member=? AND name=? AND kind=? ORDER BY version DESC LIMIT 1", topic, m.ID, file.Name, file.Kind).Scan(&file.ID, &file.Version, &last, &file.Message)
+		query := "SELECT artifact,version,digest,message FROM channel_artifacts WHERE topic=? AND member=? AND name=? AND kind=?"
+		args := []any{topic, m.ID, file.Name, file.Kind}
+		if node := s.meshNode.Load(); node != 0 {
+			// Each origin can publish independently while partitioned. Extend a
+			// locally authored artifact branch only; a simultaneous upload from
+			// another node keeps its own ID, version sequence and body.
+			query += " AND EXISTS(SELECT 1 FROM mesh_log WHERE entity='channel_messages' AND ref=cast(channel_artifacts.artifact AS TEXT) AND origin=? AND body IS NOT NULL)"
+			args = append(args, node)
+		}
+		err = tx.QueryRow(query+" ORDER BY version DESC,message DESC LIMIT 1", args...).Scan(&file.ID, &file.Version, &last, &file.Message)
 		if err != nil && err != sql.ErrNoRows {
 			return msg, err
 		}
@@ -91,8 +103,8 @@ func (s *Store) postShared(topic string, m Member, r WorkTurn, body string, file
 		}
 		file.Version++
 	}
-	res, err := tx.Exec(`INSERT INTO channel_messages(channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,sender_kind,sender_remote,source,text,status,hop,created_at,trigger_id)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ChannelID, topic, msg.SenderType, m.ID, m.Label(), m.Handle, m.AgentKind, m.Remote, msg.Source, body, msg.Status, r.Hop, now.UnixMilli(), r.Trigger)
+	res, err := tx.Exec(`INSERT INTO channel_messages(id,channel_id,topic_id,sender_type,sender_id,sender_name,sender_handle,sender_kind,sender_remote,source,text,status,hop,created_at,trigger_id)
+ VALUES(`+s.messageIDExpr()+`,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, m.ChannelID, topic, msg.SenderType, m.ID, m.Label(), m.Handle, m.AgentKind, m.Remote, msg.Source, body, msg.Status, r.Hop, now.UnixMilli(), r.Trigger)
 	if err != nil {
 		return msg, err
 	}

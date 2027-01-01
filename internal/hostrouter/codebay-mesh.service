@@ -1,0 +1,17 @@
+[Unit]
+Description=CodeBay Mesh
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=CODEBAY_DATA_DIR=%h/.codebay/data
+Environment=XDG_RUNTIME_DIR=%h/.codebay/run
+ExecStart=%h/.codebay/codebay-go --daemon
+Restart=always
+RestartSec=3
+TimeoutStopSec=60
+SendSIGKILL=no
+UMask=0077
+
+[Install]
+WantedBy=default.target

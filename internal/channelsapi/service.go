@@ -143,9 +143,44 @@ func (s *Service) NotifyTopic(topicID string) {
 	}
 }
 
+// requireMeshTarget gates node-local execution controls but not replica-safe
+// collaboration reads, metadata edits, attachments or knowledge writes.
+func (s *Service) requireMeshTarget(channel, topic, member string) error {
+	if s.store == nil {
+		return nil
+	}
+	if err := s.store.RequireExecutionTarget(channel, topic, member); err != nil {
+		return protocol.Errorf(protocol.CodeConflict, "%s", err.Error())
+	}
+	return nil
+}
+
+// RequirePairedChannelOwner protects direct agent controls exposed to paired
+// devices. Trusted SSH/IPC forwarding to the actual provider host remains
+// valid even when the initiating channel owner is another mesh node.
+func (s *Service) RequirePairedChannelOwner(ctx context.Context, raw json.RawMessage) error {
+	caller, ok := protocol.CallerFromContext(ctx)
+	if !ok || caller == nil || !caller.IsRestricted() {
+		return nil
+	}
+	var p struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return nil
+	}
+	if ch, topic, member, ok := channels.ParseSessionKey(p.ID); ok {
+		return s.requireMeshTarget(ch, topic, member)
+	}
+	return nil
+}
+
 // Approve forwards agent.approve to the remote bridge when raw targets a remote
 // channel session.
 func (s *Service) Approve(ctx context.Context, raw json.RawMessage) (bool, any, error) {
+	if err := s.RequirePairedChannelOwner(ctx, raw); err != nil {
+		return true, nil, err
+	}
 	if rb, ok := s.driver.getRemote().(RemoteInputBridge); ok && rb != nil {
 		return rb.Approve(ctx, raw)
 	}
@@ -155,6 +190,9 @@ func (s *Service) Approve(ctx context.Context, raw json.RawMessage) (bool, any, 
 // Elicit forwards agent.elicit to the remote bridge when raw targets a remote
 // channel session.
 func (s *Service) Elicit(ctx context.Context, raw json.RawMessage) (bool, any, error) {
+	if err := s.RequirePairedChannelOwner(ctx, raw); err != nil {
+		return true, nil, err
+	}
 	if rb, ok := s.driver.getRemote().(RemoteInputBridge); ok && rb != nil {
 		return rb.Elicit(ctx, raw)
 	}
@@ -635,6 +673,9 @@ func (s *Service) topicClear(_ context.Context, raw json.RawMessage) (any, error
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, ""); err != nil {
+		return nil, err
+	}
 	if p.Backup {
 		arc, err := s.hub.ArchiveAndClearTopic(p.ChannelID, p.TopicID, p.Title)
 		if err == nil {
@@ -861,6 +902,9 @@ func (s *Service) send(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, ""); err != nil {
+		return nil, err
+	}
 	return s.hub.SendUserReply(ctx, p.ChannelID, p.TopicID, p.Text, p.Members, p.Images, p.Immediate, p.ReplyTo)
 }
 
@@ -891,6 +935,9 @@ func (s *Service) resend(ctx context.Context, raw json.RawMessage) (any, error) 
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, ""); err != nil {
+		return nil, err
+	}
 	err := s.hub.ResendMessage(ctx, p.ChannelID, p.TopicID, p.MessageID)
 	return map[string]bool{"ok": err == nil}, err
 }
@@ -916,6 +963,9 @@ func (s *Service) cancelTopic(_ context.Context, raw json.RawMessage) (any, erro
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, ""); err != nil {
+		return nil, err
+	}
 	s.hub.CancelTopic(p.ChannelID, p.TopicID)
 	return map[string]bool{"ok": true}, nil
 }
@@ -928,6 +978,9 @@ func (s *Service) cancelMember(_ context.Context, raw json.RawMessage) (any, err
 		MemberID  string `json:"member_id"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, p.MemberID); err != nil {
 		return nil, err
 	}
 	if p.AllTopics {
@@ -951,6 +1004,9 @@ func (s *Service) pause(_ context.Context, raw json.RawMessage) (any, error) {
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, ""); err != nil {
+		return nil, err
+	}
 	s.hub.SetTopicPaused(p.ChannelID, p.TopicID, p.Paused)
 	return map[string]bool{"ok": true}, nil
 }
@@ -962,6 +1018,9 @@ func (s *Service) resetMember(_ context.Context, raw json.RawMessage) (any, erro
 		MemberID  string `json:"member_id"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, p.MemberID); err != nil {
 		return nil, err
 	}
 	err := s.hub.ResetTopicMember(p.ChannelID, p.TopicID, p.MemberID)
@@ -978,6 +1037,9 @@ func (s *Service) queuePromote(_ context.Context, raw json.RawMessage) (any, err
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, p.MemberID); err != nil {
+		return nil, err
+	}
 	s.hub.PromoteQueued(p.ChannelID, p.TopicID, p.MemberID, p.ItemID)
 	return map[string]bool{"ok": true}, nil
 }
@@ -992,6 +1054,9 @@ func (s *Service) queueRemove(_ context.Context, raw json.RawMessage) (any, erro
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, p.MemberID); err != nil {
+		return nil, err
+	}
 	s.hub.RemoveQueued(p.ChannelID, p.TopicID, p.MemberID, p.ItemID)
 	return map[string]bool{"ok": true}, nil
 }
@@ -1003,6 +1068,9 @@ func (s *Service) queueClear(_ context.Context, raw json.RawMessage) (any, error
 		MemberID  string `json:"member_id"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, p.MemberID); err != nil {
 		return nil, err
 	}
 	s.hub.ClearQueued(p.ChannelID, p.TopicID, p.MemberID)
@@ -1193,6 +1261,9 @@ func (s *Service) removeWorktree(ctx context.Context, raw json.RawMessage) (any,
 		Force    bool   `json:"force"`
 	}
 	if err := decodeParams(raw, &p); err != nil {
+		return nil, err
+	}
+	if err := s.requireMeshTarget("", p.TopicID, p.MemberID); err != nil {
 		return nil, err
 	}
 	err := s.hub.RemoveTopicWorktree(ctx, p.TopicID, p.MemberID, p.Force)
@@ -1485,6 +1556,9 @@ func (s *Service) sideStart(_ context.Context, raw json.RawMessage) (any, error)
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	if err := s.requireMeshTarget(p.ChannelID, p.TopicID, p.MemberID); err != nil {
+		return nil, err
+	}
 	return struct{}{}, s.sideJobs.Start(sidequery.Principal{Key: "desktop"}, p)
 }
 func (s *Service) sidePoll(_ context.Context, raw json.RawMessage) (any, error) {
@@ -1528,6 +1602,15 @@ func (s *Service) snapshotDiff(ctx context.Context, raw json.RawMessage) (any, e
 	if err := json.Unmarshal(raw, &p); err != nil || p.MessageID <= 0 {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "message_id is required")
 	}
+	if s.store != nil && s.store.MeshEnabled() {
+		msg, err := s.store.GetMessage(p.MessageID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireMeshTarget(msg.ChannelID, msg.TopicID, ""); err != nil {
+			return nil, err
+		}
+	}
 	patch, err := s.hub.SnapshotDiff(ctx, p.MessageID, p.ToCurrent)
 	if err != nil {
 		return nil, err
@@ -1542,6 +1625,15 @@ func (s *Service) snapshotRevert(ctx context.Context, raw json.RawMessage) (any,
 	}
 	if err := json.Unmarshal(raw, &p); err != nil || p.MessageID <= 0 {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "message_id is required")
+	}
+	if s.store != nil && s.store.MeshEnabled() {
+		msg, err := s.store.GetMessage(p.MessageID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireMeshTarget(msg.ChannelID, msg.TopicID, ""); err != nil {
+			return nil, err
+		}
 	}
 	undoTree, err := s.hub.RevertSnapshot(ctx, p.MessageID, p.ToAfter)
 	if err != nil {

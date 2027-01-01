@@ -691,7 +691,7 @@ func (p *Pairing) rotateSessionLocked(previousToken, peer, token string, now tim
 			}
 		}
 	}
-	if !found || oldKey == newKey || newKey == activeKey {
+	if !found || strings.HasPrefix(entry.device.ID, "mesh-") || oldKey == newKey || newKey == activeKey {
 		return false
 	}
 	if _, exists := p.sessions[newKey]; exists {

@@ -30,3 +30,7 @@ resources/cbvfsagent-linux-arm64
 *.jks
 *.keystore
 android/*.p12
+
+# Local mesh identities and temporary invitations
+/mesh-config/
+pair-*.json

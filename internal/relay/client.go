@@ -214,7 +214,10 @@ func (t *Tunnel) runOnce(ctx context.Context) error {
 		ErrorLog:          log.New(io.Discard, "", 0),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if p, ok := c.(interface{ TrustedPeer() string }); ok {
-				return WithTrustedPeer(ctx, p.TrustedPeer())
+				ctx = WithTrustedPeer(ctx, p.TrustedPeer())
+			}
+			if secure, ok := c.(interface{ ConnectionState() tls.ConnectionState }); ok {
+				ctx = context.WithValue(ctx, tlsStateKey{}, secure.ConnectionState)
 			}
 			return ctx
 		},
@@ -549,3 +552,17 @@ func (l *streamListener) push(conn net.Conn) bool {
 func jsonUnmarshal(raw []byte, v any) error { return json.Unmarshal(raw, v) }
 
 var _ net.Conn = (*tunnelStream)(nil)
+
+// InnerTLSState returns the authenticated state of an opaque relay stream.
+// The wrapper adds transport metadata so net/http cannot set Request.TLS itself.
+type tlsStateKey struct{}
+
+func InnerTLSState(ctx context.Context) *tls.ConnectionState {
+	if get, ok := ctx.Value(tlsStateKey{}).(func() tls.ConnectionState); ok {
+		value := get()
+		if value.HandshakeComplete {
+			return &value
+		}
+	}
+	return nil
+}

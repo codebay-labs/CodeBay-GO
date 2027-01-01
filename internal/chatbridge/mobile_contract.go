@@ -4,6 +4,8 @@ package chatbridge
 // Multiple shapes represent alternate successful responses (message paging).
 func MobileResultShapes(method string) []any {
 	switch method {
+	case "mobile.mesh":
+		return []any{MeshStatus{}}
 	case "mobile.groups":
 		return []any{groupsResponse{}}
 	case "mobile.inbox":
@@ -102,6 +104,8 @@ func MobileRequestShape(method string) (body any, query []string, required []str
 	topic := []string{"group_id", "topic_id"}
 	message := []string{"group_id", "topic_id", "message_id"}
 	switch method {
+	case "mobile.mesh":
+		return queryShape(group, nil)
 	case "mobile.groups", "mobile.inbox", "mobile.profiles":
 		return queryShape(nil, nil)
 	case "mobile.topics", "mobile.members", "mobile.groups.detail":

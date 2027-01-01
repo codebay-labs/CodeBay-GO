@@ -439,6 +439,9 @@ func (h *Hub) SendExternalMessage(ctx context.Context, in InboundMessage) (Messa
 }
 
 func (h *Hub) sendHumanMessage(ctx context.Context, channelID, topicID string, senderType SenderType, senderID, senderName, source, text string, explicitMemberIDs []string, images []acp.Image, immediate bool, replyTo int64) (Message, error) {
+	if err := h.store.RequireExecutionTarget(channelID, topicID, ""); err != nil {
+		return Message{}, err
+	}
 	ctx = withCaller(ctx, callerFromContext(ctx))
 	if _, ok, _ := ParseSideCommand(text); ok {
 		return Message{}, fmt.Errorf("旁路命令必须通过独立查询入口发送")
@@ -900,6 +903,9 @@ func (h *Hub) IsActiveAttempt(key, attempt string) bool {
 // ResetTopicMember closes one member's live ACP session inside topicID and
 // resets its stored session/cursor for this topic.
 func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
+	if err := h.store.RequireExecutionTarget(channelID, topicID, memberID); err != nil {
+		return err
+	}
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	h.store.clearQuotaCooldown(memberID)
@@ -930,6 +936,9 @@ func (h *Hub) ResetTopicMember(channelID, topicID, memberID string) error {
 // teardownTopicForClear stops live sessions belonging to topicID before its
 // messages are cleared or archived.
 func (h *Hub) teardownTopicForClear(channelID, topicID string) error {
+	if err := h.store.RequireExecutionTarget(channelID, topicID, ""); err != nil {
+		return err
+	}
 	ch, err := h.store.GetChannel(channelID)
 	if err != nil {
 		return err
@@ -1062,6 +1071,9 @@ func (h *Hub) triggerMemberWith(ctx context.Context, channelID, topicID, memberI
 // existing error/cancelled card as the streaming placeholder instead of
 // appending a new one.
 func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, memberID string, hop int, queuedMsg *Message, immediate bool, reuseMsgID int64) error {
+	if err := h.store.RequireExecutionTarget(channelID, topicID, memberID); err != nil {
+		return err
+	}
 	caller := callerFromContext(ctx)
 	ctx = withCaller(ctx, caller)
 	ch, err := h.store.GetChannel(channelID)

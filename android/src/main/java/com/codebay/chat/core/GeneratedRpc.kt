@@ -642,6 +642,35 @@ internal data class WireMobileMembersResponse(
     }
 }
 
+internal data class WireMobileMeshStatus(
+    val `directory`: Map<String, WireMobilePairRoutes>?,
+    val `directory_version`: Long?,
+    val `managed`: Boolean?,
+    val `online`: Long?,
+    val `copies`: Long?,
+    val `workspace`: String?,
+    val `node`: Long?,
+    val `owner`: Long?,
+    val `progress`: Map<String, Long>?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobileMeshStatus {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobileMeshStatus")
+            return WireMobileMeshStatus(
+                (obj.get("directory") as? JValue.Obj)?.fields?.mapNotNull { (key, item) -> (item as? JValue.Obj)?.let { WireMobilePairRoutes.decode(it) }?.let { key to it } }?.toMap(),
+                (obj.get("directory_version") as? JValue.Num)?.longOrNull(),
+                (obj.get("managed") as? JValue.Bool)?.value,
+                (obj.get("online") as? JValue.Num)?.longOrNull(),
+                (obj.get("copies") as? JValue.Num)?.longOrNull(),
+                (obj.get("workspace") as? JValue.Str)?.value,
+                (obj.get("node") as? JValue.Num)?.longOrNull(),
+                (obj.get("owner") as? JValue.Num)?.longOrNull(),
+                (obj.get("progress") as? JValue.Obj)?.fields?.mapNotNull { (key, item) -> (item as? JValue.Num)?.longOrNull()?.let { key to it } }?.toMap(),
+            )
+        }
+    }
+}
+
 internal data class WireMobileMessage(
     val `sender_id`: String?,
     val `id`: Long?,
@@ -807,6 +836,25 @@ internal data class WireMobileOptionsResponse(
                 (obj.get("cached") as? JValue.Bool)?.value,
                 (obj.get("refreshed") as? JValue.Bool)?.value,
                 (obj.get("refresh_error") as? JValue.Str)?.value,
+            )
+        }
+    }
+}
+
+internal data class WireMobilePairRoutes(
+    val `tailscale`: String?,
+    val `relay`: String?,
+    val `lan`: List<String>?,
+    val `fingerprint`: String?,
+) {
+    companion object {
+        fun decode(value: JValue): WireMobilePairRoutes {
+            val obj = value as? JValue.Obj ?: throw JsonException("expected WireMobilePairRoutes")
+            return WireMobilePairRoutes(
+                (obj.get("tailscale") as? JValue.Str)?.value,
+                (obj.get("relay") as? JValue.Str)?.value,
+                (obj.get("lan") as? JValue.Arr)?.items?.mapNotNull { item -> (item as? JValue.Str)?.value },
+                (obj.get("fingerprint") as? JValue.Str)?.value,
             )
         }
     }
@@ -1706,6 +1754,7 @@ internal object GeneratedRpc {
         "internal",
     )
     val methods = mapOf(
+        "GET mesh" to "mobile.mesh",
         "GET groups" to "mobile.groups",
         "GET inbox" to "mobile.inbox",
         "GET topics" to "mobile.topics",
@@ -1759,6 +1808,7 @@ internal object GeneratedRpc {
         "GET file/preview" to "mobile.file.preview",
     )
     val requiredResponseFields = mapOf(
+        "mobile.mesh" to listOf(setOf("copies", "directory", "node", "online", "owner", "progress", "workspace")),
         "mobile.groups" to listOf(setOf("groups")),
         "mobile.inbox" to listOf(setOf("groups", "previews", "topics")),
         "mobile.topics" to listOf(setOf("topics")),
@@ -1812,6 +1862,7 @@ internal object GeneratedRpc {
         "mobile.file.preview" to listOf(setOf("bytes", "kind", "mod_time", "name", "path")),
     )
     val requiredRequestFields = mapOf(
+        "mobile.mesh" to setOf(),
         "mobile.groups" to setOf(),
         "mobile.inbox" to setOf(),
         "mobile.topics" to setOf("group_id"),

@@ -187,7 +187,7 @@ func truncateTail(s string, limit int) string {
 // launched a new one.
 func remoteStartScript() string {
 	cmd := `CODEBAY_DATA_DIR="$HOME/.codebay/data" XDG_RUNTIME_DIR="$HOME/.codebay/run" "$HOME/.codebay/codebay-go" --daemon >>"$HOME/.codebay/daemon.log" 2>&1`
-	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if pgrep -u "$(id -u)" -f "$HOME/.codebay/[c]odebay-go (--daemon|daemon)($| --socket( |$))" >/dev/null 2>&1; then echo RUNNING; else c='%s'; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon "$c" 2>/dev/null; else setsid nohup sh -c "$c" </dev/null & fi; echo STARTED; fi`, cmd)
+	return fmt.Sprintf(`mkdir -p "$HOME/.codebay"; if pgrep -u "$(id -u)" -f "$HOME/.codebay/[c]odebay-go (--daemon|daemon)($| --socket( |$))" >/dev/null 2>&1; then echo RUNNING; elif [ -f "$HOME/.config/systemd/user/codebay-mesh.service" ] && [ -f "$HOME/.codebay/data/codebay-go/mesh.json" ]; then XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user start codebay-mesh.service && echo STARTED; else c='%s'; if tmux ls >/dev/null 2>&1; then tmux kill-session -t codebay-daemon 2>/dev/null; tmux new-session -d -s codebay-daemon "$c" 2>/dev/null; else setsid nohup sh -c "$c" </dev/null & fi; echo STARTED; fi`, cmd)
 }
 
 // remoteRestartScript retires only the one verified CodeBay daemon using

@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
 // Machine host settings keys shared with the app and channel layers.
@@ -125,4 +126,23 @@ func sortedKeys(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// MeshHosts only includes machines explicitly elected by the desktop.
+// Legacy project references cannot grant access to collaboration history.
+func MeshHosts(values map[string]any) []string {
+	allowed := map[string]bool{}
+	for _, h := range settingHostList(values, SettingMachineHosts) {
+		allowed[h] = true
+	}
+	for _, h := range settingHostList(values, SettingDisabledMachineHosts) {
+		delete(allowed, h)
+	}
+	wanted := map[string]bool{}
+	for _, h := range settingHostList(values, protocol.SettingMeshHosts) {
+		if v, err := ValidateHost(h); err == nil && allowed[v] {
+			wanted[v] = true
+		}
+	}
+	return sortedKeys(wanted)
 }

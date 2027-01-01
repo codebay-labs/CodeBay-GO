@@ -535,6 +535,77 @@ class PairingLifecycleTest {
         assertNotNull(nextPairing.devices.single().pending)
     }
 
+    @Test fun meshRestoredQueueDrainsOnlyUnclaimedToOwnerAndNeverReplaysAmbiguousSend() {
+        val a = SavedSession("100.64.0.10:8787", oldToken, nodeId = 1)
+        val b = SavedSession("100.64.0.11:8787", "a".repeat(64), nodeId = 2)
+        val route = com.codebay.chat.core.Route("g", "t")
+        val pending = com.codebay.chat.core.DeferredSend(-1, "group:g", route, "queued", 0, 100)
+        val ambiguous = pending.copy(id = -2, text = "already dispatched", claimed = true)
+        val sessions = FakeSessions(a.copy(workspace = "space", replicas = listOf(b), outbox = listOf(pending, ambiguous)))
+        val writes = mutableListOf<String>()
+        val vm = viewModel(sessions, transport = ChatTransport { bridge, action, args ->
+            if (bridge.address == a.endpoint) throw IOException("offline")
+            when (action) {
+                "mesh" -> com.codebay.chat.core.Json.parse("""{"workspace":"space","node":2,"owner":2,"progress":{}}""")
+                "inbox" -> com.codebay.chat.core.Json.parse("""{"groups":[{"id":"g","name":"Team"}],"topics":{"g":[{"id":"t","is_main":true}]}}""")
+                "send" -> {
+                    assertEquals("g", args["group_id"])
+                    assertEquals("t", args["topic_id"])
+                    assertTrue(sessions.saved!!.outbox.any { it.id == pending.id && it.claimed })
+                    writes.add(args["text"] as String)
+                    com.codebay.chat.core.Json.parse("""{"ok":true}""")
+                }
+                else -> JValue.Obj(emptyList())
+            }
+        })
+        vm.onForegroundChanged(true)
+        settle()
+        assertEquals(listOf("queued"), writes)
+        assertEquals(listOf(ambiguous), sessions.saved!!.outbox)
+        assertTrue(vm.state.pendingMessages["group:g"]!!.any { it.status == "unconfirmed" })
+        vm.onForegroundChanged(false)
+        vm.onForegroundChanged(true)
+        settle()
+        assertEquals(listOf("queued"), writes)
+    }
+
+    @Test fun meshSendPersistsClaimBeforeDispatchAndDoesNotRestoreAmbiguousDraft() {
+        val a = SavedSession("100.64.0.10:8787", oldToken, nodeId = 1)
+        val b = SavedSession("100.64.0.11:8787", "a".repeat(64), nodeId = 2)
+        val sessions = FakeSessions(a.copy(workspace = "space", replicas = listOf(b)))
+        val writes = mutableListOf<String>()
+        val vm = viewModel(sessions, transport = ChatTransport { bridge, action, args ->
+            if (bridge.address == a.endpoint) throw IOException("offline")
+            when (action) {
+                "mesh" -> com.codebay.chat.core.Json.parse("""{"workspace":"space","node":2,"owner":2,"progress":{}}""")
+                "inbox" -> com.codebay.chat.core.Json.parse("""{"groups":[{"id":"g","name":"Team"}],"topics":{"g":[{"id":"t","is_main":true}]}}""")
+                "send" -> {
+                    val entry = sessions.saved!!.outbox.single()
+                    assertTrue(entry.claimed)
+                    assertEquals(args["text"], entry.text)
+                    writes.add(entry.text)
+                    throw IOException("reply lost")
+                }
+                else -> JValue.Obj(emptyList())
+            }
+        })
+        vm.onForegroundChanged(true)
+        settle()
+        vm.openGroup("g")
+        vm.setDraft("group:g", "one message")
+        vm.sendMessage()
+        settle()
+        assertEquals(listOf("one message"), writes)
+        assertTrue(sessions.saved!!.outbox.single().claimed)
+        assertTrue(vm.state.drafts["group:g"].isNullOrEmpty())
+        val uncertain = vm.state.pendingMessages["group:g"]!!.single()
+        assertEquals("unconfirmed", uncertain.status)
+        vm.dismissUnconfirmedSend("group:g", uncertain.id)
+        settle()
+        assertTrue(sessions.saved!!.outbox.isEmpty())
+        assertEquals(listOf("one message"), writes)
+    }
+
     private class FakeSessions(initial: SavedSession? = null) : SessionStore {
         var saved: SavedSession? = initial
         var saveResult = true

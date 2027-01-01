@@ -23,6 +23,21 @@ func initWorkspace(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Remove the legacy uniqueness by filename: two nodes may independently
+	// publish different bodies with the same filename and version during a
+	// network partition. The globally unique artifact ID identifies a branch.
+	var legacyArtifact int
+	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='channel_artifacts' AND instr(sql, 'UNIQUE(topic,member,name,kind,version)')>0`).Scan(&legacyArtifact); err != nil {
+		return err
+	}
+	if legacyArtifact > 0 {
+		if _, err := tx.Exec(`ALTER TABLE channel_artifacts RENAME TO channel_artifacts_legacy;` + artifactSchema + `
+ INSERT INTO channel_artifacts(topic,message,artifact,version,member,author,name,kind,digest,mime,description,body)
+ SELECT topic,message,artifact,version,member,author,name,kind,digest,mime,description,body FROM channel_artifacts_legacy;
+ DROP TABLE channel_artifacts_legacy;`); err != nil {
+			return err
+		}
+	}
 	_, err = tx.Exec(artifactSchema + `
  CREATE TABLE IF NOT EXISTS channel_publications(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL,

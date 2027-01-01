@@ -62,6 +62,9 @@ class ChatRepository private constructor(
     }
 
     private val probeMutex = Mutex()
+    private var mesh: MeshRouter? = null
+    private var meshSize = 0
+    private var meshVersion: MeshVersion? = null
     private var generation = 0L
     private var primary: Bridge? = null
     private var candidates: List<Bridge> = emptyList()
@@ -80,6 +83,9 @@ class ChatRepository private constructor(
         routes: List<PairRoute> = emptyList(),
         routePreference: RoutePreference = RoutePreference.Auto,
         desktopFingerprint: String? = null,
+        meshSession: SavedSession? = null,
+        progress: Map<String, Long> = emptyMap(),
+        saveProgress: suspend (Map<String, Long>) -> Unit = {},
     ) {
         synchronized(lock) {
             val token = bridge.credential().second
@@ -95,8 +101,27 @@ class ChatRepository private constructor(
             disconnect()
             resync = false
             generation += 1
-            candidates = built
-            built.forEach(::observe)
+            mesh?.close()
+            mesh = null
+            meshSize = 0
+            meshVersion = null
+            val workspace = meshSession?.workspace
+            if (workspace != null && transport != null) {
+                val nodes = listOf(built) + meshSession.replicas.map { saved ->
+                    (saved.routes.map { it.endpoint } + saved.endpoint).distinct().map { endpoint ->
+                        val fp = if (Bridge.requiresFingerprint(endpoint)) saved.desktopFingerprintValue() else null
+                        Bridge.restore(endpoint, saved.token, fp)
+                    }
+                }
+                meshSize = nodes.size
+                val ids = listOf(meshSession.nodeId) + meshSession.replicas.map { it.nodeId }
+                val expected = nodes.zip(ids).flatMap { (bridges, id) ->
+                    if (id == null) emptyList() else bridges.map { it to id }
+                }.toMap()
+                mesh = MeshRouter(workspace, nodes, transport, progress, saveProgress, expected)
+                candidates = nodes.flatten()
+            } else candidates = built
+            candidates.forEach(::observe)
             preference = routePreference
             direct = null
             directInfo = null
@@ -123,6 +148,10 @@ class ChatRepository private constructor(
             disconnect()
             resync = false
             generation += 1
+            mesh?.close()
+            mesh = null
+            meshSize = 0
+            meshVersion = null
             primary = null
             candidates = emptyList()
             preference = RoutePreference.Auto
@@ -139,7 +168,41 @@ class ChatRepository private constructor(
 
     fun pairingGeneration(): Long = synchronized(lock) { generation }
 
-    fun routeStatus(): RouteStatus = synchronized(lock) { RouteStatus(mode, reason) }
+    fun routeStatus(): RouteStatus = synchronized(lock) {
+        RouteStatus(
+            mode, reason, meshSize, if (meshSize > 0) primary?.address.orEmpty() else "",
+            meshVersion?.online ?: 0, meshVersion?.copies ?: 0,
+        )
+    }
+
+    // Any authenticated, known mesh node may advertise a newer signed directory.
+    internal suspend fun meshDirectory(saved: SavedSession): JValue.Obj? {
+        val client = transport ?: return null
+        val known = listOf(saved) + saved.replicas
+        val roots = synchronized(lock) {
+            (listOfNotNull(direct, primary) + candidates).distinct().filter { route ->
+                known.any { it.token == route.credential().second }
+            }
+        }
+        var best: JValue.Obj? = null
+        for (root in roots) {
+            val source = known.first { it.token == root.credential().second }
+            val candidate = try {
+                client.call(root, "mesh", emptyMap()) as? JValue.Obj ?: continue
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                continue
+            }
+            val version = runCatching { MeshVersion.parse(candidate) }.getOrNull() ?: continue
+            if (saved.workspace != null && version.workspace != saved.workspace) continue
+            if (source.nodeId != null && version.node != source.nodeId) continue
+            val revision = candidate.optLong("directory_version", 0L)
+            if (revision > saved.directoryVersion && candidate.optBool("managed")) return candidate
+            if (source === saved && version.node == 1L && revision >= saved.directoryVersion) best = candidate
+        }
+        return best
+    }
 
     fun currentAddress(): String = synchronized(lock) { primary?.address ?: "" }
 
@@ -224,7 +287,7 @@ class ChatRepository private constructor(
     }
 
     private fun publishLocked() {
-        onRoute(RouteStatus(mode, reason))
+        onRoute(routeStatus())
     }
 
     private suspend fun dispatch(action: String, args: Map<String, Any?>): JValue {
@@ -237,6 +300,21 @@ class ChatRepository private constructor(
         val primaryBridge = snapshot.primary ?: throw HttpFailure(401)
         val write = action in WRITE_ACTIONS
         val key = if (write && action != "unpair" && client is KeyedTransport) java.util.UUID.randomUUID().toString() else null
+        val router = synchronized(lock) {
+            if (generation != snapshot.generation) throw IOException("pairing changed")
+            mesh
+        }
+        if (router != null) {
+            return router.call(action, args, write, key) { route, version ->
+                synchronized(lock) {
+                    if (generation == snapshot.generation) {
+                        meshVersion = version
+                        selectRoute(generation, route, "")
+                        publishLocked()
+                    }
+                }
+            }
+        }
         val directBridge = snapshot.direct
         if (snapshot.mode == RouteMode.LanDirect && directBridge != null) {
             try {
@@ -326,8 +404,12 @@ class ChatRepository private constructor(
     private fun selectRoute(expectedGeneration: Long, bridge: Bridge, nextReason: String) {
         synchronized(lock) {
             if (generation != expectedGeneration || direct != null) return
-            if (primary?.address == bridge.address && reason.isEmpty()) return
+            if (primary === bridge && reason.isEmpty()) return
             if (classify(bridge.address) == RouteMode.Lan) lanCandidateFailures = 0
+            if (mesh != null && primary !== bridge) {
+                resync = true
+                changes.trySend(generation)
+            }
             primary = bridge
             direct = null
             mode = routeModeFor(bridge.address)

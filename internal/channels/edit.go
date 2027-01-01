@@ -38,6 +38,9 @@ func (m Message) Editable() bool {
 // EditAndRerun replaces the request in place and dispatches from a clean
 // session. Only an explicit rollback request may restore workspace files.
 func (h *Hub) EditAndRerun(ctx context.Context, p EditRequest) (Message, error) {
+	if err := h.store.RequireExecutionTarget(p.ChannelID, p.TopicID, ""); err != nil {
+		return Message{}, err
+	}
 	text := strings.TrimSpace(p.Text)
 	if p.MessageID <= 0 {
 		return Message{}, errors.New("请输入修改后的消息")

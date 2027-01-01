@@ -85,6 +85,7 @@ func (m MobileProjection) Method() string {
 }
 
 var MobileProjections = []MobileProjection{
+	{"mesh", protocol.ScopeChatRead, false, (*Server).handleMesh},
 	{"groups", protocol.ScopeChatRead, false, (*Server).handleGroups},
 	{"inbox", protocol.ScopeChatRead, false, (*Server).handleGroups},
 	{"topics", protocol.ScopeChatRead, false, (*Server).handleTopics},

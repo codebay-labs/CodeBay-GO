@@ -1142,12 +1142,24 @@ private fun MessageItem(
                                                         palette.bubbleMeText.copy(alpha = 0.62f),
                                                     ) { vm.runtimeActions.requestDelete(routeGroupId, routeTopicId, message.id) }
                                                 }
-                                                if (message.status == "sending") {
+                                                if (message.status in setOf("sending", "deferred", "unconfirmed")) {
                                                     AppText(
-                                                        Loc.t("发送中…", "Sending…"),
+                                                        when (message.status) {
+                                                            "deferred" -> Loc.t("等待执行节点上线", "Waiting for execution node")
+                                                            "unconfirmed" -> Loc.t("发送未确认，请检查会话", "Send unconfirmed. Check the conversation.")
+                                                            else -> Loc.t("发送中…", "Sending…")
+                                                        },
                                                         color = palette.bubbleMeText.copy(alpha = 0.62f),
                                                         size = 11.sp,
                                                     )
+                                                    if (message.status == "unconfirmed" && message.id < 0L) {
+                                                        FooterIconAction(
+                                                            "xmark",
+                                                            Loc.t("移除本地记录", "Dismiss local record"),
+                                                            "msg-dismiss-${message.id}",
+                                                            palette.bubbleMeText.copy(alpha = 0.62f),
+                                                        ) { vm.dismissUnconfirmedSend(chatKey, message.id) }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1778,7 +1790,12 @@ fun Composer(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 UiIcon("alert", 14.dp, palette.red)
-                AppText(Loc.t("发送失败，草稿已保留", "Send failed. Draft saved."), color = palette.red, size = 12.sp)
+                AppText(
+                    if (state.pendingMessages[chatKey].orEmpty().any { it.status == "unconfirmed" })
+                        Loc.t("发送结果未确认，请检查会话", "Send unconfirmed. Check the conversation.")
+                    else Loc.t("发送失败，草稿已保留", "Send failed. Draft saved."),
+                    color = palette.red, size = 12.sp,
+                )
             }
         }
         val hasDraft = (draft.trim().isNotEmpty() || draftImages.isNotEmpty()) && !state.sending.contains(chatKey)

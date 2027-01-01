@@ -384,6 +384,16 @@ func (b *IPCBackend) listProjectNames(ctx context.Context) []string {
 	if err := b.call(ctx, protocol.MethodProjectsList, struct{}{}, &projRes); err != nil {
 		return nil
 	}
+	if b.MeshProjects != nil {
+		names, err := b.MeshProjects()
+		if err == nil {
+			for _, name := range names {
+				projRes.Projects = append(projRes.Projects, struct {
+					Name string `json:"name"`
+				}{name})
+			}
+		}
+	}
 	seen := make(map[string]bool, len(projRes.Projects))
 	out := make([]string, 0, min(len(projRes.Projects), maxProjectOptions))
 	for _, pr := range projRes.Projects {

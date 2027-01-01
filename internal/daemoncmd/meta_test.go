@@ -146,6 +146,9 @@ func TestNewHandlerDeclaresAllMethodMeta(t *testing.T) {
 
 func TestHighRiskMethodMetadata(t *testing.T) {
 	h := newMetaTestHandler(t)
+	if meta, ok := h.rpc.MethodMeta("mobile.mesh"); !ok || meta.Mutating || meta.Public || !reflect.DeepEqual(meta.RequiredScopes, []string{protocol.ScopeChatRead}) {
+		t.Fatalf("mobile.mesh metadata: %+v", meta)
+	}
 
 	// Subscriptions stay open to every authenticated caller; per-event
 	// EventVisibleTo filtering keeps narrow-scope devices limited to their
@@ -157,6 +160,7 @@ func TestHighRiskMethodMetadata(t *testing.T) {
 	}
 
 	localOnly := []string{
+		protocol.MethodMeshGrants, protocol.MethodMeshPrepare, protocol.MethodMeshInstall, protocol.MethodMeshExchange, protocol.MethodMeshStatus,
 		channelmcp.Method,
 		protocol.MethodAgentAutoApprove,
 		protocol.MethodAgentSetPolicies,

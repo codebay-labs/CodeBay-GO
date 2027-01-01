@@ -244,6 +244,13 @@ func (a *App) mirrorHostStatusEpoch(host string, s protocol.HostStatus, epoch *u
 // repaint directly. It reports whether the event was a host event.
 func (a *App) applyHostEvent(ev protocol.Event) bool {
 	switch ev.Type {
+	case protocol.EventHostMesh:
+		var m protocol.MeshHostState
+		if json.Unmarshal(ev.Payload, &m) == nil && m.Host != "" && !a.machineUnavailable(m.Host) {
+			a.setMeshState(m.Host, m.State)
+			a.invalidateMainWindow()
+		}
+		return true
 	case protocol.EventHostStatus:
 		var s protocol.HostStatus
 		if json.Unmarshal(ev.Payload, &s) != nil {
@@ -477,7 +484,9 @@ func (a *App) syncHostStates() {
 		}
 		a.post(func() {
 			for _, s := range out.Hosts {
-				a.applyHostStatusEpoch(s.Host, s, &epoch)
+				if a.applyHostStatusEpoch(s.Host, s, &epoch) && s.Mesh != "" {
+					a.setMeshState(s.Host, s.Mesh)
+				}
 			}
 			a.invalidateMainWindow()
 		})
@@ -488,6 +497,7 @@ func (a *App) syncHostStates() {
 // not an ordinary event-stream reconnect. Retire local UI clients, not remote
 // sessions, processes or the daemon. Old RPC snapshots are epoch-gated.
 func (a *App) resetRemoteHostMirrors() {
+	a.uiSt().meshStates = nil
 	a.remotesMu.Lock()
 	a.remoteEpoch++
 	old := a.remotes

@@ -42,6 +42,9 @@ func (s *Service) filePreview(ctx context.Context, raw json.RawMessage) (any, er
 	if p.EndLine > 0 && p.Line > 0 && p.EndLine < p.Line {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "end_line must not be before line")
 	}
+	if err := s.requireMeshTarget(channelID, p.TopicID, ""); err != nil {
+		return nil, err
+	}
 	ch, err := s.store.GetChannel(channelID)
 	if err != nil {
 		if errors.Is(err, channels.ErrNotFound) {

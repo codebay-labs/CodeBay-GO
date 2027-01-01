@@ -12,6 +12,11 @@ data class SavedSession(
     val routePreference: RoutePreference = RoutePreference.Auto,
     /** Desktop certificate fingerprint retained even when the active route is Tailscale. */
     val desktopFingerprint: String? = null,
+    val workspace: String? = null,
+    val replicas: List<SavedSession> = emptyList(),
+    val outbox: List<DeferredSend> = emptyList(),
+    val nodeId: Long? = null,
+    val directoryVersion: Long = 0L,
 ) {
     fun desktopFingerprintValue(): String? = desktopFingerprint ?: tlsFingerprint
 }
@@ -40,7 +45,7 @@ sealed interface SessionLoadResult {
 /** Strict plaintext payload codec used inside the encrypted session store. */
 object SessionCodec {
     private val keys = setOf(
-        "endpoint", "token", "tls_fingerprint", "routes", "route_preference", "desktop_fingerprint",
+        "endpoint", "token", "tls_fingerprint", "routes", "route_preference", "desktop_fingerprint", "workspace", "replicas", "outbox", "node_id", "directory_version",
     )
 
     private fun kindWire(kind: PairRouteKind): String = when (kind) {
@@ -71,17 +76,26 @@ object SessionCodec {
             fields["route_preference"] = session.routePreference.wire
         }
         session.desktopFingerprint?.let { fields["desktop_fingerprint"] = it }
+        session.nodeId?.let { fields["node_id"] = it }
+        if (session.directoryVersion > 0L) fields["directory_version"] = session.directoryVersion
+        if (session.workspace != null) {
+            fields["workspace"] = session.workspace
+            if (session.outbox.isNotEmpty()) fields["outbox"] = session.outbox.map { it.encode() }
+            fields["replicas"] = session.replicas.map { encode(it) }
+        }
         return Json.stringify(fields)
     }
 
-    fun decode(plain: String): SavedSession? {
+    fun decode(plain: String): SavedSession? = decode(plain, true)
+
+    private fun decode(plain: String, allowMesh: Boolean): SavedSession? {
         val root = try {
             Json.parse(plain)
         } catch (_: Exception) {
             return null
         } as? JValue.Obj ?: return null
         val names = root.fields.map { it.first }
-        if (names.size !in 2..6 || names.toSet().size != names.size) return null
+        if (names.size !in 2..keys.size || names.toSet().size != names.size) return null
         if (!names.all { it in keys } || "endpoint" !in names || "token" !in names) return null
         val endpoint = root.optString("endpoint") ?: return null
         val token = root.optString("token") ?: return null
@@ -118,7 +132,31 @@ object SessionCodec {
         } else {
             null
         }
-        return SavedSession(endpoint, token, fingerprint, routes, preference, desktopFingerprint)
+        val workspace = root.optString("workspace")
+        val replicas = if ("workspace" in names || "replicas" in names) {
+            if (!allowMesh || workspace.isNullOrBlank()) return null
+            val items = (root.get("replicas") as? JValue.Arr)?.items ?: return null
+            if (items.size > 15) return null
+            items.map { decode((it as? JValue.Str)?.value ?: return null, false) ?: return null }
+        } else emptyList()
+        val outbox = if ("outbox" in names) {
+            if (workspace == null) return null
+            val items = runCatching { root.arr("outbox").objs().map(DeferredSend::decode) }.getOrNull() ?: return null
+            if (items.size > 32 || items.map { it.id }.distinct().size != items.size ||
+                items.any { it.id >= 0 || it.route.groupId.isBlank() || it.route.topicId.isBlank() ||
+                    it.key.isBlank() || it.text.isBlank() || it.text.toByteArray().size > 16384 }) return null
+            items
+        } else emptyList()
+        val nodeId = if ("node_id" in names) root.optLong("node_id", -1L).takeIf { it in 1L..255L } ?: return null else null
+        val directoryVersion = root.optLong("directory_version", 0L)
+        if (directoryVersion < 0L || (directoryVersion > 0L && workspace == null)) return null
+        val nodes = listOfNotNull(nodeId) + replicas.mapNotNull { it.nodeId }
+        if (nodes.distinct().size != nodes.size) return null
+        if (replicas.any { it.token == token } || replicas.map { it.token }.distinct().size != replicas.size) return null
+        val endpoints = (routes.map { it.endpoint } + endpoint).distinct() +
+            replicas.flatMap { (it.routes.map { r -> r.endpoint } + it.endpoint).distinct() }
+        if (endpoints.distinct().size != endpoints.size) return null
+        return SavedSession(endpoint, token, fingerprint, routes, preference, desktopFingerprint, workspace, replicas, outbox, nodeId, directoryVersion)
     }
 }
 

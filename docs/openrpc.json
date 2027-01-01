@@ -3666,6 +3666,120 @@
       "x-projection": true
     },
     {
+      "name": "mobile.mesh",
+      "params": [
+        {
+          "name": "group_id",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "properties": {
+            "copies": {
+              "type": "integer"
+            },
+            "directory": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "properties": {
+                      "fingerprint": {
+                        "type": "string"
+                      },
+                      "lan": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "relay": {
+                        "type": "string"
+                      },
+                      "tailscale": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [],
+                    "type": "object"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "directory_version": {
+              "type": "integer"
+            },
+            "managed": {
+              "type": "boolean"
+            },
+            "node": {
+              "type": "integer"
+            },
+            "online": {
+              "type": "integer"
+            },
+            "owner": {
+              "type": "integer"
+            },
+            "progress": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "workspace": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "copies",
+            "directory",
+            "node",
+            "online",
+            "owner",
+            "progress",
+            "workspace"
+          ],
+          "type": "object"
+        }
+      },
+      "x-meta": {
+        "RequiredScopes": [
+          "chat:read"
+        ],
+        "AnyOfScopes": null,
+        "LocalOnly": false,
+        "Public": false,
+        "Mutating": false,
+        "Idempotent": true,
+        "HostRoutable": false,
+        "Declared": true
+      },
+      "x-projection": true
+    },
+    {
       "name": "mobile.messages",
       "params": [
         {

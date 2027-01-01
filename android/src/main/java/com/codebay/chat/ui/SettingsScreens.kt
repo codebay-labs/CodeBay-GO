@@ -315,7 +315,16 @@ fun ConnectionSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
                         )
                     }
                 }
-                IosRow(
+                if (state.route.meshSize > 0) {
+                    val count = state.route.meshSize
+                    val online = state.route.online
+                    val copies = state.route.copies
+                    AppText(
+                        if (offline || copies == 0) Loc.t("设备与同步 · 已配对 $count 个节点", "Sync · $count paired nodes")
+                        else Loc.t("设备与同步 · $online 台在线，$copies 份副本已确认", "Sync · $online online, $copies confirmed copies"),
+                        modifier = Modifier.padding(16.dp), size = 14.sp, color = palette.text,
+                    )
+                } else IosRow(
                     title = Loc.t("线路偏好", "Route preference"),
                     subtitle = routePreferenceLabel(state.routePreference),
                     titleWeight = FontWeight.Bold,

@@ -60,13 +60,13 @@ import (
 )
 
 // Run serves the remote/standalone daemon on socket until SIGINT/SIGTERM and
-// never returns normally. It never starts the Tailscale QR pairing listener.
+// never returns normally. Independent pairing requires an explicit mesh configuration.
 func Run(socket string) {
 	serve(socket, false)
 }
 
 // RunLocal serves the app-managed local daemon on socket until SIGINT/SIGTERM.
-// Only this local daemon can host the Android QR pairing listener on demand.
+// The desktop daemon also supports pairing without mesh configuration.
 func RunLocal(socket string) {
 	serve(socket, true)
 }
@@ -119,26 +119,30 @@ func serve(socket string, localPairing bool) {
 	contextEng := contextengine.New(contextengine.Options{Dir: filepath.Join(paths.DataDir(), "contextengine"), Exe: exe})
 	daemonHandler.contextEngine = contextEng
 	daemonHandler.agents.SetContextEngine(acpservice.NewBuiltinContextEngine(contextEng))
-	if localPairing {
-		backend := daemonHandler.mobileBackend()
-		backend.SelfAvatar = func() string {
-			doc, err := settingsStore.Load()
-			if err != nil {
-				return ""
-			}
-			ui, _ := doc.Values["ui"].(map[string]any)
-			key, _ := ui["channelAvatar"].(string)
-			return key
+	backend := daemonHandler.mobileBackend()
+	backend.MeshProjects = daemonHandler.mesh.projects
+	backend.Mesh = daemonHandler.mesh.mobile
+	backend.SelfAvatar = func() string {
+		doc, err := settingsStore.Load()
+		if err != nil {
+			return ""
 		}
-		daemonHandler.pairing = newPairingController(pairingDeps{
-			sessionFile:      filepath.Join(paths.DataDir(), "phone-pairing.json"),
-			enabled:          true,
-			tailscale:        chatbridge.NewCLITailscale(),
-			backend:          backend,
-			upstreamTimeout:  chatbridge.DefaultUpstreamTimeout,
-			tailscaleTimeout: chatbridge.DefaultTailscaleTimeout,
-		})
-		daemonHandler.pairing.installScopeRevokedHandler(daemonHandler.handleScopeRevoked)
+		ui, _ := doc.Values["ui"].(map[string]any)
+		key, _ := ui["channelAvatar"].(string)
+		return key
+	}
+	daemonHandler.pairing = newPairingController(pairingDeps{
+		sessionFile:      filepath.Join(paths.DataDir(), "phone-pairing.json"),
+		enabled:          localPairing,
+		tailscale:        chatbridge.NewCLITailscale(),
+		backend:          backend,
+		upstreamTimeout:  chatbridge.DefaultUpstreamTimeout,
+		tailscaleTimeout: chatbridge.DefaultTailscaleTimeout,
+	})
+	daemonHandler.pairing.installScopeRevokedHandler(daemonHandler.handleScopeRevoked)
+	if err := daemonHandler.mesh.start(localPairing); err != nil {
+		fmt.Fprintln(os.Stderr, "daemon: mesh:", err)
+		os.Exit(1)
 	}
 	reg.OnAttention = func(info daemon.Info, sig attention.Signal) {
 		daemonHandler.broadcast(protocol.EventSessionAttention, map[string]any{
@@ -202,6 +206,7 @@ func serve(socket string, localPairing bool) {
 	case <-shutdownSignal():
 	case <-stopDaemon:
 	}
+	daemonHandler.mesh.close()
 	if daemonHandler.pairing != nil {
 		daemonHandler.pairing.Shutdown()
 	}
@@ -326,6 +331,7 @@ type handler struct {
 	skillsAPI     *skillsapi.Service
 	cron          *cron.Scheduler
 	power         *power.Guard
+	mesh          *meshManager
 	pairing       *pairingController
 	contextEngine *contextengine.Engine
 	idem          *rpc.IdempotencyStore
@@ -585,8 +591,22 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		}
 		return h.agents.Approve(ctx, params)
 	})
-	h.rpc.RegisterWithMeta(protocol.MethodAgentCancel, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), h.agents.Cancel)
-	h.rpc.RegisterWithMeta(protocol.MethodAgentClose, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), h.agents.Close)
+	h.rpc.RegisterWithMeta(protocol.MethodAgentCancel, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if h.channels != nil {
+			if err := h.channels.RequirePairedChannelOwner(ctx, raw); err != nil {
+				return nil, err
+			}
+		}
+		return h.agents.Cancel(ctx, raw)
+	})
+	h.rpc.RegisterWithMeta(protocol.MethodAgentClose, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if h.channels != nil {
+			if err := h.channels.RequirePairedChannelOwner(ctx, raw); err != nil {
+				return nil, err
+			}
+		}
+		return h.agents.Close(ctx, raw)
+	})
 	h.rpc.RegisterWithMeta(protocol.MethodAgentList, rpc.ScopedMeta(false, true, protocol.ScopeRuntimeRead), h.agents.List)
 	h.rpc.RegisterWithMeta(protocol.MethodAgentSetConfig, rpc.LocalOnlyMeta(true, false), h.agents.SetConfig)
 	h.rpc.RegisterWithMeta(protocol.MethodAgentSetPolicies, rpc.LocalOnlyMeta(true, false), h.agents.SetPolicies)
@@ -640,6 +660,9 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.RegisterWithMeta(protocol.MethodSettingsPatch, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
 		res, err := settingsAPI.Patch(ctx, params)
 		if err == nil {
+			if h.mesh != nil {
+				h.mesh.withdraw(ctx)
+			}
 			syncSettingsSideEffects()
 			broadcastSettings()
 		}
@@ -648,6 +671,9 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 	h.rpc.RegisterWithMeta(protocol.MethodSettingsReplace, rpc.LocalOnlyMeta(true, false), func(ctx context.Context, params json.RawMessage) (any, error) {
 		res, err := settingsAPI.Replace(ctx, params)
 		if err == nil {
+			if h.mesh != nil {
+				h.mesh.withdraw(ctx)
+			}
 			syncSettingsSideEffects()
 			broadcastSettings()
 		}
@@ -807,6 +833,7 @@ func newHandler(reg *daemon.Registry, host *daemon.Host, index *indexdb.Store, p
 		fmt.Fprintln(os.Stderr, "daemon: cron scheduler disabled:", err)
 	}
 	h.registerPairingRPCs()
+	h.registerMesh()
 	h.registerLSPRPCs()
 	h.registerVFSRPCs()
 	for _, m := range chatbridge.MobileProjections {

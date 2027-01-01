@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/policy"
@@ -22,7 +24,9 @@ var ErrNotFound = errors.New("channels: not found")
 // Store persists channels, topics, shared members, per-topic message timelines,
 // per-topic member ACP session state, and reserved external bindings in SQLite.
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	meshNode atomic.Int32
+	meshMu   sync.RWMutex
 }
 
 // Open opens (or creates) the channels SQLite database at path and applies any
@@ -50,7 +54,14 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := migrateTopics(db); err != nil {
+	// A follower may reopen between a channel row and its default topic page.
+	// Legacy migrations must not manufacture new rows in an existing mesh.
+	var meshEnabled bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='mesh_identity')").Scan(&meshEnabled); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateTopics(db, meshEnabled); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -161,7 +172,23 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	store := &Store{db: db}
+	if meshEnabled {
+		var workspace string
+		var node int
+		if err := db.QueryRow("SELECT workspace,node FROM mesh_identity").Scan(&workspace, &node); err != nil {
+			db.Close()
+			return nil, err
+		}
+		// Schema migrations may rebuild a replicated table. Reinstall its
+		// journal triggers before serving any writes, even if the network
+		// configuration is absent or the other nodes are offline.
+		if _, err := store.EnableMesh(workspace, node); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return store, nil
 }
 
 // Keep cancellation atomic with the streaming guard. Recovery uses the last
@@ -178,7 +205,11 @@ const cancelStreamingSQL = `UPDATE channel_messages SET status=?,
 // RecoverInterrupted is called by the desktop process after it owns the
 // workspace. Opening another database handle must not cancel a live turn.
 func (s *Store) RecoverInterrupted(processStart time.Time) error {
-	_, err := s.db.Exec(cancelStreamingSQL+"sender_type=? AND created_at<?",
+	extra := ""
+	if s.meshNode.Load() != 0 {
+		extra = " AND channel_id IN (SELECT channel FROM mesh_owner WHERE node=(SELECT node FROM mesh_identity))"
+	}
+	_, err := s.db.Exec(cancelStreamingSQL+"sender_type=? AND created_at<?"+extra,
 		MessageCancelled, nil, MessageStreaming, SenderMember, processStart.UnixMilli())
 	if err != nil {
 		return fmt.Errorf("channels: recover interrupted messages: %w", err)
@@ -329,7 +360,7 @@ func initSchema(db *sql.DB) error {
 // migrateTopics upgrades pre-topic databases seamlessly: adds topic_id to
 // channel_messages if missing, ensures every channel has a default topic,
 // attaches orphan messages to it, and migrates per-member session cursors.
-func migrateTopics(db *sql.DB) error {
+func migrateTopics(db *sql.DB, meshEnabled bool) error {
 	hasTopicCol, err := tableHasColumn(db, "channel_messages", "topic_id")
 	if err != nil {
 		return err
@@ -343,6 +374,9 @@ func migrateTopics(db *sql.DB) error {
 		return fmt.Errorf("channels: migrate topic index: %w", err)
 	}
 
+	if meshEnabled {
+		return nil
+	}
 	rows, err := db.Query(`SELECT id, created_at, updated_at FROM channels`)
 	if err != nil {
 		return fmt.Errorf("channels: migrate list channels: %w", err)
@@ -502,6 +536,8 @@ func newID(prefix string) string {
 // CreateChannel inserts a new project-scoped channel, any initial members, and
 // a default topic if none were provided.
 func (s *Store) CreateChannel(ch Channel) (Channel, error) {
+	s.meshMu.RLock()
+	defer s.meshMu.RUnlock()
 	ch.Kind = NormalizeChannelKind(ch.Kind)
 	ch.DMProfileID = strings.TrimSpace(ch.DMProfileID)
 	ch.ProjectKey = strings.TrimSpace(ch.ProjectKey)
@@ -512,7 +548,16 @@ func (s *Store) CreateChannel(ch Channel) (Channel, error) {
 	if ch.Name == "" {
 		return Channel{}, errors.New("channels: name is required")
 	}
-	if ch.ID == "" {
+	if node := s.meshNode.Load(); node != 0 {
+		// A caller-chosen immutable identity could be created on two
+		// partitioned nodes, assigning two execution owners. The service
+		// allocates a permanent node namespace; replication imports rows
+		// directly and legacy standalone IDs remain valid unchanged.
+		if ch.ID != "" {
+			return Channel{}, errors.New("mesh channel id must be assigned by the server")
+		}
+		ch.ID = newID(fmt.Sprintf("ch-%02x", node))
+	} else if ch.ID == "" {
 		ch.ID = newID("ch")
 	}
 	if ch.Kind == ChannelDM {
@@ -1019,11 +1064,18 @@ func (s *Store) DeleteTopic(topicID string) (channelID string, err error) {
 	if err != nil {
 		return "", err
 	}
-	_, _ = s.db.Exec(`DELETE FROM channel_messages WHERE topic_id=?`, topicID)
-	if _, err := s.db.Exec(`DELETE FROM channel_topics WHERE id=?`, topicID); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM channel_messages WHERE topic_id=?`, topicID); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`DELETE FROM channel_topics WHERE id=?`, topicID); err != nil {
 		return "", fmt.Errorf("channels: delete topic: %w", err)
 	}
-	return t.ChannelID, nil
+	return t.ChannelID, tx.Commit()
 }
 
 // GetTopic loads one topic by ID.
@@ -1969,6 +2021,8 @@ func (s *Store) ensureHandleUnique(channelID, handle, ignoreMemberID string) err
 // AppendMessage inserts a new message into a topic timeline and returns it
 // populated with its assigned ID.
 func (s *Store) AppendMessage(msg Message) (Message, error) {
+	s.meshMu.RLock()
+	defer s.meshMu.RUnlock()
 	if msg.ChannelID == "" {
 		return Message{}, errors.New("channels: message channel_id is required")
 	}
@@ -1992,12 +2046,28 @@ func (s *Store) AppendMessage(msg Message) (Message, error) {
 	toolsJSON, _ := json.Marshal(msg.Tools)
 	imagesJSON, _ := json.Marshal(msg.Images)
 
-	res, err := s.db.Exec(
-		`INSERT INTO channel_messages(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Message{}, err
+	}
+	defer tx.Rollback()
+	if s.meshNode.Load() != 0 {
+		// Older databases lack a topic FK on messages. Validate inside the
+		// writer transaction so a replicated topic deletion cannot race this.
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM channel_topics WHERE id=? AND channel_id=?)", msg.TopicID, msg.ChannelID).Scan(&exists); err != nil {
+			return Message{}, err
+		}
+		if !exists {
+			return Message{}, ErrNotFound
+		}
+	}
+	res, err := tx.Exec(
+		`INSERT INTO channel_messages(id,
 			channel_id, topic_id, sender_type, sender_id, sender_name, sender_handle,
 			sender_kind, sender_remote, source, text, mentions_json, tools_json, images_json,
 			status, error, hop, created_at, trigger_id
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES(`+s.messageIDExpr()+`,?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ChannelID, msg.TopicID, string(msg.SenderType), msg.SenderID, msg.SenderName, msg.SenderHandle,
 		msg.SenderKind, msg.SenderRemote, msg.Source, msg.Text, string(mentionsJSON), string(toolsJSON), string(imagesJSON),
 		string(msg.Status), msg.Error, msg.Hop, msg.CreatedAt.UnixMilli(), msg.TriggerID,
@@ -2011,17 +2081,26 @@ func (s *Store) AppendMessage(msg Message) (Message, error) {
 	}
 	msg.ID = id
 	ts := msg.CreatedAt.UnixMilli()
-	_, _ = s.db.Exec(`UPDATE channel_topics SET updated_at=? WHERE id=?`, ts, msg.TopicID)
-	_, _ = s.db.Exec(`UPDATE channels SET updated_at=? WHERE id=?`, ts, msg.ChannelID)
+	if _, err = tx.Exec(`UPDATE channel_topics SET updated_at=? WHERE id=?`, ts, msg.TopicID); err != nil {
+		return Message{}, err
+	}
+	if _, err = tx.Exec(`UPDATE channels SET updated_at=? WHERE id=?`, ts, msg.ChannelID); err != nil {
+		return Message{}, err
+	}
 	// A fresh message in a DM or a group's main topic un-hides the channel in
 	// the "All" list; standalone sub-topics must not restore the group row.
 	if msg.SenderType != SenderSystem && msg.Source != "channel_mcp" && string(msg.Status) != "archived" {
-		_, _ = s.db.Exec(
+		if _, err = tx.Exec(
 			`UPDATE channels SET hidden_in_all=0
 			 WHERE id=? AND hidden_in_all!=0
 			   AND (kind='dm' OR EXISTS(SELECT 1 FROM channel_topics WHERE id=? AND is_main=1))`,
 			msg.ChannelID, msg.TopicID,
-		)
+		); err != nil {
+			return Message{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return Message{}, err
 	}
 	return msg, nil
 }
@@ -2173,12 +2252,21 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 // ClearTopicMessages deletes all messages in topicID and resets every member's
 // session/cursor for that topic.
 func (s *Store) ClearTopicMessages(topicID string) error {
-	if _, err := s.db.Exec(`DELETE FROM channel_messages WHERE topic_id=?`, topicID); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM channel_messages WHERE topic_id=?`, topicID); err != nil {
 		return fmt.Errorf("channels: clear topic messages: %w", err)
 	}
-	_, _ = s.db.Exec(`UPDATE channel_topics SET next_hint='' WHERE id=?`, topicID)
-	_, err := s.db.Exec(`DELETE FROM channel_topic_member_state WHERE topic_id=?`, topicID)
-	return err
+	if _, err := tx.Exec(`UPDATE channel_topics SET next_hint='' WHERE id=?`, topicID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM channel_topic_member_state WHERE topic_id=?`, topicID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ListExternalBindings returns reserved external IM bindings for a channel.

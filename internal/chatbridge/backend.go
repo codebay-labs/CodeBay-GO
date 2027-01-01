@@ -81,12 +81,14 @@ func idempotencyKeyFromContext(ctx context.Context) string {
 // IPCBackend talks to the desktop daemon either over its local unix socket or
 // through an in-process dispatch callback.
 type IPCBackend struct {
-	V2         RPCDoFunc
-	Wake       func() <-chan struct{}
-	SelfAvatar func() string
-	Socket     string
-	Dispatch   RPCDoFunc
-	Timeout    time.Duration
+	MeshProjects func() ([]string, error)
+	Mesh         func(string) (MeshStatus, error)
+	V2           RPCDoFunc
+	Wake         func() <-chan struct{}
+	SelfAvatar   func() string
+	Socket       string
+	Dispatch     RPCDoFunc
+	Timeout      time.Duration
 }
 
 // NewIPCBackend builds a backend with a per-call deadline.

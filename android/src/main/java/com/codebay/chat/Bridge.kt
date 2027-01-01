@@ -489,6 +489,7 @@ class Bridge private constructor(
                 checkedId(args, "member_id")
                 request("dm", linkedMapOf("group_id" to group, "member_id" to member))
             }
+            "mesh" -> request(if (args.containsKey("group_id")) "mesh?group_id=" + checkedId(args, "group_id") else "mesh")
             "inbox" -> request("inbox")
             "groups" -> request("groups")
             "direct" -> request("direct")

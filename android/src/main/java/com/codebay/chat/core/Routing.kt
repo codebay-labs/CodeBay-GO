@@ -20,7 +20,7 @@ enum class RoutePreference(val wire: String) {
 }
 
 /** reason is a stable code localized by the UI. */
-data class RouteStatus(val mode: RouteMode = RouteMode.None, val reason: String = "")
+data class RouteStatus(val mode: RouteMode = RouteMode.None, val reason: String = "", val meshSize: Int = 0, val meshAddress: String = "", val online: Int = 0, val copies: Int = 0)
 
 data class DirectInfo(
     val id: String,

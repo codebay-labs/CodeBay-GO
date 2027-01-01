@@ -112,6 +112,8 @@ class ChatViewModel internal constructor(
     private var routePreference = RoutePreference.Auto
     private var desktopFingerprint: String? = null
     private var generation = 0
+    private var outbox: MeshOutbox? = null
+    private var draining: Job? = null
     private var previewSeq = 0L
     private var highlightJob: Job? = null
     private var refreshJob: Job? = null
@@ -168,7 +170,7 @@ class ChatViewModel internal constructor(
         postMain {
             val previous = state.route
             if (previous == status) return@postMain
-            state = state.copy(route = status)
+            state = state.copy(route = status, computer = status.meshAddress.ifEmpty { state.computer })
             when (
                 DirectDiscoveryPolicy.afterRouteChange(
                     previous.mode,
@@ -220,6 +222,59 @@ class ChatViewModel internal constructor(
         restartPollLoop()
     }
 
+    private fun loadMeshProgress(key: String): Map<String, Long> = runCatching {
+        val raw = Json.parse(prefs.getString(key, "{}") ?: "{}") as JValue.Obj
+        raw.fields.associate { it.first to raw.long(it.first) }
+    }.getOrDefault(emptyMap())
+
+    private suspend fun persistMeshProgress(key: String, value: Map<String, Long>): Map<String, Long> =
+        withContext(ioDispatcher) {
+            synchronized(prefs) {
+                val merged = loadMeshProgress(key).toMutableMap()
+                value.forEach { (node, seq) -> merged[node] = maxOf(merged[node] ?: 0, seq) }
+                check(prefs.edit().putString(key, Json.stringify(merged)).commit())
+                merged
+            }
+        }
+
+    private var directoryJob: Job? = null
+    private var directoryCheckedAt = 0L
+
+    private fun discoverMesh() {
+        if (state.unpairing || !state.active || !foreground ||
+            directoryJob?.isActive == true || draining?.isActive == true || state.sending.isNotEmpty()) return
+        val root = bridge ?: return
+        val epoch = generation
+        val token = root.credential().second
+        val now = System.currentTimeMillis()
+        if (now - directoryCheckedAt < 3000L) return
+        directoryCheckedAt = now
+        directoryJob = viewModelScope.launch {
+            val saved = withContext(ioDispatcher) { sessions.load() } ?: return@launch
+            val status = runCatching { repository.meshDirectory(saved) }.getOrNull() ?: return@launch
+            if (epoch != generation || state.unpairing || state.sending.isNotEmpty() || draining?.isActive == true) return@launch
+            if (epoch != generation || state.unpairing || saved.token != token) return@launch
+            val next = runCatching { MeshDirectory.merge(saved, status) }.getOrNull() ?: return@launch
+            val parsed = runCatching { MeshVersion.parse(status) }.getOrNull() ?: return@launch
+            if (draining?.isActive == true || state.sending.isNotEmpty()) return@launch
+            val progressKey = "mesh-progress-" + next.workspace
+            val progress = runCatching { persistMeshProgress(progressKey, parsed.progress) }.getOrNull() ?: return@launch
+            if (epoch != generation || state.unpairing || state.sending.isNotEmpty() || draining?.isActive == true) return@launch
+            // Compare the encrypted snapshot before replacing it; never overwrite a concurrent outbox update.
+            if (!synchronized(sessions) { sessions.load() == saved && sessions.saveSession(next) }) return@launch
+            stopPairedDiscovery()
+            outbox = MeshOutbox(sessions, next)
+            cacheEndpoint = "mesh-${next.workspace}"
+            persistCache()
+            routePreference = RoutePreference.Auto
+            repository.updatePairing(root, savedRoutes, routePreference, desktopFingerprint, next, progress) {
+                persistMeshProgress(progressKey, it)
+            }
+            state = state.copy(route = repository.routeStatus(), routePreference = routePreference)
+            refresh(interruptStale = true)
+        }
+    }
+
     private fun restartPollLoop() {
         pollLoopJob?.cancel()
         pollLoopJob = viewModelScope.launch {
@@ -227,7 +282,11 @@ class ChatViewModel internal constructor(
                 if (transport === BridgeTransport) {
                     // A disconnected route needs a fresh snapshot to reopen the subscription.
                     delay(15000)
-                    if (state.active && !repository.connected() && (foreground || shouldBackgroundSync())) {
+                    discoverMesh()
+                    if (state.active && !state.unpairing && foreground && state.route.meshSize > 0) {
+                        drainOutbox()
+                        refresh()
+                    } else if (state.active && !repository.connected() && (foreground || shouldBackgroundSync())) {
                         triggerImmediateSync(interruptStale = false)
                     }
                     if (!foreground) updateBackgroundKeepAlive()
@@ -272,12 +331,21 @@ class ChatViewModel internal constructor(
 
     private fun applyRestored(saved: SavedSession, restored: Bridge, routes: List<PairRoute>) {
         bridge = restored
+        outbox = if (saved.workspace != null) MeshOutbox(sessions, saved) else null
+        if (saved.outbox.isNotEmpty()) {
+            localMessageSeq = minOf(localMessageSeq, saved.outbox.minOf { it.id })
+            state = state.copy(pendingMessages = saved.outbox.groupBy({ it.key }, { it.message() }))
+        }
         savedRoutes = routes
         routePreference = saved.routePreference
         desktopFingerprint = saved.desktopFingerprintValue()
-        repository.updatePairing(restored, routes, saved.routePreference, desktopFingerprint)
-        cacheEndpoint = restored.address
-        restoreCache(restored.address)
+        val progressKey = "mesh-progress-" + saved.workspace
+        val floor = if (saved.workspace == null) emptyMap() else loadMeshProgress(progressKey)
+        repository.updatePairing(restored, routes, saved.routePreference, desktopFingerprint, saved, floor) {
+            persistMeshProgress(progressKey, it)
+        }
+        cacheEndpoint = saved.workspace?.let { "mesh-$it" } ?: restored.address
+        restoreCache(cacheEndpoint)
         prefs.edit().putBoolean("pairedBefore", true).apply()
         state = state.copy(
             screen = Screen.Home,
@@ -485,6 +553,10 @@ class ChatViewModel internal constructor(
     private fun resetSession(screen: Screen) {
         generation++
         bridge = null
+        directoryJob?.cancel()
+        directoryCheckedAt = 0L
+        draining?.cancel()
+        outbox = null
         repository.clearPairing()
         stopPairedDiscovery()
         lan?.stop()
@@ -622,6 +694,7 @@ class ChatViewModel internal constructor(
     }
 
     private fun startPairedDiscovery() {
+        if (repository.routeStatus().meshSize > 0) return
         if (!foreground) return
         val current = bridge ?: return
         val activeAddress = repository.currentAddress().ifEmpty { current.address }
@@ -849,9 +922,70 @@ class ChatViewModel internal constructor(
         if (!guardUnauthorized()) openScreen(Screen.AppSettings)
     }
 
+    private fun submitMesh(link: String, pasted: Boolean) {
+        if (state.manualRelayBusy) return
+        val epoch = generation
+        state = if (pasted) state.copy(manualRelayBusy = true, manualRelayError = "")
+        else state.copy(screen = Screen.Pairing, overlay = Overlay.None)
+        viewModelScope.launch {
+            val observed = mutableMapOf<String, Long>()
+            val paired = withContext(ioDispatcher) {
+                val opened = mutableListOf<Bridge>()
+                try {
+                    val ids = mutableSetOf<Long>()
+                    var workspace: String? = null
+                    val nodes = meshInvites(link).map { payload ->
+                        val invite = Bridge.parseInvite(payload)
+                        val client = pairing.pairQr(payload, null)
+                        opened.add(client)
+                        val status = MeshVersion.parse(transport.call(client, "mesh", emptyMap()))
+                        require(ids.add(status.node))
+                        require(workspace == null || workspace == status.workspace)
+                        workspace = status.workspace
+                        for ((node, seq) in status.progress) observed[node] = maxOf(observed[node] ?: 0, seq)
+                        SavedSession(
+                            client.address, client.credential().second, client.fingerprint(),
+                            invite.routes, desktopFingerprint = invite.fingerprint, nodeId = status.node,
+                        )
+                    }
+                    nodes.first().copy(workspace = workspace, replicas = nodes.drop(1)) to opened
+                } catch (failure: Exception) {
+                    for (client in opened) runCatching { transport.call(client, "unpair", emptyMap()) }
+                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    null
+                } finally {
+                    opened.forEach { it.rpc.disconnect() }
+                }
+            }
+            val progressSaved = paired != null && runCatching { persistMeshProgress("mesh-progress-" + paired.first.workspace, observed) }.isSuccess
+            val stale = generation != epoch || state.screen != if (pasted) Screen.ManualRelay else Screen.Pairing
+            if (stale || paired == null || !progressSaved || !sessions.saveSession(paired.first)) {
+                paired?.second?.let { clients ->
+                    viewModelScope.launch(ioDispatcher) {
+                        clients.forEach { runCatching { transport.call(it, "unpair", emptyMap()) } }
+                    }
+                }
+                if (stale) return@launch
+                val message = Loc.t("组网配对失败，请检查各节点并重新生成邀请", "Check all nodes and generate a new mesh invitation.")
+                if (pasted) state = state.copy(manualRelayBusy = false, manualRelayError = message)
+                else {
+                    state = state.copy(screen = Screen.Failed)
+                    toast(message)
+                }
+                return@launch
+            }
+            resetSession(Screen.Home)
+            cachedInboxRaw = null
+            cachedPageRaw.clear()
+            state = state.copy(manualRelayBusy = false, manualRelayError = "", pages = emptyMap())
+            applyRestored(paired.first, paired.second.first(), routesForSaved(paired.first))
+        }
+    }
+
     fun submitQr(qr: String) {
         val pasted = state.screen == Screen.ManualRelay
         if (state.screen != Screen.Scan && !pasted) return
+        if (qr.startsWith("codebay://mesh#")) return submitMesh(qr, pasted)
         val invite = runCatching { Bridge.parseInvite(qr) }.getOrNull()
         if (pasted && (invite == null || !qr.startsWith("codebay://pair#"))) {
             state = state.copy(manualRelayError = Loc.t("请粘贴电脑端复制的完整配对链接", "Paste the complete pairing link from your computer"))
@@ -899,6 +1033,7 @@ class ChatViewModel internal constructor(
 
     /** Switches the phone's transport preference without re-pairing or losing auth. */
     fun setRoutePreference(preference: RoutePreference) {
+        if (repository.routeStatus().meshSize > 0) return
         val current = bridge ?: return
         val routes = savedRoutes
         val credential = current.credential()
@@ -954,6 +1089,10 @@ class ChatViewModel internal constructor(
                 creating = false
                 stopPairedDiscovery()
                 bridge = paired
+                directoryJob?.cancel()
+                directoryCheckedAt = 0L
+                draining?.cancel()
+                outbox = null
                 savedRoutes = adoptedRoutes
                 routePreference = preference
                 this.desktopFingerprint = desktop
@@ -1314,6 +1453,8 @@ class ChatViewModel internal constructor(
                 if (state.inboxLoaded && pageFingerprint() != fingerprint) return@launch
                 if (state.inboxLoaded && !state.showInboxRefresh && state.variant == Variant.Normal && focusedInputs.isNotEmpty()) return@launch
                 applyIndex(inbox)
+                discoverMesh()
+                drainOutbox()
                 if (gen != generation || refreshSeq != seq) return@launch
                 if (load.raw != null && load.raw != cachedInboxRaw) {
                     cachedInboxRaw = load.raw
@@ -1925,6 +2066,41 @@ class ChatViewModel internal constructor(
         messageLoadJobs[key] = job
     }
 
+    private fun drainOutbox() {
+        val queue = outbox ?: return
+        if (!foreground || state.unpairing || draining?.isActive == true || queue.entries.isEmpty()) return
+        val epoch = generation
+        draining = viewModelScope.launch {
+            for (item in queue.entries) {
+                if (epoch != generation || !foreground || state.unpairing) break
+                if (item.claimed) continue
+                // A queued send keeps the original destination even before the inbox has loaded.
+                // Never send if the same local conversation key now resolves to another route.
+                val currentRoute = state.routes[item.key]
+                if (currentRoute != null && currentRoute != item.route) continue
+                if (!withContext(ioDispatcher) { queue.claim(item) } || generation != epoch) break
+                val status = try {
+                    repository.send(item.route, item.text, emptyList(), item.reply)
+                    if (withContext(ioDispatcher) { queue.remove(item) }) "sent" else "unconfirmed"
+                } catch (_: OwnerUnavailable) {
+                    withContext(ioDispatcher) { queue.release(item) }
+                    break
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    "unconfirmed"
+                }
+                if (epoch != generation) break
+                val remaining = state.pendingMessages[item.key].orEmpty().map {
+                    if (it.id == item.id) it.copy(status = status) else it
+                }
+                state = state.copy(pendingMessages = state.pendingMessages + (item.key to remaining))
+                if (status == "unconfirmed") break
+                if (ChatHelpers.currentChatKey(state) == item.key) loadMessages(false, true)
+            }
+        }
+    }
+
     fun sendMessage() {
         val key = ChatHelpers.currentChatKey(state)
         val route = state.routes[key]
@@ -1978,10 +2154,37 @@ class ChatViewModel internal constructor(
                 },
             )
         }
+        val meshQueue = outbox
+        val entry = DeferredSend(localId, key, route, text, quote?.id ?: 0L, pending.createdAt)
         viewModelScope.launch {
+            var claimed = false
+            fun markUnconfirmed() {
+                state = state.copy(
+                    pendingMessages = state.pendingMessages + (key to state.pendingMessages[key].orEmpty().map {
+                        if (it.id == localId) it.copy(status = "unconfirmed") else it
+                    }),
+                    failedKey = key,
+                )
+            }
             try {
+                if (outbox?.entries?.any { it.key == key && !it.claimed } == true) throw OwnerUnavailable()
+                if (meshQueue != null && images.isEmpty()) {
+                    // A crash after dispatch must leave a durable, never-auto-replayed record.
+                    claimed = withContext(ioDispatcher) { meshQueue.enqueue(entry.copy(claimed = true)) }
+                    if (generation != gen) return@launch
+                    if (!claimed) {
+                        restoreDraft()
+                        toast(Loc.t("发送队列不可用，草稿已保留", "Send queue unavailable. Draft kept."))
+                        return@launch
+                    }
+                }
                 repository.send(route, text, images, quote?.id ?: 0L)
+                val committed = !claimed || withContext(ioDispatcher) { meshQueue!!.remove(entry) }
                 if (gen != generation) return@launch
+                if (!committed) {
+                    markUnconfirmed()
+                    return@launch
+                }
                 val pendingSent = state.pendingMessages[key].orEmpty().map {
                     if (it.id == localId) it.copy(status = "sent") else it
                 }
@@ -1994,9 +2197,23 @@ class ChatViewModel internal constructor(
                     markChannelVisible(route.groupId)
                 }
                 if (ChatHelpers.currentChatKey(state) == key) loadMessages(false, true)
+            } catch (_: OwnerUnavailable) {
+                if (gen != generation) return@launch
+                val saved = images.isEmpty() && meshQueue != null && withContext(ioDispatcher) {
+                    if (claimed) meshQueue.release(entry) else meshQueue.enqueue(entry)
+                }
+                if (gen != generation) return@launch
+                if (saved) {
+                    val updated = state.pendingMessages[key].orEmpty().map { if (it.id == localId) entry.message() else it }
+                    state = state.copy(pendingMessages = state.pendingMessages + (key to updated))
+                    toast(Loc.t("已保存，执行节点上线后自动发送", "Saved. Will send when the execution node reconnects."))
+                } else {
+                    if (claimed) markUnconfirmed() else restoreDraft()
+                    toast(Loc.t("执行节点离线，消息未发送", "Execution node offline. Message not sent."))
+                }
             } catch (_: RouteWriteUncertainException) {
                 if (gen == generation) {
-                    restoreDraft()
+                    if (meshQueue == null) restoreDraft() else markUnconfirmed()
                     state = state.copy(failedKey = key)
                     toast(
                         Loc.t(
@@ -2005,23 +2222,26 @@ class ChatViewModel internal constructor(
                         ),
                     )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (failure: HttpFailure) {
                 if (gen != generation) return@launch
+                if (claimed && failure.status in listOf(401, 403)) withContext(ioDispatcher) { meshQueue!!.remove(entry) }
                 if (failure.status == 401) {
                     if (gen == generation) restoreDraft()
                     handleUnauthorized(ChatHelpers.showingMessages(state))
                     return@launch
                 }
                 if (gen == generation) {
-                    restoreDraft()
+                    if (meshQueue != null && failure.status !in listOf(401, 403)) markUnconfirmed() else restoreDraft()
                     state = state.copy(failedKey = key)
-                    toast(Loc.t("发送未确认，草稿已保留", "Send unconfirmed. Draft kept."))
+                    toast(Loc.t("发送未确认，请检查会话", "Send unconfirmed. Check the conversation."))
                 }
             } catch (_: Exception) {
                 if (gen == generation) {
-                    restoreDraft()
+                    if (meshQueue != null) markUnconfirmed() else restoreDraft()
                     state = state.copy(failedKey = key)
-                    toast(Loc.t("发送未确认，草稿已保留", "Send unconfirmed. Draft kept."))
+                    toast(Loc.t("发送未确认，请检查会话", "Send unconfirmed. Check the conversation."))
                 }
             } finally {
                 if (gen == generation) {
@@ -2031,11 +2251,29 @@ class ChatViewModel internal constructor(
         }
     }
 
+    fun dismissUnconfirmedSend(key: String, id: Long) {
+        if (state.pendingMessages[key].orEmpty().none { it.id == id && it.status == "unconfirmed" }) return
+        val epoch = generation
+        val queue = outbox
+        val item = queue?.entries?.find { it.id == id && it.key == key }
+        viewModelScope.launch {
+            if (item != null && !withContext(ioDispatcher) { queue.remove(item) }) return@launch
+            if (epoch != generation) return@launch
+            val left = state.pendingMessages[key].orEmpty().filterNot { it.id == id }
+            state = state.copy(pendingMessages = state.pendingMessages + (key to left),
+                failedKey = if (state.failedKey == key && left.none { it.status == "unconfirmed" }) "" else state.failedKey)
+        }
+    }
+
     private fun reconcilePending(pending: List<MessageDto>, server: List<MessageDto>): List<MessageDto> {
         if (pending.isEmpty()) return pending
         val available = server.filter { it.kind == "user" }.toMutableList()
         val remaining = mutableListOf<MessageDto>()
         for (item in pending) {
+            if (item.status == "deferred" || item.status == "unconfirmed") {
+                remaining += item
+                continue
+            }
             val match = available.indexOfFirst { message ->
                 message.text == item.text &&
                     message.images.size == item.images.size &&

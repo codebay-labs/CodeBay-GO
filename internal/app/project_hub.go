@@ -432,6 +432,9 @@ func (a *App) removeMachine(host string) error {
 	if err := a.saveSetting([]string{machineNamesKey}, map[string]any{host: nil}); err != nil {
 		return err
 	}
+	if err := a.saveMachineMesh(host, "", false); err != nil {
+		return err
+	}
 	a.detachMachine(host, false)
 	a.reconcileActiveProject()
 	if a.uiSt().machineHost == host {
@@ -449,6 +452,7 @@ func (a *App) openAddMachineDialog() {
 	st.machineNameDraft = ""
 	st.machineDraft = ""
 	st.machineEnabledDraft = true
+	st.machineMeshDraft = true
 	st.machineError = ""
 	st.machineOpen = true
 }
@@ -459,6 +463,7 @@ func (a *App) openEditMachineDialog(host string) {
 	st.machineNameDraft = a.machineNames()[host]
 	st.machineDraft = host
 	st.machineEnabledDraft = !a.isMachineDisabled(host)
+	st.machineMeshDraft = a.meshRequested(host)
 	st.machineError = ""
 	st.machineOpen = true
 }
@@ -628,11 +633,19 @@ func (a *App) machineDialog() {
 						st.machineError = err.Error()
 						return
 					}
+					if err := a.saveMachineMesh(st.machineEditHost, strings.TrimSpace(st.machineDraft), st.machineMeshDraft); err != nil {
+						st.machineError = err.Error()
+						return
+					}
 					st.machineError = ""
 					st.machineOpen = false
 					return
 				}
 				if err := a.addMachine(st.machineDraft); err != nil {
+					st.machineError = err.Error()
+					return
+				}
+				if err := a.saveMachineMesh("", st.machineHost, st.machineMeshDraft); err != nil {
 					st.machineError = err.Error()
 					return
 				}
@@ -668,6 +681,13 @@ func (a *App) machineDialog() {
 				nameInput.OnSubmit(submit)
 			})
 
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					ui.Text(t("加入工作空间组网", "Join workspace mesh")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(a.palette.Ink))
+					ui.Text(t("仅限可信服务器。自动同步会话、附件、成员设置与手机授权，共享已配置的中继密钥，并在支持时启用用户级自启动。", "Trusted servers only. Sync chats, attachments, member settings and phone access, share the configured relay key and enable user autostart where supported.")).Style(style.FontSize(actionFont), style.TextColor(a.palette.Muted), style.Wrap(true))
+				})
+				a.switchControl(&st.machineMeshDraft)
+			})
 			if editing {
 				ui.Text(t("修改 SSH 目标会自动更新这台机器下所有项目的连接地址。", "Changing the SSH destination updates all projects under this machine.")).Style(style.FontSize(12), style.TextColor(a.palette.Muted))
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
@@ -729,6 +749,7 @@ func (a *App) projectHub(width func() float32) {
 			_, step, progressing := a.remoteProgressFor(m.host)
 			fmt.Fprintf(&remote, "%s|%s|%t|%t|%s|%t|%s|%t|%t;", m.host, a.machineDisplayName(m.host), a.isMachineDisabled(m.host), busy, failure, a.remoteBackendFor(m.host) != nil, step, progressing, a.remotePasswordPrompt(m.host))
 		}
+		fmt.Fprintf(&remote, "mesh=%t/%s", a.meshRequested(st.machineHost), st.meshStates[st.machineHost])
 		return hubKey{width(), st.machineHost, st.machineEditHost, st.machineOpen, st.projectGuideOpen, len(a.projectList), len(a.sessions), len(a.machines()), remote.String()}
 	}
 	watchUI(read, func(k hubKey) { a.projectHubBody(k.width) })
@@ -811,6 +832,9 @@ func (a *App) projectHubBody(width float32) {
 		ui.ScrollView().TrackScroll(a.scrollState("projects:"+g.host)).Key("projects:"+g.host).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(16), style.Gap(10)).Children(func() {
 			if g.host != "" && (disabled || a.remoteBackendFor(g.host) == nil || len(g.items) == 0) {
 				a.machineConnectionRow(g)
+			}
+			if g.host != "" && a.meshRequested(g.host) && !disabled {
+				ui.Text(meshStateText(st.meshStates[g.host])).Style(style.FontSize(metaFont), style.TextColor(p.Muted), style.Wrap(true))
 			}
 			if len(g.items) > 0 {
 				ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
@@ -962,4 +986,58 @@ func (a *App) machineRecent(items []projects.Project) ([]projectRecent, map[stri
 		}
 	}
 	return rows, latest
+}
+
+func (a *App) meshRequested(host string) bool {
+	return slices.Contains(settingsStringList(a.settingsValues, protocol.SettingMeshHosts), host)
+}
+func (a *App) saveMachineMesh(old, host string, on bool) error {
+	list := slices.Clone(settingsStringList(a.settingsValues, protocol.SettingMeshHosts))
+	if old == host && slices.Contains(list, host) == on {
+		return nil
+	}
+	list = slices.DeleteFunc(list, func(v string) bool { return v == old || v == host })
+	if on && host != "" {
+		list = append(list, host)
+	}
+	if err := a.saveSetting([]string{protocol.SettingMeshHosts}, stringListValue(list)); err != nil {
+		return err
+	}
+	delete(a.uiSt().meshStates, old)
+	return nil
+}
+func (a *App) setMeshState(host, state string) {
+	st := a.uiSt()
+	if st.meshStates == nil {
+		st.meshStates = map[string]string{}
+	}
+	st.meshStates[host] = state
+}
+func meshStateText(state string) string {
+	switch state {
+	case "ready":
+		return t("已加入组网 · 手机可自动连接", "Mesh joined · Automatic phone access available")
+	case "ssh_only":
+		return t("仅 SSH 连通 · 桌面离线后无法确认同步", "SSH only · Sync unavailable with desktop offline")
+	case "mesh_route_unconfirmed":
+		return t("组网线路待确认 · 正在检测服务器间同步", "Mesh route unconfirmed · Checking peer sync")
+	case "service_unconfirmed":
+		return t("组网已连接 · 远端后台自启动未确认", "Mesh connected · Remote autostart unconfirmed")
+	case "detach_pending":
+		return t("已移出组网 · 等待远端确认撤销", "Removed from mesh · Awaiting remote revocation")
+	case "replicating":
+		return t("组网同步中 · 正在补齐历史", "Mesh sync · Catching up on history")
+	case "syncing":
+		return t("已加入组网 · 等待手机配对或可用线路", "Mesh joined · Waiting for phone pairing or a route")
+	case "joining":
+		return t("正在通过 SSH 加入组网…", "Joining mesh over SSH…")
+	case "conflict":
+		return t("无法入网 · 服务器已有消息或属于其他工作空间，原数据已保留", "Cannot join · Existing history or another workspace detected. Data preserved.")
+	case "failed":
+		return t("组网未完成 · 正在重试，请确认远端后台已更新", "Mesh incomplete · Retrying. Check the remote daemon version.")
+	case "phone_failed":
+		return t("手机授权未同步 · 请检查配对名额和网络", "Phone access pending · Check device capacity and connectivity")
+	default:
+		return t("组网等待 SSH 连接", "Mesh waiting for SSH")
+	}
 }

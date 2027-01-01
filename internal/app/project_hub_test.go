@@ -311,6 +311,9 @@ func TestMachineDialogSSHConfigChips(tst *testing.T) {
 		tst.Fatalf("open add machine dialog: %v; texts=%v", err, tt.Texts())
 	}
 	tt.Frame()
+	if !a.uiSt().machineMeshDraft || !tt.HasExactText(t("加入工作空间组网", "Join workspace mesh")) {
+		tst.Fatal("missing mesh enrollment option")
+	}
 	if !a.uiSt().machineOpen {
 		tst.Fatal("add machine dialog did not open")
 	}

@@ -162,6 +162,7 @@ type HostAuth struct {
 // daemon. Tunnel is the local unix socket path that proxies raw IPC frames to
 // the daemon on that host once the link is ready.
 type HostStatus struct {
+	Mesh         string              `json:"mesh,omitempty"`
 	Host         string              `json:"host"`
 	Known        bool                `json:"known,omitempty"`
 	Disabled     bool                `json:"disabled,omitempty"`

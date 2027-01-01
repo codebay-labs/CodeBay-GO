@@ -763,7 +763,7 @@ func newPairingHTTPServer(handler http.Handler, upstreamTimeout time.Duration) *
 // return an empty snapshot.
 func (h *handler) registerPairingRPCs() {
 	h.rpc.RegisterWithMeta(protocol.MethodChatPairResume, rpc.LocalOnlyMeta(true, false), func(context.Context, json.RawMessage) (any, error) {
-		if h.pairing == nil || !h.pairing.enabled {
+		if h.pairing == nil || !h.pairing.available() {
 			return nil, pairingUnavailableError()
 		}
 		h.pairing.Resume()
@@ -968,7 +968,7 @@ func (g pairingRPCGuard) Handle(from string, f ipc.Frame) ([]ipc.Frame, error) {
 			Method string          `json:"method"`
 		}
 		if err := json.Unmarshal(f.Payload, &req); err == nil {
-			if _, ok := pairingRPCMethods[req.Method]; ok {
+			if _, ok := pairingRPCMethods[req.Method]; ok || strings.HasPrefix(req.Method, "mesh.") {
 				payload := protocol.EncodeResponse(req.ID, nil, pairingTransportError())
 				return []ipc.Frame{{Type: ipc.TypeRPC, Payload: payload}}, nil
 			}
@@ -1000,4 +1000,10 @@ func restrictPairingRPCs(h ipc.Handler) ipc.Handler {
 		return pairingRPCGuardConnector{pairingRPCGuard: guard, open: connector.Open}
 	}
 	return guard
+}
+
+func (c *pairingController) available() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.enabled && !c.closed
 }

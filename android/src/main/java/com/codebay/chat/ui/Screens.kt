@@ -1731,7 +1731,7 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
                 )
             }
             RelayTextField(
-                label = Loc.t("配对链接", "Pairing link"),
+                label = Loc.t("配对链接或组网邀请", "Pairing link or mesh invitation"),
                 value = link,
                 placeholder = "codebay://pair#…",
                 tag = "pairing-link",
@@ -1740,7 +1740,7 @@ fun ManualRelayScreen(state: ChatUiState, vm: ChatViewModel) {
                     vm.clearManualRelayError()
                 },
                 enabled = !state.manualRelayBusy,
-                maxLength = 768,
+                maxLength = 16384,
                 keyboardType = KeyboardType.Uri,
             )
             if (state.manualRelayError.isNotEmpty()) {

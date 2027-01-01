@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/chatbridge"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/relay"
 	"github.com/gorilla/websocket"
@@ -19,6 +20,12 @@ import (
 
 func TestV2Stream(t *testing.T) {
 	e := newBridgeE2E(t)
+	e.backend.Mesh = func(group string) (chatbridge.MeshStatus, error) {
+		if group != e.channelID {
+			return chatbridge.MeshStatus{}, channels.ErrNotFound
+		}
+		return chatbridge.MeshStatus{Workspace: "space", Node: 2, Owner: 1, Online: 2, Copies: 1, Progress: map[string]int64{"1": 9}}, nil
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.srv.ServeHTTP(w, r.WithContext(relay.WithTrustedPeer(r.Context(), "phone")))
 	}))
@@ -40,6 +47,8 @@ func TestV2Stream(t *testing.T) {
 	read("local_only")
 	c.WriteJSON(map[string]any{"id": 3, "method": "mobile.inbox", "params": map[string]any{}})
 	read("e2e-group")
+	c.WriteJSON(map[string]any{"id": 8, "method": "mobile.mesh", "params": map[string]string{"group_id": e.channelID}})
+	read(`"workspace":"space"`)
 	c.WriteJSON(map[string]any{"id": 5, "method": protocol.MethodChannelsMessagesPage, "params": map[string]any{"topic_id": e.topicID, "limit": 10, "view": "compact", "max_bytes": 32768}})
 	read("messages")
 	for range 2 {

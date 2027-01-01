@@ -244,6 +244,13 @@ func (h *handler) hostsList(_ context.Context, raw json.RawMessage) (any, error)
 		}
 	}
 	hosts := svc.router.List()
+	if h.mesh != nil {
+		for i := range hosts {
+			if state, ok := h.mesh.states.Load(hosts[i].Host); ok {
+				hosts[i].Mesh = state.(string)
+			}
+		}
+	}
 	if hosts == nil {
 		hosts = []protocol.HostStatus{}
 	}

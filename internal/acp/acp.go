@@ -407,6 +407,12 @@ func (c *Client) Close() {
 }
 
 func (c *Client) closeWith(err error) {
+	// A clean process exit still ends the RPC transport. In particular, an
+	// initialize request awaiting an answer cannot succeed with an empty
+	// response merely because cmd.Wait returned nil before stdout hit EOF.
+	if err == nil {
+		err = io.EOF
+	}
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
 		c.err = err

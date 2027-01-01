@@ -219,8 +219,18 @@ func (a *App) agentTranscript(tab *Tab) {
 // agentTranscriptKey summarizes what changes the timeline rows without hashing
 // the whole transcript: status, tail entries, running activities and turn age.
 func agentTranscriptKey(tab *Tab) string {
+	return agentTranscriptKeyAt(tab, time.Now())
+}
+
+func agentTranscriptKeyAt(tab *Tab, now time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%d|%d|", tab.agentStatus, len(tab.agentEntries), tab.agentTurnMs/1000+time.Now().UnixMilli()/1000)
+	// Only a live turn renders an elapsed-time row. Clock ticks must not
+	// remount an idle transcript (losing its list, focus or scroll state).
+	elapsedSeconds := int64(0)
+	if (tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting) && tab.agentTurnMs > 0 {
+		elapsedSeconds = max(0, (now.UnixMilli()-tab.agentTurnMs)/1000)
+	}
+	fmt.Fprintf(&b, "%s|%d|%d|", tab.agentStatus, len(tab.agentEntries), elapsedSeconds)
 	from := len(tab.agentEntries) - 4
 	if from < 0 {
 		from = 0

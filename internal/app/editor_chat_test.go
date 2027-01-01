@@ -1,9 +1,11 @@
 package app
 
 import (
+	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
@@ -168,11 +170,24 @@ func TestEditorChatPreservesTranscriptAndEdits(tst *testing.T) {
 		tt.Advance(paneSlideDuration)
 		tt.Frame()
 		if tab.agentList.view != list || tab.agentDraft != "follow up" || a.dockWidth != width || a.readerActive != file || editor.Buffer.String() != "unsaved" {
-			tst.Fatal("focus or restore lost workspace state")
+			tst.Fatalf("focus or restore lost workspace state after %q: list preserved=%t draft=%q width=%v want=%v active reader preserved=%t text=%q", action, tab.agentList.view == list, tab.agentDraft, a.dockWidth, width, a.readerActive == file, editor.Buffer.String())
 		}
 	}
 	a.previewExplorerFile(pr.ID, "other.txt", false)
 	if file.transient || len(a.readerTabs) != 2 || file.state != editor {
 		tst.Fatal("edited preview was replaced")
+	}
+}
+
+func TestAgentTranscriptKeyDoesNotTickWhenIdle(tst *testing.T) {
+	started := time.Unix(100, 0)
+	tab := &Tab{agentStatus: acpservice.StatusReady, agentTurnMs: started.UnixMilli(), agentEntries: []acp.Entry{{Kind: acp.EntryUser, Text: "original question"}}}
+	before, after := agentTranscriptKeyAt(tab, started.Add(time.Second)), agentTranscriptKeyAt(tab, started.Add(4*time.Second))
+	if before != after {
+		tst.Fatal("idle transcript key changes with the clock")
+	}
+	tab.agentStatus = acpservice.StatusRunning
+	if agentTranscriptKeyAt(tab, started.Add(time.Second)) == agentTranscriptKeyAt(tab, started.Add(4*time.Second)) {
+		tst.Fatal("running transcript did not update elapsed time")
 	}
 }

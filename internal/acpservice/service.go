@@ -773,29 +773,28 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	defer cancel()
 
 	var (
-		client    *acp.Client
-		init      acp.InitializeResult
-		err       error
-		active    atomic.Pointer[acp.Client]
-		initReady atomic.Bool
+		client        *acp.Client
+		init          acp.InitializeResult
+		err           error
+		activeAttempt atomic.Int32
+		initReady     atomic.Bool
 	)
 	for attempt := 0; attempt < 2; attempt++ {
 		var cur *acp.Client
 		var stderrMu sync.Mutex
 		var stderrLines []string
-		// Keep an early exit from racing the single startup retry for npx
-		// repair or inline instruction fallback.
-		suppressExit := (isNPX || launchInjected) && attempt == 0
+		// Initialize owns pre-ready errors/retries. Identify each attempt
+		// without capturing the asynchronously assigned client pointer, so
+		// a late exit from the rejected process cannot close the next one.
+		attemptID := int32(attempt + 1)
+		activeAttempt.Store(attemptID)
 		cur, err = acp.Start(ctx, acp.Config{
 			Argv: argv, Env: p.Env, Dir: procDir,
 			OnUpdate:      func(u acp.Update) { s.onUpdate(sess, u) },
 			OnPermission:  func(req acp.PermissionRequest) (string, bool) { return s.onPermission(ctx, sess, req) },
 			OnElicitation: func(req acp.ElicitationRequest) acp.ElicitationAnswer { return s.onElicitation(ctx, sess, req) },
 			OnExit: func(code int, exitErr error) {
-				if suppressExit && !initReady.Load() {
-					return
-				}
-				if active.Load() == cur {
+				if initReady.Load() && activeAttempt.Load() == attemptID {
 					s.onExit(sess, code, exitErr)
 				}
 			},
@@ -814,7 +813,6 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			s.fail(sess, fmt.Sprintf("cannot start the agent: %v", err))
 			return
 		}
-		active.Store(cur)
 		sess.mu.Lock()
 		sess.client = cur
 		sess.mu.Unlock()
@@ -826,7 +824,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			break
 		}
 		if attempt == 0 && launchInjected && initCtx.Err() == nil {
-			active.Store(nil)
+			activeAttempt.Store(0)
 			cur.Close()
 			argv, p.Env, launchInjected = originalArgv, originalEnv, false
 			s.onStderr(sess, "Agent initialization failed with channel instructions; retrying with inline instructions")
@@ -850,7 +848,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 				}
 			}
 			if badDir := extractBrokenNPXDir(stderr); badDir != "" {
-				active.Store(nil)
+				activeAttempt.Store(0)
 				sess.mu.Lock()
 				if sess.client == cur {
 					sess.client = nil

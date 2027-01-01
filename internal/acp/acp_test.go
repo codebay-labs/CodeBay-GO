@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -255,5 +257,18 @@ func TestAntigravitySessionMetaPreservesUserInstructions(t *testing.T) {
 		if got["extension"] != 1 || vendor["other"] != true || vendor["systemPrompt"].(map[string]any)["append"] != "original\n\nextra" || prompt["append"] != "original" {
 			t.Fatal("lost metadata or mutated original")
 		}
+	}
+}
+
+func TestCleanProcessExitFailsPendingAndFutureCalls(t *testing.T) {
+	pending := make(chan response, 1)
+	client := &Client{closed: make(chan struct{}), pending: map[int64]chan response{1: pending}}
+	client.closeWith(nil)
+	result := <-pending
+	if !errors.Is(result.err, io.EOF) {
+		t.Fatalf("clean process exit reported pending RPC success: %v", result.err)
+	}
+	if err := client.Call(context.Background(), "initialize", nil, nil); !errors.Is(err, io.EOF) {
+		t.Fatalf("closed process accepted a new RPC: %v", err)
 	}
 }

@@ -114,19 +114,30 @@ func installFixtureTimeout(t *testing.T, root string) {
 		t.Skip("GNU timeout and Python fixture supervisor unavailable")
 	}
 	script := "#!" + python + `
-import os,signal,subprocess,sys
+import os,signal,subprocess,sys,time
 if sys.argv[1:]==['--version']:
     print('timeout (GNU coreutils) fixture');sys.exit(0)
+cancelled=False
+def request_stop(signum,frame):
+    # A signal may interrupt Popen.wait while it holds its internal lock.
+    # Never call wait (or any subprocess method) from the signal handler.
+    global cancelled
+    cancelled=True
+signal.signal(signal.SIGTERM,request_stop)
 p=subprocess.Popen(sys.argv[4:],start_new_session=True)
-def stop(signum,frame):
-    try: os.killpg(p.pid,signal.SIGTERM)
+deadline=time.monotonic()+float(sys.argv[3].rstrip('s'))
+while not cancelled and time.monotonic()<deadline:
+    status=p.poll()
+    if status is not None: sys.exit(status)
+    time.sleep(0.01)
+try: os.killpg(p.pid,signal.SIGTERM)
+except ProcessLookupError: pass
+try: p.wait(timeout=2)
+except subprocess.TimeoutExpired:
+    try: os.killpg(p.pid,signal.SIGKILL)
     except ProcessLookupError: pass
-    try: p.wait(timeout=2)
-    except subprocess.TimeoutExpired: os.killpg(p.pid,signal.SIGKILL);p.wait()
-    sys.exit(143)
-signal.signal(signal.SIGTERM,stop)
-try: sys.exit(p.wait(timeout=float(sys.argv[3].rstrip('s'))))
-except subprocess.TimeoutExpired: stop(signal.SIGTERM,None)
+    p.wait()
+sys.exit(143 if cancelled else 124)
 `
 	if e = os.WriteFile(filepath.Join(root, "timeout"), []byte(script), 0700); e != nil {
 		t.Fatal(e)

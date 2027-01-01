@@ -21,12 +21,17 @@ import (
 //go:embed assets/brand-splash.png
 var brandSplashPNG []byte
 
-var brandSplashArt = sync.OnceValue(func() *ui.Bitmap {
+type splashLayers struct {
+	backdrop, foreground *ui.Bitmap
+}
+
+var brandSplashArt = sync.OnceValue(func() splashLayers {
 	src, err := png.Decode(bytes.NewReader(brandSplashPNG))
 	if err != nil {
-		return nil
+		return splashLayers{}
 	}
-	return ui.NewBitmap(brandSplashWithoutDots(src))
+	backdrop, foreground := splitBrandSplash(brandSplashWithoutDots(src))
+	return splashLayers{ui.NewBitmap(backdrop), ui.NewBitmap(foreground)}
 })
 
 // Clear the baked-in progress dots only. Interpolate the empty sky from
@@ -48,10 +53,49 @@ func brandSplashWithoutDots(src image.Image) *image.RGBA {
 	return clean
 }
 
+// The original full-window artwork bakes the mascot and lettering into the
+// sky. Separate the central design from the background once, preserving its
+// soft shadow and the original bottom waves. A color-difference matte avoids
+// a visible rectangular patch when the foreground is scaled independently.
+func splitBrandSplash(src *image.RGBA) (*image.RGBA, *image.RGBA) {
+	backdrop := image.NewRGBA(src.Bounds())
+	draw.Draw(backdrop, backdrop.Bounds(), src, src.Bounds().Min, draw.Src)
+	foreground := image.NewRGBA(src.Bounds())
+	// All brand elements lie within this region; the surrounding sky is
+	// sampled at each row. Keep the original wave area untouched.
+	const left, right, top, bottom = 390, 1200, 120, 840
+	for y := top; y < bottom; y++ {
+		l, r := src.RGBAAt(left, y), src.RGBAAt(right, y)
+		for x := left + 1; x < right; x++ {
+			f := float64(x-left) / (right - left)
+			lerp := func(a, b uint8) uint8 {
+				return uint8(math.Round(float64(a)*(1-f) + float64(b)*f))
+			}
+			bg := color.RGBA{R: lerp(l.R, r.R), G: lerp(l.G, r.G), B: lerp(l.B, r.B), A: 255}
+			backdrop.SetRGBA(x, y, bg)
+			c := src.RGBAAt(x, y)
+			delta := max(math.Abs(float64(c.R)-float64(bg.R)), math.Abs(float64(c.G)-float64(bg.G)), math.Abs(float64(c.B)-float64(bg.B)))
+			// Ignore tiny sky variations and retain the shadow's soft edges.
+			alpha := min(1.0, max(0.0, (delta-2)/18))
+			if alpha == 0 {
+				continue
+			}
+			// RGBA channels are premultiplied: remove the estimated original
+			// sky contribution so translucent shadow pixels composite cleanly.
+			channel := func(v, b uint8) uint8 {
+				return uint8(math.Round(min(255*alpha, max(0, float64(v)-float64(b)*(1-alpha)))))
+			}
+			foreground.SetRGBA(x, y, color.RGBA{R: channel(c.R, bg.R), G: channel(c.G, bg.G), B: channel(c.B, bg.B), A: uint8(math.Round(255 * alpha))})
+		}
+	}
+	return backdrop, foreground
+}
+
 const (
 	brandSplashWidth       = 1586
 	brandSplashHeight      = 992
 	brandSplashMinDuration = 1200 * time.Millisecond
+	brandSplashMaxScale    = 0.50
 )
 
 // PrepareBrandStartup is called before the desktop window is created and
@@ -101,36 +145,24 @@ func brandSplashView() {
 	})
 }
 
-// splashArtworkRect fits the entire composition, including the wordmark, to
-// any desktop aspect ratio without stretching the character or cropping text.
+// splashArtworkRect maps the approved foreground artwork to logical pixels.
+// The composition shrinks for small windows but stops growing at desktop size.
 func splashArtworkRect(r ui.Rect) ui.Rect {
-	scale := min(r.W/brandSplashWidth, r.H/brandSplashHeight)
+	scale := min(brandSplashMaxScale, r.W/brandSplashWidth*0.78, r.H/brandSplashHeight*0.78)
 	w, h := brandSplashWidth*scale, brandSplashHeight*scale
 	return ui.Rect{X: r.X + (r.W-w)/2, Y: r.Y + (r.H-h)/2, W: w, H: h}
 }
 
 func drawBrandSplash(p *ui.Painter, r ui.Rect) {
-	bitmap := brandSplashArt()
-	if bitmap == nil || r.W <= 0 || r.H <= 0 {
+	layers := brandSplashArt()
+	if layers.backdrop == nil || r.W <= 0 || r.H <= 0 {
 		return
 	}
+	// The sky and waves fill the window, while the mascot, wordmark, slogan
+	// and the three loading dots use the same capped, aspect-preserving scale.
+	p.Image(layers.backdrop, r, ui.FillBox)
 	dst := splashArtworkRect(r)
-	// Extend only the outermost artwork pixels into the remaining space.
-	// This keeps both the warm-white sky and the blue wave footer continuous
-	// on a resized window without changing the central artwork's proportions.
-	if left := dst.X - r.X; left > 0 {
-		p.ImageRegion(bitmap, ui.Rect{W: 1, H: brandSplashHeight},
-			ui.Rect{X: r.X, Y: r.Y, W: left, H: r.H})
-		p.ImageRegion(bitmap, ui.Rect{X: brandSplashWidth - 1, W: 1, H: brandSplashHeight},
-			ui.Rect{X: dst.X + dst.W, Y: r.Y, W: r.X + r.W - dst.X - dst.W, H: r.H})
-	}
-	if top := dst.Y - r.Y; top > 0 {
-		p.ImageRegion(bitmap, ui.Rect{W: brandSplashWidth, H: 1},
-			ui.Rect{X: r.X, Y: r.Y, W: r.W, H: top})
-		p.ImageRegion(bitmap, ui.Rect{Y: brandSplashHeight - 1, W: brandSplashWidth, H: 1},
-			ui.Rect{X: r.X, Y: dst.Y + dst.H, W: r.W, H: r.Y + r.H - dst.Y - dst.H})
-	}
-	p.Image(bitmap, dst, ui.FillBox)
+	p.Image(layers.foreground, dst, ui.FillBox)
 	// The three approved blue shades never exchange places. Each dot
 	// breathes slightly toward the sky color with a smooth phase offset.
 	// Draw only one layer, at the source artwork's exact centers and radius.

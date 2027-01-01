@@ -19,12 +19,15 @@ func TestBrandSplashArtworkFitsWindow(tst *testing.T) {
 		{W: 900, H: 600},
 		{W: 1280, H: 820},
 		{X: 40, Y: 20, W: 2200, H: 740},
+		{W: 2048, H: 1200},
+		{W: 3840, H: 2160},
+		{W: 500, H: 350},
 	} {
 		dst := splashArtworkRect(viewport)
 		if math.Abs(float64(dst.W/dst.H)-float64(brandSplashWidth)/brandSplashHeight) > 0.001 {
 			tst.Fatalf("artwork distorted: %+v", dst)
 		}
-		if dst.W > viewport.W+0.01 || dst.H > viewport.H+0.01 ||
+		if dst.W > brandSplashWidth*0.50+0.01 || dst.W > viewport.W+0.01 || dst.H > viewport.H+0.01 ||
 			math.Abs(float64(dst.X+dst.W/2-viewport.X-viewport.W/2)) > 0.01 ||
 			math.Abs(float64(dst.Y+dst.H/2-viewport.Y-viewport.H/2)) > 0.01 {
 			tst.Fatalf("artwork is cropped or not centered: %+v in %+v", dst, viewport)
@@ -57,7 +60,6 @@ func TestBrandSplashRendersApprovedArtwork(tst *testing.T) {
 		image.Pt(750, 810), // first loading dot
 		image.Pt(794, 810), // second loading dot
 		image.Pt(838, 810), // third loading dot
-		image.Pt(100, 960), // wave
 	} {
 		x := int(dst.X + float32(pos.X)*dst.W/brandSplashWidth)
 		y := int(dst.Y + float32(pos.Y)*dst.H/brandSplashHeight)
@@ -69,8 +71,35 @@ func TestBrandSplashRendersApprovedArtwork(tst *testing.T) {
 			tst.Fatalf("artwork pixel at %v: got %v, want near %v", pos, actual, want)
 		}
 	}
+	// The waves remain anchored to the window bottom, independent of the logo size.
+	for _, pos := range []image.Point{image.Pt(100, 960), image.Pt(1400, 940)} {
+		x := pos.X * got.Bounds().Dx() / brandSplashWidth
+		y := pos.Y * got.Bounds().Dy() / brandSplashHeight
+		want := color.RGBAModel.Convert(src.At(pos.X, pos.Y)).(color.RGBA)
+		actual := got.RGBAAt(x, y)
+		if math.Abs(float64(want.R)-float64(actual.R)) > 8 || math.Abs(float64(want.B)-float64(actual.B)) > 8 {
+			tst.Fatalf("wave displaced at %v: got %v, want %v", pos, actual, want)
+		}
+	}
 	if capture := os.Getenv("CODEBAY_BRAND_SPLASH_CAPTURE"); capture != "" {
 		if err := os.WriteFile(capture, pngBytes(got), 0o644); err != nil {
+			tst.Fatal(err)
+		}
+	}
+	large := ui.NewTester(brandSplashView, 2048, 1200)
+	large.SetReduceMotion(true)
+	large.Frame()
+	largeImage := large.Image()
+	largeRect := splashArtworkRect(ui.Rect{W: 2048, H: 1200})
+	if math.Abs(float64(largeRect.W-dst.W)) > 0.01 {
+		tst.Fatal("brand artwork grew on the large window")
+	}
+	// The hat's former full-window position must now contain only sky.
+	if pixel := largeImage.RGBAAt(1025, 315); pixel.R < 235 || pixel.B < 235 {
+		tst.Fatalf("original artwork remains in the background: %v", pixel)
+	}
+	if capture := os.Getenv("CODEBAY_BRAND_SPLASH_LARGE_CAPTURE"); capture != "" {
+		if err := os.WriteFile(capture, pngBytes(largeImage), 0o644); err != nil {
 			tst.Fatal(err)
 		}
 	}
@@ -159,7 +188,7 @@ func TestBrandSplashAnimatedDotsKeepTheirOwnColorsAndPositions(tst *testing.T) {
 			tst.Fatalf("approved artwork changed at %v", pos)
 		}
 	}
-	for _, size := range []image.Point{image.Pt(900, 600), image.Pt(1280, 820), image.Pt(1800, 700)} {
+	for _, size := range []image.Point{image.Pt(900, 600), image.Pt(1280, 820), image.Pt(1800, 700), image.Pt(2048, 1200)} {
 		tt := ui.NewTester(brandSplashView, float32(size.X), float32(size.Y))
 		tt.Frame()
 		dst := splashArtworkRect(ui.Rect{W: float32(size.X), H: float32(size.Y)})

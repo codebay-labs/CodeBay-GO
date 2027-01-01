@@ -32,6 +32,9 @@ func newTestEngine(t *testing.T, dir string, maxBytes int64) *Engine {
 		MaxBytes: maxBytes,
 		Models:   map[string]int{testModel: 4000},
 	})
+	// Offline fixtures must not inherit the workstation's real proxy or
+	// contact official hosts when they inject a fake public dialer.
+	e.officialProxy = nil
 	t.Cleanup(func() { _ = e.Close() })
 	return e
 }

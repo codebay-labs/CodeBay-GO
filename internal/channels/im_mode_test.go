@@ -221,11 +221,11 @@ func TestHubDMAutoRouteWithoutMentionAndThreadParentPrompt(t *testing.T) {
 	if dmReq.Member.ID != dm.Members[0].ID {
 		t.Fatalf("expected DM routed to %s, got %s", dm.Members[0].ID, dmReq.Member.ID)
 	}
-	if !strings.Contains(dmReq.Prompt, "1v1 私聊") {
+	if !strings.Contains(dmReq.Prompt, "1v1 direct message") {
 		t.Fatalf("expected DM header in prompt, got:\n%s", dmReq.Prompt)
 	}
 
-	// 2. Thread branched from a group message injects [话题源消息] on first turn.
+	// 2. Thread branched from a group message injects [Topic source] on first turn.
 	group, err := st.CreateChannel(Channel{
 		ProjectKey: "keban",
 		Name:       "客伴群",
@@ -264,7 +264,7 @@ func TestHubDMAutoRouteWithoutMentionAndThreadParentPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	threadReq := waitReq()
-	if !strings.Contains(threadReq.Prompt, "[话题源消息]") || !strings.Contains(threadReq.Prompt, "keban-pro 导入超时 504") {
+	if !strings.Contains(threadReq.Prompt, "[Topic source]") || !strings.Contains(threadReq.Prompt, "keban-pro 导入超时 504") {
 		t.Fatalf("expected source message reference in thread prompt, got:\n%s", threadReq.Prompt)
 	}
 }

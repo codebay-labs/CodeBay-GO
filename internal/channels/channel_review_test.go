@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -125,7 +126,7 @@ func TestChannelQuoteScope(t *testing.T) {
 		t.Fatal(err, reply)
 	}
 	r, ok := d.pop()
-	if !ok || !strings.Contains(r.Prompt, "[回复 #") || r.Member.ID != m.ID {
+	if !ok || !strings.Contains(r.Prompt, fmt.Sprintf("[Reply to #%d]", origin.ID)) || r.Member.ID != m.ID {
 		t.Fatal("missing citation")
 	}
 	// Cancelled, failed and still-streaming cards are visible in the timeline

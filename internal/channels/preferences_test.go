@@ -149,7 +149,7 @@ func TestChannelCustomTaskRoutesAndPolicyUpdate(t *testing.T) {
 	if m, ok := saved.RouteDuty(RoleKind("数据分析")); !ok || m.ID != qa.ID {
 		t.Fatalf("custom route failed: %v %v", m, ok)
 	}
-	if !strings.Contains(saved.rulesText(), "数据分析负责人") || !strings.Contains(saved.rulesText(), "role:数据分析") {
+	if !strings.Contains(saved.rulesText(), "数据分析 owner") || !strings.Contains(saved.rulesText(), "role:数据分析") {
 		t.Fatalf("rulesText missing custom route: %s", saved.rulesText())
 	}
 
@@ -229,14 +229,14 @@ func TestResolveUserTargetsAndRouteTieBreak(t *testing.T) {
 }
 
 func TestRulesIncludeWorktreeAndDiskLimits(t *testing.T) {
-	text := Channel{}.rulesText()
+	text := (TurnRequest{}).SessionInstructions()
 	for _, want := range []string{
-		"默认复用已有受管工作树和验收树",
-		"禁止为绕过每仓库最多 3 棵受管工作树上限而自行换后缀新建",
-		"同一验收树上的构建与测试必须串行执行",
-		"磁盘不足时先停下并回报",
-		"不得自动清理用户共享的 Go 构建缓存",
-		"不覆盖手动 git worktree 命令",
+		"Reuse existing managed and verification worktrees",
+		"Never change suffixes to evade the limit of 3 managed worktrees per repository",
+		"Serialize builds and tests on the same verification tree",
+		"Stop and report low disk space",
+		"Never automatically clear shared Go build caches",
+		"excludes manual git worktree commands",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("rulesText missing %q:\n%s", want, text)

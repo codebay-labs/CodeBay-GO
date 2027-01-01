@@ -311,8 +311,8 @@ func TestRosterCarriesStateAndPersona(t *testing.T) {
 		t.Fatal("lost the member's own instructions")
 	}
 	for _, want := range []string{
-		"状态: 执行中", "状态: 空闲",
-		"频道协作规则",
+		"Status: running", "Status: idle",
+		"Channel Rules",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("roster missing %q:\n%s", want, out)
@@ -526,7 +526,7 @@ func TestHubRelayLeadHopCapAndTopicIsolation(t *testing.T) {
 	if !ok || req1.Member.ID != remoteM.ID || req1.Topic.ID != featTopic.ID {
 		t.Fatalf("expected lead turn on featTopic, got ok=%v req=%+v", ok, req1)
 	}
-	if !strings.Contains(req1.Prompt, "[需求] 新增导出报表") || !strings.Contains(req1.Prompt, "redash-dev") {
+	if !strings.Contains(req1.Prompt, "[feature] 新增导出报表") || !strings.Contains(req1.Prompt, "redash-dev") {
 		t.Fatalf("first prompt missing topic/roster context: %s", req1.Prompt)
 	}
 
@@ -541,7 +541,7 @@ func TestHubRelayLeadHopCapAndTopicIsolation(t *testing.T) {
 	if reqBug.SessionKey == req1.SessionKey {
 		t.Fatalf("topics must use isolated ACP SessionKeys, both got %q", reqBug.SessionKey)
 	}
-	if !strings.Contains(reqBug.Prompt, "[Bug] 修复登录超时") || strings.Contains(reqBug.Prompt, "导出报表") {
+	if !strings.Contains(reqBug.Prompt, "[bug] 修复登录超时") || strings.Contains(reqBug.Prompt, "导出报表") {
 		t.Fatalf("bugTopic prompt leaked featTopic content or missed bug title: %s", reqBug.Prompt)
 	}
 
@@ -563,7 +563,7 @@ func TestHubRelayLeadHopCapAndTopicIsolation(t *testing.T) {
 	if !ok || req3.Member.ID != remoteM.ID {
 		t.Fatalf("expected hop 2 remoteM turn, got ok=%v req=%+v", ok, req3)
 	}
-	if strings.Contains(req3.Prompt, "[CodeBay 频道协作上下文") {
+	if strings.Contains(req3.Prompt, PromptContextHeader) {
 		t.Fatalf("expected incremental prompt without roster header on unchanged config: %s", req3.Prompt)
 	}
 
@@ -631,7 +631,7 @@ func TestLeadRoutesUnmentionedFollowUpToOwningMember(t *testing.T) {
 	if !ok || req.Member.ID != dev.ID {
 		t.Fatalf("expected dev turn, got ok=%v req=%+v", ok, req)
 	}
-	if strings.Contains(req.Prompt, "[你是本频道主理人") {
+	if strings.Contains(req.Prompt, "[Lead Router]") {
 		t.Fatalf("non-lead must not get the router block:\n%s", req.Prompt)
 	}
 
@@ -650,7 +650,7 @@ func TestLeadRoutesUnmentionedFollowUpToOwningMember(t *testing.T) {
 		t.Fatalf("expected lead turn, got ok=%v req=%+v", ok, req2)
 	}
 	for _, want := range []string{
-		"[你是本频道主理人", "工种: 开发",
+		"[Lead Router]", "Role: dev",
 		"@开发 实现导出报表", "导出报表已实现", "报表还要加一列时间",
 	} {
 		if !strings.Contains(req2.Prompt, want) {
@@ -674,6 +674,9 @@ func TestIsChannelSessionTitle(t *testing.T) {
 		title string
 		want  bool
 	}{
+		{PromptContextHeader, true},
+		{PromptRecentHeader, true},
+		{groupInstructions, true},
 		{"[CodeBay 频道协作上下文 / Channel Collaboration Context]", true},
 		{"  [CodeBay 频道协作上下文 / Channel Collaboration Context]  ", true},
 		{"[CodeBay 频道协作上下文", true},
@@ -1264,7 +1267,7 @@ func TestDisabledMemberCancelAllTopicsAndRoutingFailover(t *testing.T) {
 	if strings.Contains(rosterSection, "@开发A") || strings.Contains(rosterSection, "@dev-a") {
 		t.Fatalf("disabled devA should not appear as @mentionable in roster:\n%s", rosterSection)
 	}
-	if !strings.Contains(rosterSection, "已停用成员") || !strings.Contains(rosterSection, "开发A") {
+	if !strings.Contains(rosterSection, "Disabled members") || !strings.Contains(rosterSection, "开发A") {
 		t.Fatalf("roster should note disabled devA:\n%s", rosterSection)
 	}
 	if !strings.Contains(rosterSection, "@开发B") {
@@ -1320,10 +1323,10 @@ func TestDeletedMemberNotTreatedAsDisabledInPrompt(t *testing.T) {
 	}
 	prompt := BuildPrompt(ch, top, lead, []Message{{ID: 1, SenderType: SenderUser, SenderName: "你", Text: "你好"}}, map[string]MemberState{other.ID: MemberIdle}, true, false)
 	rosterSection, _, _ := strings.Cut(prompt, PromptRecentHeader)
-	if !strings.Contains(rosterSection, "当前频道共 2 位成员") || !strings.Contains(rosterSection, "已停用成员：无。") {
+	if !strings.Contains(rosterSection, "2 members including you") || !strings.Contains(rosterSection, "Disabled members: none.") {
 		t.Fatalf("expected authoritative 2-member roster with no disabled members:\n%s", rosterSection)
 	}
-	if !strings.Contains(rosterSection, "均已从频道删除（不再存在，并非停用）") {
+	if !strings.Contains(rosterSection, "Members missing from this roster were removed") {
 		t.Fatalf("expected deleted-member clarification in roster:\n%s", rosterSection)
 	}
 	if strings.Contains(rosterSection, "中台开发") || strings.Contains(rosterSection, "mid-dev") {
@@ -1462,8 +1465,8 @@ func TestTopicNextHintLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	req, ok := drv.pop()
-	if !ok || !strings.Contains(req.Prompt, "[[next:") {
-		t.Fatalf("first turn prompt missing [[next:...]] hint instruction: %s", req.Prompt)
+	if !ok || !strings.Contains(req.SessionInstructions(), "[[next:") || strings.Contains(req.Prompt, "[[next:") {
+		t.Fatalf("next hint instruction must be in session instructions, not repeated in dynamic prompt: %s", req.Prompt)
 	}
 
 	hub.OnStreamText(ch.ID, top.ID, dev.ID, "已经实现登录接口。\n[[next:运行登录", true)

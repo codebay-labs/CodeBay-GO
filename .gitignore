@@ -6,6 +6,7 @@ dist/
 # Needed by a clean checkout: the bundle icon and the embedded menu-bar icons.
 !resources/icon.png
 !internal/app/assets/menubaricon*@2x.png
+!internal/app/assets/brand-splash.png
 !docs/images/*.png
 !android/src/main/res/drawable-nodpi/launcher_foreground.png
 !android/src/main/res/drawable/night_avatar_*.png

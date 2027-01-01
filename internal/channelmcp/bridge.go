@@ -99,10 +99,13 @@ type pending struct {
 	ready          chan struct{}
 }
 type Broker struct {
-	mu       sync.Mutex
-	calls    map[string]*pending
-	directMu sync.RWMutex
-	direct   func(Ticket, Call) Result
+	// Executable optionally points to the real CodeBay command when the
+	// embedding process is not itself that executable (integration tests).
+	Executable string
+	mu         sync.Mutex
+	calls      map[string]*pending
+	directMu   sync.RWMutex
+	direct     func(Ticket, Call) Result
 }
 
 // SetDirectHandler installs an in-process handler for channel MCP calls so a
@@ -192,9 +195,13 @@ func (b *Broker) call(ctx context.Context, ticket Ticket, remoteChannel bool, re
 // Open creates one private local socket per ACP session on the executing
 // machine. The helper receives no database path or selectable member ID.
 func (b *Broker) Open(ctx context.Context, id, cwd string, remoteChannel bool, turn func() (int64, string), emit func(string, any)) ([]map[string]any, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
+	exe := b.Executable
+	if exe == "" {
+		var err error
+		exe, err = os.Executable()
+		if err != nil {
+			return nil, err
+		}
 	}
 	dir, err := os.MkdirTemp("", "cbm-")
 	if err != nil {

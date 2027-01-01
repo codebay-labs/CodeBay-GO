@@ -67,7 +67,7 @@ type MessageScope struct {
 	SharedFiles      bool   `json:"shared_files"`
 }
 
-const globalMessageIDNote = "消息 #ID 为全局递增编号，不同话题共享同一序列；编号不连续属于正常的话题隔离，不代表漏收消息。"
+const globalMessageIDNote = "Message IDs increase globally across topics. Gaps are normal and do not indicate missing messages."
 
 func (s *Store) messageScope(topic, member string, prefs Collaboration, cursor int64, returned int) (MessageScope, error) {
 	sc := MessageScope{
@@ -102,22 +102,22 @@ func (s *Store) messageScope(topic, member string, prefs Collaboration, cursor i
 func (sc MessageScope) promptNote(deltaCount int) string {
 	onOff := func(v bool) string {
 		if v {
-			return "开启"
+			return "on"
 		}
-		return "关闭"
+		return "off"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n[消息可见范围] 频道 #%s / 话题「%s」（按话题隔离）。%s\n", sc.Channel, sc.Topic, sc.IDNote)
+	fmt.Fprintf(&b, "\n[Message Scope] Channel #%s / topic %q (isolated by topic). %s\n", sc.Channel, sc.Topic, sc.IDNote)
 	if sc.SharedChat {
 		if sc.TopicTotal > 0 {
-			fmt.Fprintf(&b, "本话题可见历史 %d 条（#%d ~ #%d），本轮展示 %d 条增量；未读剩余 %d 条（需要更早上下文可调用 channel_messages 或 channel_search）。\n", sc.TopicTotal, sc.OldestID, sc.NewestID, deltaCount, sc.UnreadRemaining)
+			fmt.Fprintf(&b, "Visible history: %d messages (#%d to #%d), shown: %d, remaining unread: %d. Use channel_messages or channel_search for earlier context.\n", sc.TopicTotal, sc.OldestID, sc.NewestID, deltaCount, sc.UnreadRemaining)
 		} else {
-			fmt.Fprintf(&b, "本话题暂无更早历史消息，本轮展示 %d 条触发消息。\n", deltaCount)
+			fmt.Fprintf(&b, "No earlier history. Showing %d triggering messages.\n", deltaCount)
 		}
 	} else {
-		b.WriteString("当前频道已关闭共享聊天历史，仅可见本轮触发消息。\n")
+		b.WriteString("Shared chat history is off. Only triggering messages are visible.\n")
 	}
-	fmt.Fprintf(&b, "当前共享权限：聊天记录=%s · 共享工作区=%s · 文件与图片=%s", onOff(sc.SharedChat), onOff(sc.SharedWorkspace), onOff(sc.SharedFiles))
+	fmt.Fprintf(&b, "Sharing: history=%s, workspace=%s, files and images=%s", onOff(sc.SharedChat), onOff(sc.SharedWorkspace), onOff(sc.SharedFiles))
 	return b.String()
 }
 

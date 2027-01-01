@@ -14,21 +14,21 @@ func dispatchFailureReason(reason string) string {
 	s := strings.ToLower(reason)
 	switch {
 	case strings.Contains(s, "cwd") && (strings.Contains(s, "does not exist") || strings.Contains(s, "no such file")):
-		return "工作目录不存在"
+		return "working directory missing"
 	case quotaFailure(s):
-		return "模型额度不足"
+		return "model quota exhausted"
 	case strings.Contains(s, "unauthorized") || strings.Contains(s, "api key") || strings.Contains(s, "401 "):
-		return "模型服务认证失败"
+		return "provider authentication failed"
 	case strings.Contains(s, "timeout") || strings.Contains(s, "timed out") || strings.Contains(s, "deadline exceeded"):
-		return "请求超时"
+		return "request timed out"
 	case strings.Contains(s, "ssh") || strings.Contains(s, "publickey"):
-		return "远程连接失败"
+		return "remote connection failed"
 	case strings.Contains(s, "did not open a session"):
-		return "会话启动失败"
+		return "session startup failed"
 	case strings.Contains(s, "exited") || strings.Contains(s, "进程退出"):
-		return "成员进程退出"
+		return "member process exited"
 	default:
-		return "成员执行异常"
+		return "member execution failed"
 	}
 }
 
@@ -59,7 +59,7 @@ func (h *Hub) returnDispatchFailure(channelID, topicID string, failed WorkTurn, 
 	if !ok || !caller.Enabled {
 		return
 	}
-	task := fmt.Sprintf("派单失败：#%d，执行人 %s，错误记录 #%d，原因：%s。请核查并向用户报告未完成项，不要自动重试。", assignment.ID, failed.Author, failed.ID, dispatchFailureReason(reason))
+	task := fmt.Sprintf("Assignment failed: #%d, assignee %s, error #%d, reason: %s. Verify and report unfinished work to the user. Do not retry automatically.", assignment.ID, failed.Author, failed.ID, dispatchFailureReason(reason))
 	relay := WorkTurn{Root: failed.Root, Hop: failed.Hop, ReadOnly: failed.ReadOnly}
 	relay.addRequest(caller, task)
 	if len(w.allowRequests(ch, &relay)) == 0 {

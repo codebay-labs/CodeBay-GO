@@ -245,3 +245,15 @@ func TestSessionParamsMetaSerialization(t *testing.T) {
 		t.Fatalf("expected _meta present when set, got %s", raw)
 	}
 }
+
+func TestAntigravitySessionMetaPreservesUserInstructions(t *testing.T) {
+	prompt := map[string]any{"append": "original"}
+	meta := map[string]any{"antigravity": map[string]any{"systemPrompt": prompt, "other": true}, "extension": 1}
+	for range 2 {
+		got := AntigravitySessionMeta(meta, "extra")
+		vendor := got["antigravity"].(map[string]any)
+		if got["extension"] != 1 || vendor["other"] != true || vendor["systemPrompt"].(map[string]any)["append"] != "original\n\nextra" || prompt["append"] != "original" {
+			t.Fatal("lost metadata or mutated original")
+		}
+	}
+}

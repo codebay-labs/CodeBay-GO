@@ -132,6 +132,15 @@ func PrepareBuiltinAgent(
 		}
 
 	case launch.Codex:
+		if wrapped, err := wrapCodexLoopbackProvider(cwd, outArgv, env, envMap, wrap); err != nil {
+			return PreparedAgent{}, err
+		} else if wrapped {
+			// A direct loopback binding needs no global CONNECT interception.
+			// Keep the original proxy policy for unrelated control requests.
+			mergeLoopbackNoProxy(envMap)
+			envChanged = true
+			break
+		}
 		if !target.MITM || target.ProxyOrigin == "" {
 			return direct()
 		}
@@ -208,6 +217,22 @@ func PrepareBuiltinAgent(
 			return PreparedAgent{}, fmt.Errorf("bind antigravity upstream: %w", err)
 		}
 		envMap["CLOUD_CODE_URL"] = wrapped
+		// Magpie configures the separate Gemini API base, not CLOUD_CODE_URL.
+		// AGY also exposes a custom gateway with a configurable wire protocol.
+		// Bind only explicitly configured bases; keep the native cloud route
+		// and credentials unchanged.
+		for _, spec := range []struct{ key, protocol string }{
+			{"GOOGLE_GEMINI_BASE_URL", "google"},
+			{"AGY_LLM_GATEWAY_URL", "auto"},
+		} {
+			if explicit := strings.TrimSpace(envMap[spec.key]); explicit != "" {
+				bound, err := wrap(explicit, spec.protocol)
+				if err != nil {
+					return PreparedAgent{}, fmt.Errorf("bind antigravity %s: %w", spec.key, err)
+				}
+				envMap[spec.key] = bound
+			}
+		}
 		mergeLoopbackNoProxy(envMap)
 		envChanged = true
 

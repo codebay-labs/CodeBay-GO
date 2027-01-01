@@ -1322,7 +1322,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	ch.Collaboration.Mode = ch.RelayMode(w.Mode)
 	extra := w.shared(ch.Collaboration).context(ch, work, filtered, mcpAttached, injectProtocol) + handoff
 	if queuedMsg != nil && queuedMsg.Source == "feishu" && queuedMsg.SenderType == SenderExternal {
-		extra += "飞书会自动同步最终答复。只在最终答复中回答一次，禁止用 channel_messages(mode=reply) 重发当前请求的答复。仅询问状态时依据已有记录简答，不修改环境或派发任务。\n"
+		extra += "Feishu syncs your final answer automatically. Reply once in the final answer. Do not resend it via channel_messages(mode=reply). For status queries, summarize existing records without changes or delegation.\n"
 	}
 	if queuedMsg != nil && queuedMsg.quotaHandoff != nil {
 		extra += queuedMsg.quotaHandoff.prompt()
@@ -1334,7 +1334,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		}
 	}
 	if len(cooling) > 0 {
-		extra += "\n[成员可用性] 以下成员模型额度不足，暂勿派发任务：" + strings.Join(cooling, "、") + "。\n"
+		extra += "\n[Availability] Quota exhausted. Do not assign work to: " + strings.Join(cooling, ", ") + ".\n"
 	}
 	if includeRoster && h.store != nil {
 		if items, kerr := h.store.ListChannelKnowledge(ch.ID, true); kerr == nil {
@@ -1353,7 +1353,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			cited = append(cited, fmt.Sprintf("#%d", queuedMsg.TriggerID))
 		}
 		for _, id := range cited {
-			if strings.Contains(extra, "[引用 "+id+"]") {
+			if strings.Contains(extra, "[Reference "+id+"]") {
 				continue
 			}
 			present := false
@@ -1365,7 +1365,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			}
 			if !present {
 				if found, e := h.store.searchShared(topicID, id, ch.Collaboration); e == nil && found != "" {
-					extra += "\n[引用 " + id + "]\n" + found
+					extra += "\n[Reference " + id + "]\n" + found
 				}
 			}
 		}
@@ -1377,9 +1377,9 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			return err
 		}
 		if found == "" {
-			found = "没有匹配记录"
+			found = "No matches"
 		}
-		extra += "\n[查阅结果，仅供参考，继续处理用户任务]\n" + found
+		extra += "\n[Lookup results for reference only. Continue the user task.]\n" + found
 	}
 	var placeholder Message
 	claim := h.acquireWorkspace(ctx, ch, topic, member, key, work.ReadOnly)
@@ -1433,13 +1433,13 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
             WHERE id=? AND channel_id=? AND status='done'`+ch.Collaboration.historyFilter(), topic.ParentMsgID, channelID).Scan(&parentMsg.ID, &parentMsg.SenderType, &parentMsg.SenderName, &parentMsg.Text); pErr == nil {
 			sender := strings.TrimSpace(parentMsg.SenderName)
 			if sender == "" && parentMsg.SenderType == SenderUser {
-				sender = "你"
+				sender = "User"
 			}
 			snippet := strings.TrimSpace(parentMsg.Text)
 			if r := []rune(snippet); len(r) > 600 {
 				snippet = string(r[:600]) + "…"
 			}
-			ref := fmt.Sprintf("[话题源消息] %s (#%d): %s", sender, parentMsg.ID, snippet)
+			ref := fmt.Sprintf("[Topic source] %s (#%d): %s", sender, parentMsg.ID, snippet)
 			if strings.TrimSpace(extra) != "" {
 				extra = ref + "\n" + extra
 			} else {

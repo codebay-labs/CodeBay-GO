@@ -240,9 +240,12 @@ type App struct {
 	// daemonStarting is true while the window is waiting for a daemon it
 	// launched; daemonUnavailable is the terminal failure state that swaps the
 	// workspace for the diagnostics card instead of writing local files.
-	daemonStarting    bool
-	daemonUnavailable bool
-	daemonDownReason  string
+	daemonStarting bool
+	// The minimum splash display is UI-only; it never defers daemon readiness.
+	brandSplashPending  bool
+	brandSplashDeadline time.Time
+	daemonUnavailable   bool
+	daemonDownReason    string
 	// tabsRestored guards restoreTabs so a reconnect never attaches the same
 	// daemon sessions twice.
 	tabsRestored bool
@@ -676,6 +679,7 @@ func (a *App) post(fn func()) {
 // Attach binds the window and loads the stored data.
 func (a *App) Attach(win *mygo.Window) {
 	a.win = win
+	a.PrepareBrandStartup()
 	// SetupPlatform calls initDaemon right after Attach. When no control-plane
 	// link exists yet, keep the first frame in the starting state and let the
 	// daemon startup path load the snapshot asynchronously.
@@ -2245,6 +2249,7 @@ func (a *App) View() {
 		remote       string
 		offline      bool
 		starting     bool
+		brandSplash  bool
 	}
 	current := func() route {
 		dark := a.palette.Dark
@@ -2252,7 +2257,7 @@ func (a *App) View() {
 			// Polled before layout; the theme getter itself is reactive for styles.
 			dark = ui.Untrack(func() bool { return c.Theme().Dark })
 		}
-		return route{a.mode(), a.activeProject, a.activeTab, a.appearance, dark, a.remoteUIKey(), a.daemonUnavailable, a.daemonStarting}
+		return route{a.mode(), a.activeProject, a.activeTab, a.appearance, dark, a.remoteUIKey(), a.daemonUnavailable, a.daemonStarting, a.showBrandSplash()}
 	}
 	watchModel(a, current, func(v route) {
 		a.applyWindowTheme(c)

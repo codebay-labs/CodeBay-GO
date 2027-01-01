@@ -119,7 +119,7 @@ func (rt *Route) blindControlTarget(hostport string) bool {
 func (e *Engine) blindControlTunnel(routeCtx context.Context, client net.Conn, buffered *bufio.Reader, address string) {
 	ctx, cancel := context.WithTimeout(routeCtx, 20*time.Second)
 	defer cancel()
-	upstream, err := e.publicDial(ctx, "tcp", address)
+	upstream, err := e.dialCodexOfficial(ctx, "tcp", address)
 	if err != nil {
 		logContextProxyFailure("control-connect", 502, err)
 		_, _ = io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")

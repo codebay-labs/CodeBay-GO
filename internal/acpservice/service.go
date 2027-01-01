@@ -60,15 +60,16 @@ type StartParams struct {
 	ChannelAttempt string `json:"channel_attempt,omitempty"`
 	ChannelTurn    int64  `json:"channel_turn,omitempty"`
 	// ID is the tab the session belongs to.
-	ID          string       `json:"id"`
-	ProjectID   string       `json:"project_id,omitempty"`
-	Agent       string       `json:"agent"`
-	Cwd         string       `json:"cwd"`
-	Argv        []string     `json:"argv"`
-	Env         []string     `json:"env,omitempty"`
-	Title       string       `json:"title,omitempty"`
-	Prompt      string       `json:"prompt,omitempty"`
-	Attachments []Attachment `json:"attachments,omitempty"`
+	ID                  string       `json:"id"`
+	ProjectID           string       `json:"project_id,omitempty"`
+	Agent               string       `json:"agent"`
+	Cwd                 string       `json:"cwd"`
+	Argv                []string     `json:"argv"`
+	Env                 []string     `json:"env,omitempty"`
+	Title               string       `json:"title,omitempty"`
+	Prompt              string       `json:"prompt,omitempty"`
+	ChannelInstructions string       `json:"channel_instructions,omitempty"`
+	Attachments         []Attachment `json:"attachments,omitempty"`
 	// Resume is a provider session id to reopen (session/load).
 	Resume string `json:"resume,omitempty"`
 	// Model is the config value the session must run on, applied once the agent
@@ -600,6 +601,11 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			} else if name := contextlaunch.CodexModelName(p.Model); name != "" {
 				initialModel = name
 			}
+		} else if launch.Kind(p.Agent) == launch.DeepSeek {
+			// Resolve only the selected provider/model's explicit DSH
+			// profile budget before the first request. The later ACP usage
+			// update can still report the actual runtime window.
+			initialWindow, initialMaxOutput = contextlaunch.ReadDSHModelWindow(argv, p.Env, p.Model)
 		}
 		route, rerr := engine.OpenRoute(ctx, ContextRouteOptions{
 			SessionID:  p.ID,
@@ -649,6 +655,10 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			sess.builtinContext = true
 			sess.contextCatalog = catalog
 			sess.contextModel = initialModel
+			if launch.Kind(p.Agent) == launch.Claude {
+				// The requested selector is not a confirmed ACP selection yet.
+				sess.contextModel = ""
+			}
 			cleanup := prep.Cleanup
 			sess.contextCleanup = func() {
 				if cleanup != nil {
@@ -686,6 +696,35 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			return
 		}
 		argv = append([]string{resolved}, argv[1:]...)
+	}
+	originalArgv, originalEnv := argv, p.Env
+	launchInjected := false
+	if sess.channelMember() && p.ChannelInstructions != "" {
+		prep, prepErr := contextlaunch.PrepareInstructions(ctx, launch.Kind(p.Agent), procDir, argv, p.Env, p.ChannelInstructions)
+		if prepErr != nil {
+			s.onStderr(sess, "Channel instruction setup unavailable; using inline instructions")
+		} else if !prep.Direct {
+			sess.mu.Lock()
+			if sess.closed {
+				sess.mu.Unlock()
+				if prep.Cleanup != nil {
+					prep.Cleanup()
+				}
+				return
+			}
+			if prep.Cleanup != nil {
+				previous := sess.contextCleanup
+				sess.contextCleanup = func() {
+					prep.Cleanup()
+					if previous != nil {
+						previous()
+					}
+				}
+			}
+			sess.mu.Unlock()
+			argv, p.Env = prep.Argv, prep.Env
+			launchInjected = true
+		}
 	}
 	isNPX := isNPXArgv(argv)
 	if isNPX {
@@ -744,9 +783,9 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		var cur *acp.Client
 		var stderrMu sync.Mutex
 		var stderrLines []string
-		// Defer OnExit during the first npx Initialize attempt so an ENOENT exit
-		// cannot race ahead and fail the session before auto-heal retries once.
-		suppressExit := isNPX && attempt == 0
+		// Keep an early exit from racing the single startup retry for npx
+		// repair or inline instruction fallback.
+		suppressExit := (isNPX || launchInjected) && attempt == 0
 		cur, err = acp.Start(ctx, acp.Config{
 			Argv: argv, Env: p.Env, Dir: procDir,
 			OnUpdate:      func(u acp.Update) { s.onUpdate(sess, u) },
@@ -768,6 +807,10 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			},
 		})
 		if err != nil {
+			if attempt == 0 && launchInjected && initCtx.Err() == nil {
+				argv, p.Env, launchInjected = originalArgv, originalEnv, false
+				continue
+			}
 			s.fail(sess, fmt.Sprintf("cannot start the agent: %v", err))
 			return
 		}
@@ -781,6 +824,13 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			initReady.Store(true)
 			client = cur
 			break
+		}
+		if attempt == 0 && launchInjected && initCtx.Err() == nil {
+			active.Store(nil)
+			cur.Close()
+			argv, p.Env, launchInjected = originalArgv, originalEnv, false
+			s.onStderr(sess, "Agent initialization failed with channel instructions; retrying with inline instructions")
+			continue
 		}
 		stderr := cur.Stderr()
 		if attempt == 0 && isNPX {
@@ -837,9 +887,43 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		if srv := sess.contextRoute.MCPServer(); srv != nil {
 			if name, _ := srv["name"].(string); name != "" {
 				contextMCPServer = name
-				servers = append(servers, srv)
+				servers = append(servers, contextMCPForAgent(sess.agent, srv))
 			}
 		}
+	}
+	var instructions *acp.SystemPrompt
+	if sess.channelMember() && (p.Agent == string(launch.Claude) || p.Agent == string(launch.Codex)) {
+		instructions = init.AgentCapabilities.AppendInstructions(p.ChannelInstructions)
+	}
+	agyAppend := sess.channelMember() && p.Agent == string(launch.Antigravity) && p.ChannelInstructions != "" && init.AgentCapabilities.AntigravityAppend()
+	openSession := func(load bool) (acp.SessionInfo, error) {
+		open := func() (acp.SessionInfo, error) {
+			if load {
+				return client.LoadSessionWithInstructions(initCtx, p.Resume, p.Cwd, servers, init.AgentCapabilities, sessionMeta, instructions)
+			}
+			// Antigravity persists the append with the new session. Replaying
+			// it during load/resume duplicates the instructions.
+			meta := sessionMeta
+			if agyAppend {
+				meta = acp.AntigravitySessionMeta(sessionMeta, p.ChannelInstructions)
+			}
+			return client.NewSessionWithInstructions(initCtx, p.Cwd, servers, meta, instructions)
+		}
+		info, err := open()
+		// Retry only a rejected setup parameter, never an ambiguous transport failure.
+		var rpc *acp.RPCError
+		if (instructions != nil || agyAppend && !load) && errors.As(err, &rpc) && !missingSession(err) && !strings.Contains(strings.ToLower(rpc.Message), "mcp") &&
+			(rpc.Code == -32602 || strings.Contains(strings.ToLower(rpc.Message), "systemprompt")) {
+			original, originalAGY := instructions, agyAppend
+			instructions, agyAppend = nil, false
+			retry, retryErr := open()
+			if retryErr != nil {
+				// An unrelated error (e.g. a missing session) must not disable the next open.
+				instructions, agyAppend = original, originalAGY
+			}
+			return retry, retryErr
+		}
+		return info, err
 	}
 	var info acp.SessionInfo
 	loaded := false
@@ -851,17 +935,17 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		sess.mu.Lock()
 		sess.replaying = true
 		sess.mu.Unlock()
-		info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, servers, init.AgentCapabilities, sessionMeta)
+		info, err = openSession(true)
 		if err != nil && strings.Contains(strings.ToLower(err.Error()), "mcp") {
 			if contextMCPServer != "" && hasMCPServer(servers, contextMCPServer) {
 				s.onStderr(sess, "Context MCP rejected: "+err.Error())
 				s.disableContextTools(sess)
 				servers = removeMCPServer(servers, contextMCPServer)
-				info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, servers, init.AgentCapabilities, sessionMeta)
+				info, err = openSession(true)
 			}
 			if err != nil && hasMCPServer(servers, "codebay-channel") {
 				servers = nil
-				info, err = client.LoadSessionWithMeta(initCtx, p.Resume, p.Cwd, nil, init.AgentCapabilities, sessionMeta)
+				info, err = openSession(true)
 			}
 		}
 		switch {
@@ -946,18 +1030,18 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 			s.fail(sess, message)
 			return
 		}
-		info, err = client.NewSessionWithMeta(initCtx, p.Cwd, servers, sessionMeta)
+		info, err = openSession(false)
 		if err != nil && strings.Contains(strings.ToLower(err.Error()), "mcp") {
 			if contextMCPServer != "" && hasMCPServer(servers, contextMCPServer) {
 				s.onStderr(sess, "Context MCP rejected: "+err.Error())
 				s.disableContextTools(sess)
 				servers = removeMCPServer(servers, contextMCPServer)
-				info, err = client.NewSessionWithMeta(initCtx, p.Cwd, servers, sessionMeta)
+				info, err = openSession(false)
 			}
 			if err != nil && hasMCPServer(servers, "codebay-channel") {
 				s.onStderr(sess, "Agent rejected channel MCP: "+err.Error())
 				servers = nil
-				info, err = client.NewSessionWithMeta(initCtx, p.Cwd, nil, sessionMeta)
+				info, err = openSession(false)
 			}
 		}
 		if err != nil {
@@ -1000,6 +1084,7 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 		loadWarning = "model not restored: " + err.Error()
 	}
 	s.syncCodexContextWindow(sess, 0)
+	s.syncClaudeContextWindow(sess, 0)
 	if p.InitialPerm != nil {
 		if err := s.applyPermissionNow(sess, *p.InitialPerm); err != nil {
 			// Best-effort at start: report non-fatally so the session remains usable.
@@ -1018,6 +1103,9 @@ func (s *Service) run(ctx context.Context, sess *Session, p StartParams) {
 	}
 	s.emitMeta(sess)
 
+	if instructions != nil || launchInjected || agyAppend {
+		p.Prompt = strings.TrimPrefix(p.Prompt, p.ChannelInstructions)
+	}
 	if p.Prompt != "" || len(p.Attachments) > 0 {
 		sess.mu.Lock()
 		cancelled := sess.closed || sess.cancelling
@@ -1200,6 +1288,12 @@ func (s *Service) onUpdate(sess *Session, u acp.Update) {
 			window = int(u.Size)
 		}
 		s.syncCodexContextWindow(sess, window)
+	} else if launch.Kind(sess.agent) == launch.Claude && (reportWindow || (!replaying && u.SessionUpdate == "config_option_update")) {
+		window := 0
+		if reportWindow {
+			window = int(u.Size)
+		}
+		s.syncClaudeContextWindow(sess, window)
 	} else if reportWindow {
 		if engine := s.getContextEngine(); engine != nil {
 			_ = engine.UpdateRoute(sess.id, ContextRouteUpdate{Window: int(u.Size)})
@@ -1764,7 +1858,11 @@ func (s *Service) prompt(sess *Session, p PromptParams) error {
 	sess.status = StatusRunning
 	sess.contextTurnModel = sess.contextModel
 	if opt, ok := acp.FindConfig(sess.config, "model"); ok && opt.CurrentValue != "" {
-		sess.contextTurnModel = contextlaunch.CodexModelName(opt.CurrentValue)
+		if launch.Kind(sess.agent) == launch.Claude {
+			sess.contextTurnModel = contextlaunch.ClaudeModelSelector(opt.CurrentValue)
+		} else {
+			sess.contextTurnModel = contextlaunch.CodexWireModelName(opt.CurrentValue)
+		}
 	}
 	sess.cancelling = false
 	sess.err = ""
@@ -2220,6 +2318,7 @@ func (s *Service) SetConfig(_ context.Context, raw json.RawMessage) (any, error)
 	}
 	sess.mu.Unlock()
 	s.syncCodexContextWindow(sess, 0)
+	s.syncClaudeContextWindow(sess, 0)
 	s.emitMeta(sess)
 	return map[string]any{"id": p.ID}, nil
 }
@@ -2618,6 +2717,7 @@ func (s *Service) applyPermissionNow(sess *Session, perm PendingPermission) erro
 	}
 	sess.mu.Unlock()
 	s.syncCodexContextWindow(sess, 0)
+	s.syncClaudeContextWindow(sess, 0)
 	return nil
 }
 

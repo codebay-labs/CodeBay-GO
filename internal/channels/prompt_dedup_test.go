@@ -20,7 +20,7 @@ func TestPromptDeduplicatesOnlyExactDispatch(t *testing.T) {
 			delta := []Message{root, msg}
 			w := Workspace{}
 			prompt := buildTurnPrompt(ch, Topic{Title: "任务"}, self, delta, nil, cold, false, cold, w.context(ch, r, delta, mcp, cold))
-			if strings.Count(prompt, task) != 1 || !strings.Contains(prompt, root.Text) || !strings.Contains(prompt, "按下方 #2 的完整派发任务执行") || !strings.Contains(prompt, "本轮仅限只读调查") {
+			if strings.Count(prompt, task) != 1 || !strings.Contains(prompt, root.Text) || !strings.Contains(prompt, "See full task in #2") || !strings.Contains(prompt, "Read-only investigation") {
 				t.Fatal("exact dispatch was duplicated or requirements lost")
 			}
 		}
@@ -87,7 +87,7 @@ func TestDispatchPromptSavings(t *testing.T) {
 	delta := []Message{{ID: 1, SenderType: SenderUser, Text: strings.Repeat("测", 20)}, msg}
 	w := Workspace{}
 	after := buildTurnPrompt(ch, Topic{}, self, delta, nil, false, false, false, w.context(ch, r, delta, true, false))
-	before := strings.Replace(after, "按下方 #2 的完整派发任务执行", task, 1)
+	before := strings.Replace(after, "See full task in #2", task, 1)
 	t.Logf("dispatch before_chars=%d after_chars=%d saved=%d", utf8.RuneCountInString(before), utf8.RuneCountInString(after), utf8.RuneCountInString(before)-utf8.RuneCountInString(after))
 	if utf8.RuneCountInString(before)-utf8.RuneCountInString(after) < 490 {
 		t.Fatal("dispatch savings too small")

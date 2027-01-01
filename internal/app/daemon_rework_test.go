@@ -233,8 +233,8 @@ func TestDaemonColdStartShowsStartingStateUntilDaemonReady(tst *testing.T) {
 	defer state.runs.CloseAll()
 	tt.Frame()
 	startingText := t("正在启动本地 Daemon…", "Starting the local daemon…")
-	if joined := strings.Join(tt.Texts(), "\n"); !strings.Contains(joined, startingText) {
-		tst.Fatalf("first frame missing starting state %q; texts = %q", startingText, joined)
+	if _, ok := tt.Find(startingText); !ok {
+		tst.Fatalf("first frame missing accessible startup splash %q", startingText)
 	}
 
 	state.localRPCFn = d.call
@@ -267,9 +267,11 @@ func TestDaemonColdStartShowsStartingStateUntilDaemonReady(tst *testing.T) {
 	waitAppFrames(tst, tt, func() bool {
 		return !state.daemonStarting && !state.daemonUnavailable && state.daemonAvailable()
 	}, "cold start to reach ready", 8*time.Second)
+	// Backend readiness must not wait for the visual hold.
+	tt.Advance(brandSplashMinDuration)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
-	if strings.Contains(joined, startingText) {
+	if _, ok := tt.Find(startingText); ok {
 		tst.Fatalf("ready frame still shows starting state: %q", joined)
 	}
 	if strings.Contains(joined, t("无法连接本地 Daemon", "Local daemon unavailable")) {

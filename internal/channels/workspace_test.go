@@ -66,7 +66,7 @@ func TestWorkspaceDecisionAndDedup(t *testing.T) {
 	first, _ := d.pop()
 	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "[[请求:@qa 查日志]]")
 	second, ok := d.pop()
-	if !ok || !strings.Contains(second.Prompt, "调查日志") || !strings.Contains(second.Prompt, "本轮仅限只读") {
+	if !ok || !strings.Contains(second.Prompt, "调查日志") || !strings.Contains(second.Prompt, "Read-only investigation") {
 		t.Fatal(second.Prompt)
 	}
 	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "[[请求:@dev 核对]]")
@@ -121,9 +121,9 @@ func TestWorkspaceRecallAndRetry(t *testing.T) {
 	if !strings.Contains(next.Prompt, "唯一证据abc") {
 		t.Fatal("failure swallowed unread data")
 	}
-	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, fmt.Sprintf("[[查阅:#%d]]", first.MessageID))
+	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, fmt.Sprintf("[[lookup:#%d]]", first.MessageID))
 	recall, ok := d.pop()
-	if !ok || recall.Member.ID != b.ID || !strings.Contains(recall.Prompt, "唯一证据abc") || !strings.Contains(recall.Prompt, "查阅结果") {
+	if !ok || recall.Member.ID != b.ID || !strings.Contains(recall.Prompt, "唯一证据abc") || !strings.Contains(recall.Prompt, "Lookup results") {
 		t.Fatal(recall.Prompt)
 	}
 	isolated, err := h.store.CreateTopic(Topic{ChannelID: c.ID, Title: "other"})
@@ -368,7 +368,7 @@ func TestReadOnlyOnlyByTopicSwitch(t *testing.T) {
 	// Message text must reach the agent without changing execution permissions.
 	h.SendUserMessage(ctx, c.ID, top.ID, "只读调查，不要改代码")
 	first, _ := d.pop()
-	if first.ReadOnly || !strings.Contains(first.Prompt, "不要改代码") || strings.Contains(first.Prompt, "本轮仅限只读") {
+	if first.ReadOnly || !strings.Contains(first.Prompt, "不要改代码") || strings.Contains(first.Prompt, "Read-only investigation") {
 		t.Fatal("message changed execution mode or lost user instructions")
 	}
 	// Prose mentioning confirmation phrase must NOT falsely log 待决 or stop relay.
@@ -397,7 +397,7 @@ func TestReadOnlyOnlyByTopicSwitch(t *testing.T) {
 	}
 	h.SendUserMessage(ctx, c.ID, top.ID, "修改这个文件")
 	fourth, ok := d.pop()
-	if !ok || !fourth.ReadOnly || !strings.Contains(fourth.Prompt, "本轮仅限只读") {
+	if !ok || !fourth.ReadOnly || !strings.Contains(fourth.Prompt, "Read-only investigation") {
 		t.Fatalf("expected Topic.ExecMode=read_only to force ReadOnly, got ok=%v ro=%v", ok, fourth.ReadOnly)
 	}
 	top.ExecMode = ""
@@ -406,7 +406,7 @@ func TestReadOnlyOnlyByTopicSwitch(t *testing.T) {
 	}
 	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "[[请求:@qa 复查结果]]")
 	next, ok := d.pop()
-	if !ok || next.ReadOnly || strings.Contains(next.Prompt, "本轮仅限只读") {
+	if !ok || next.ReadOnly || strings.Contains(next.Prompt, "Read-only investigation") {
 		t.Fatal("relay inherited disabled read-only mode")
 	}
 	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "已复查")

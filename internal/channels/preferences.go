@@ -380,51 +380,50 @@ func (c Channel) EffectiveInstructions() string {
 
 func (c Channel) rulesText() string {
 	var b strings.Builder
-	b.WriteString("\n[频道协作规则 · 优先于成员补充指令，服从用户要求和执行限制]\n")
-	b.WriteString("按职责和能力分工。不要执行旧人设里约定的固定 @ 转派、重复转述或例行通知。用户明确点名时尊重其选择。\n")
+	b.WriteString("\n[Channel Rules]\n")
+
 	switch c.Collaboration.Mode {
 	case "direct":
-		b.WriteString("仅响应用户请求，禁止自动派发。\n")
+		b.WriteString("Respond only to user requests. No automatic dispatch.\n")
 	case "once":
-		b.WriteString("最多自动接力一轮。\n")
+		b.WriteString("At most one automatic handoff.\n")
 	default:
-		fmt.Fprintf(&b, "最多自动接力 %d 轮。\n", c.EffectiveMaxAutoHops())
+		fmt.Fprintf(&b, "At most %d automatic handoffs.\n", c.EffectiveMaxAutoHops())
 	}
 	for _, route := range c.Collaboration.EffectiveRoutes() {
 		if c.Collaboration.Mode == "direct" {
 			break
 		}
 		if route.Description != "" || len(route.Keywords) > 0 {
-			fmt.Fprintf(&b, "任务 %s（%s） %s\n", route.Name, strings.Join(route.Keywords, "、"), route.Description)
+			fmt.Fprintf(&b, "Task %s (%s) %s\n", route.Name, strings.Join(route.Keywords, ", "), route.Description)
 		}
 		if m, ok := c.RouteTask(route); ok {
+			name := route.Name
+			if !c.Collaboration.RoutesCustomized && len(c.Collaboration.Routes) == 0 {
+				name = route.Key
+			}
 			target := route.Key
 			if target == "" {
 				target = route.Name
 			}
-			fmt.Fprintf(&b, "%s负责人 %s (@%s)，优先用 role:%s 分派给该负责人。\n", route.Name, m.Label(), m.Handle, target)
+			fmt.Fprintf(&b, "%s owner: %s (@%s). Prefer role:%s for dispatch.\n", name, m.Label(), m.Handle, target)
 		}
 	}
 	var disabled []string
 	if !c.Collaboration.SharedChatEnabled() {
-		disabled = append(disabled, "共享聊天记录")
+		disabled = append(disabled, "chat history")
 	}
 	if !c.Collaboration.SharedWorkspaceEnabled() {
-		disabled = append(disabled, "共享工作区")
+		disabled = append(disabled, "workspace")
 	}
 	if !c.Collaboration.SharedFilesEnabled() {
-		disabled = append(disabled, "共享文件")
+		disabled = append(disabled, "files")
 	}
 	if len(disabled) > 0 {
-		fmt.Fprintf(&b, "本频道已关闭：%s，相关 MCP 工具不可用。\n", strings.Join(disabled, "、"))
+		fmt.Fprintf(&b, "Disabled sharing: %s. Related MCP tools are unavailable.\n", strings.Join(disabled, ", "))
 	}
 	if v := c.EffectiveInstructions(); v != "" {
-		fmt.Fprintf(&b, "频道约定：%s\n", v)
+		fmt.Fprintf(&b, "Channel preferences: %s\n", v)
 	}
-	b.WriteString("工作树与磁盘：默认复用已有受管工作树和验收树，禁止为绕过每仓库最多 3 棵受管工作树上限而自行换后缀新建；同一验收树上的构建与测试必须串行执行；磁盘不足时先停下并回报；不得自动清理用户共享的 Go 构建缓存（如 go-build）或删除他人的工作树。\n")
-	b.WriteString("该工作树上限只约束 CodeBay 自动创建的受管工作树，不覆盖手动 git worktree 命令。\n")
-	b.WriteString("技能详情按需用 member_list 查询，target 传成员标识。未推荐技能不代表没有技能。\n")
-	b.WriteString("用户要求创建、调整成员或全局机器人档案（职责、人设、技能、模型、工作目录等）时，可用 member_manage（不支持删除，auto_approve 与 permission_mode 仅只读）。\n")
-	b.WriteString("发现需要独立跟进的 BUG/需求/调研时，可用 topic_manage(action=create/assign/list/update) 创建专属话题并将任务分配给对应成员在该话题内处理。\n")
 	return b.String()
 }

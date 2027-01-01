@@ -333,9 +333,9 @@ func FormatKnowledgePrompt(items []KnowledgeItem, maxItems, maxRunes int) string
 		if len(lines) >= maxItems {
 			break
 		}
-		prefix := "- [" + it.Kind.Label() + "] "
+		prefix := "- [" + string(NormalizeKnowledgeKind(it.Kind)) + "] "
 		if it.Pinned {
-			prefix = "- [置顶·" + it.Kind.Label() + "] "
+			prefix = "- [pinned: " + string(NormalizeKnowledgeKind(it.Kind)) + "] "
 		}
 		line := prefix + strings.Join(strings.Fields(it.Content), " ")
 		r := []rune(line)
@@ -356,5 +356,5 @@ func FormatKnowledgePrompt(items []KnowledgeItem, maxItems, maxRunes int) string
 	if len(lines) == 0 {
 		return ""
 	}
-	return "[频道沉淀知识 / Channel Knowledge]\n" + strings.Join(lines, "\n") + "\n"
+	return "[Channel Knowledge]\n" + strings.Join(lines, "\n") + "\n"
 }

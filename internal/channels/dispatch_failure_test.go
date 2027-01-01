@@ -66,10 +66,10 @@ func TestDispatchFailureReturnsToCaller(t *testing.T) {
 				}
 				return
 			}
-			if !ok || reply.Member.ID != a.ID || !strings.Contains(reply.Prompt, "派单失败") || strings.Contains(reply.Prompt, "private-detail") {
+			if !ok || reply.Member.ID != a.ID || !strings.Contains(reply.Prompt, "Assignment failed") || strings.Contains(reply.Prompt, "private-detail") {
 				t.Fatalf("missing or unsafe failure callback: %v %s", ok, reply.Prompt)
 			}
-			if mode != "quota" && !strings.Contains(reply.Prompt, "工作目录不存在") {
+			if mode != "quota" && !strings.Contains(reply.Prompt, "working directory missing") {
 				t.Fatal("missing cause")
 			}
 			h.FailAttempt(ch.ID, top.ID, a.ID, reply.Attempt, "driver unavailable")
@@ -106,7 +106,7 @@ func TestDispatchFailureBeforeAgentSession(t *testing.T) {
 	}
 	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "已安排")
 	reply, ok := d.pop()
-	if !ok || reply.Member.ID != a.ID || !strings.Contains(reply.Prompt, "工作目录不存在") {
+	if !ok || reply.Member.ID != a.ID || !strings.Contains(reply.Prompt, "working directory missing") {
 		t.Fatalf("missing startup feedback: %s", reply.Prompt)
 	}
 	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "已收到故障")

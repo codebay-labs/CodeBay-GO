@@ -17,7 +17,7 @@ func TestBuildPromptImageOnlyMessage(t *testing.T) {
 		{SenderType: SenderMember, SenderName: "空成员"},
 	}
 	out := BuildPrompt(ch, top, self, delta, nil, false, false)
-	if !strings.Contains(out, "[图片 x1]") {
+	if !strings.Contains(out, "[Images x1]") {
 		t.Fatalf("prompt missing image placeholder:\n%s", out)
 	}
 	if strings.Contains(out, "空成员") {
@@ -64,7 +64,7 @@ func TestSendUserMessageImagesOnly(t *testing.T) {
 	if !ok || len(req.Images) != 1 || req.Images[0].Data != "aGk=" {
 		t.Fatalf("turn request images = %+v (ok=%v), want the sent picture", req.Images, ok)
 	}
-	if !strings.Contains(req.Prompt, "[图片 x1]") {
+	if !strings.Contains(req.Prompt, "[Images x1]") {
 		t.Fatalf("prompt missing image placeholder:\n%s", req.Prompt)
 	}
 	if _, err := hub.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "", nil, nil); err != nil {

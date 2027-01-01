@@ -1,0 +1,154 @@
+package app
+
+import (
+	"bytes"
+	_ "embed"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"math"
+	"sync"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// The approved landscape artwork includes the exact wordmark, slogan, otter
+// and waves. Keep the master intact and replace the baked dots at render time.
+//
+//go:embed assets/brand-splash.png
+var brandSplashPNG []byte
+
+var brandSplashArt = sync.OnceValue(func() *ui.Bitmap {
+	src, err := png.Decode(bytes.NewReader(brandSplashPNG))
+	if err != nil {
+		return nil
+	}
+	return ui.NewBitmap(brandSplashWithoutDots(src))
+})
+
+// Clear the baked-in progress dots only. Interpolate the empty sky from
+// immediately above and below their bounding box, preserving every other
+// pixel of the original approved artwork. The UI draws all three dots once.
+func brandSplashWithoutDots(src image.Image) *image.RGBA {
+	clean := image.NewRGBA(src.Bounds())
+	draw.Draw(clean, clean.Bounds(), src, src.Bounds().Min, draw.Src)
+	for x := 730; x < 857; x++ {
+		top, bottom := clean.RGBAAt(x, 789), clean.RGBAAt(x, 831)
+		for y := 790; y < 831; y++ {
+			fraction := float64(y-789) / 42
+			lerp := func(a, b uint8) uint8 {
+				return uint8(math.Round(float64(a)*(1-fraction) + float64(b)*fraction))
+			}
+			clean.SetRGBA(x, y, color.RGBA{R: lerp(top.R, bottom.R), G: lerp(top.G, bottom.G), B: lerp(top.B, bottom.B), A: 255})
+		}
+	}
+	return clean
+}
+
+const (
+	brandSplashWidth       = 1586
+	brandSplashHeight      = 992
+	brandSplashMinDuration = 1200 * time.Millisecond
+)
+
+// PrepareBrandStartup is called before the desktop window is created and
+// by Attach for other entry points. Even an already-running daemon gets one
+// branded launch frame; ordinary reconnects and workspace mounts do not.
+func (a *App) PrepareBrandStartup() {
+	if !a.started && !a.daemonUnavailable && a.brandSplashDeadline.IsZero() {
+		a.brandSplashPending = true
+	}
+}
+
+func (a *App) showBrandSplash() bool {
+	return !a.daemonUnavailable && (a.brandSplashPending || (a.daemonStarting && !a.started))
+}
+
+func (a *App) startupSplashView() {
+	brandSplashView()
+	if !a.brandSplashPending {
+		return
+	}
+	// Keep the actual initialization path untouched. The first frame starts
+	// a UI-only hold; the deadline survives any theme/workspace remount.
+	// Slow initialization keeps showing the splash until ready, without
+	// imposing a second delay. Failure diagnostics take priority.
+	ui.OnFrame(func(f ui.Frame) bool {
+		if !a.brandSplashPending || a.daemonUnavailable {
+			return false
+		}
+		if a.brandSplashDeadline.IsZero() {
+			a.brandSplashDeadline = f.Now.Add(brandSplashMinDuration)
+		}
+		if f.Now.Before(a.brandSplashDeadline) {
+			return true
+		}
+		a.brandSplashPending = false
+		a.refreshModel()
+		return false
+	})
+}
+
+func brandSplashView() {
+	ui.Column().Key("codebay-brand-splash").
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(hex(0xF8F6F6))).
+		Role(ui.RoleProgress).Label(t("正在启动本地 Daemon…", "Starting the local daemon…")).
+		Draw(drawBrandSplash).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(topBarHeight), s.NoShrink(true)).DragWindow()
+	})
+}
+
+// splashArtworkRect fits the entire composition, including the wordmark, to
+// any desktop aspect ratio without stretching the character or cropping text.
+func splashArtworkRect(r ui.Rect) ui.Rect {
+	scale := min(r.W/brandSplashWidth, r.H/brandSplashHeight)
+	w, h := brandSplashWidth*scale, brandSplashHeight*scale
+	return ui.Rect{X: r.X + (r.W-w)/2, Y: r.Y + (r.H-h)/2, W: w, H: h}
+}
+
+func drawBrandSplash(p *ui.Painter, r ui.Rect) {
+	bitmap := brandSplashArt()
+	if bitmap == nil || r.W <= 0 || r.H <= 0 {
+		return
+	}
+	dst := splashArtworkRect(r)
+	// Extend only the outermost artwork pixels into the remaining space.
+	// This keeps both the warm-white sky and the blue wave footer continuous
+	// on a resized window without changing the central artwork's proportions.
+	if left := dst.X - r.X; left > 0 {
+		p.ImageRegion(bitmap, ui.Rect{W: 1, H: brandSplashHeight},
+			ui.Rect{X: r.X, Y: r.Y, W: left, H: r.H})
+		p.ImageRegion(bitmap, ui.Rect{X: brandSplashWidth - 1, W: 1, H: brandSplashHeight},
+			ui.Rect{X: dst.X + dst.W, Y: r.Y, W: r.X + r.W - dst.X - dst.W, H: r.H})
+	}
+	if top := dst.Y - r.Y; top > 0 {
+		p.ImageRegion(bitmap, ui.Rect{W: brandSplashWidth, H: 1},
+			ui.Rect{X: r.X, Y: r.Y, W: r.W, H: top})
+		p.ImageRegion(bitmap, ui.Rect{Y: brandSplashHeight - 1, W: brandSplashWidth, H: 1},
+			ui.Rect{X: r.X, Y: dst.Y + dst.H, W: r.W, H: r.Y + r.H - dst.Y - dst.H})
+	}
+	p.Image(bitmap, dst, ui.FillBox)
+	// The three approved blue shades never exchange places. Each dot
+	// breathes slightly toward the sky color with a smooth phase offset.
+	// Draw only one layer, at the source artwork's exact centers and radius.
+	colors := [...]s.Color{hex(0x0E2B63), hex(0x6C9ED5), hex(0xCADFFC)}
+	phase := float64(p.Now().UnixMilli()%1200) / 1200
+	scale := dst.W / brandSplashWidth
+	radius := 11 * scale
+	for i, base := range colors {
+		cx := dst.X + (750+float32(i)*44)*scale
+		cy := dst.Y + 810.5*scale
+		ink := base
+		if !p.ReduceMotion() {
+			fade := float32((1 - math.Cos(2*math.Pi*(phase-float64(i)/3))) * 0.09)
+			ink = mixColor(base, hex(0xF1F5FB), fade)
+		}
+		p.Fill(ui.Rect{X: cx - radius, Y: cy - radius, W: 2 * radius, H: 2 * radius}, ink, radius)
+	}
+	if !p.ReduceMotion() {
+		p.RepaintAfter(time.Second / 30)
+	}
+}

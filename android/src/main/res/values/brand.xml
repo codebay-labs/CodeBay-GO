@@ -1,0 +1,8 @@
+<resources>
+    <color name="brand_splash_background">#101515</color>
+    <style name="Theme.CodeBay" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/brand_splash_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

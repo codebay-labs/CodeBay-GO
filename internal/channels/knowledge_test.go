@@ -50,10 +50,10 @@ func TestChannelKnowledgeCRUDCrossTopicSearchAndBudget(t *testing.T) {
 		}
 	}
 
-	// First turn in top2 injects [频道沉淀知识] capped at <=8 items and <=1200 runes.
+	// First turn in top2 injects [Channel Knowledge] capped at <=8 items and <=1200 runes.
 	h.SendUserMessageWithMentions(ctx, ch.ID, top2.ID, "继续设计", []string{a.ID}, nil)
 	first, ok := d.pop()
-	if !ok || !strings.Contains(first.Prompt, "[频道沉淀知识") || !strings.Contains(first.Prompt, "JWT RS256") {
+	if !ok || !strings.Contains(first.Prompt, "[Channel Knowledge") || !strings.Contains(first.Prompt, "JWT RS256") {
 		t.Fatalf("expected pinned knowledge on first turn, got ok=%v prompt=%s", ok, first.Prompt)
 	}
 	items, _ := h.store.ListChannelKnowledge(ch.ID, true)
@@ -77,7 +77,7 @@ func TestChannelKnowledgeCRUDCrossTopicSearchAndBudget(t *testing.T) {
 	h.OnTurnDone(ctx, ch.ID, top2.ID, a.ID, "收到")
 	h.SendUserMessageWithMentions(ctx, ch.ID, top2.ID, "补充一句", []string{a.ID}, nil)
 	second, ok := d.pop()
-	if !ok || strings.Contains(second.Prompt, "[频道沉淀知识") {
+	if !ok || strings.Contains(second.Prompt, "[Channel Knowledge") {
 		t.Fatalf("warm turn should not re-inject knowledge block: %s", second.Prompt)
 	}
 

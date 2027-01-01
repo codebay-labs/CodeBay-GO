@@ -1,8 +1,10 @@
 package contextengine
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 )
@@ -68,7 +70,7 @@ func (p *parsedRequest) finalize(apply map[string]string) ([]byte, bool) {
 		return nil, false
 	}
 	for _, u := range p.Units {
-		if u.Apply == nil {
+		if u.Apply == nil || !u.Foldable {
 			continue
 		}
 		if replacement, ok := apply[u.Key]; ok {
@@ -451,6 +453,46 @@ func anthropicResultText(raw json.RawMessage) (string, bool) {
 	return strings.Join(parts, "\n"), true
 }
 
+// instructionScope forms a stable, order-sensitive identity without storing
+// instruction text in the plan key. JSON object order is not semantic; array
+// order (including the ordering of system/developer messages) is semantic.
+// Keep transport metadata such as message IDs and status out of this identity.
+type instructionScope struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name,omitempty"`
+	Content any    `json:"content"`
+}
+
+func appendInstruction(scope []instructionScope, kind, name string, raw json.RawMessage) []instructionScope {
+	var content any
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.UseNumber()
+	if decoder.Decode(&content) != nil || content == nil {
+		return scope
+	}
+	return append(scope, instructionScope{Kind: kind, Name: name, Content: content})
+}
+
+func appendRoleInstruction(scope []instructionScope, message map[string]json.RawMessage) []instructionScope {
+	role := rawString(message, "role")
+	if role != "system" && role != "developer" {
+		return scope
+	}
+	return appendInstruction(scope, role, rawString(message, "name"), message["content"])
+}
+
+func systemScopeIdentity(protocol string, scope []instructionScope) string {
+	if len(scope) == 0 {
+		return "" // Preserve existing identities for requests without instructions.
+	}
+	canonical, err := json.Marshal(scope)
+	if err != nil {
+		// The scope is built only from decoded JSON; this is defensive.
+		return ""
+	}
+	return "scope-v1:" + protocol + ":" + sha256Hex(string(canonical))
+}
+
 // ---------- OpenAI Chat Completions ----------
 
 type chatMessage struct {
@@ -477,6 +519,7 @@ func parseChatCompletions(raw []byte, modelHint string) (*parsedRequest, error) 
 		return p, nil
 	}
 	msgs := make([]*chatMessage, 0, len(msgsRaw))
+	var scope []instructionScope
 	for _, mr := range msgsRaw {
 		m := map[string]json.RawMessage{}
 		if err := json.Unmarshal(mr, &m); err != nil {
@@ -487,8 +530,10 @@ func parseChatCompletions(raw []byte, modelHint string) (*parsedRequest, error) 
 		if rawString(m, "role") == "user" && p.FirstUser == "" {
 			p.FirstUser = openAITextOrEmpty(m["content"])
 		}
+		scope = appendRoleInstruction(scope, m)
 		msgs = append(msgs, &chatMessage{raw: m})
 	}
+	p.System = systemScopeIdentity("chat", scope)
 	pending := map[string]*foldBatch{}
 	batchSeq := 0
 	for i := range msgs {
@@ -635,6 +680,7 @@ func parseResponses(raw []byte, modelHint string) (*parsedRequest, error) {
 		return p, nil
 	}
 	items := make([]*respItem, 0, len(itemsRaw))
+	scope := appendInstruction(nil, "instructions", "", p.Root["instructions"])
 	for _, ir := range itemsRaw {
 		im := map[string]json.RawMessage{}
 		if json.Unmarshal(ir, &im) != nil {
@@ -651,8 +697,12 @@ func parseResponses(raw []byte, modelHint string) (*parsedRequest, error) {
 		if typ == "message" && rawString(im, "role") == "user" && p.FirstUser == "" {
 			p.FirstUser = openAITextOrEmpty(im["content"])
 		}
+		if typ == "message" || typ == "" {
+			scope = appendRoleInstruction(scope, im)
+		}
 		items = append(items, &respItem{raw: im})
 	}
+	p.System = systemScopeIdentity("responses", scope)
 	// Consecutive function_call items form one parallel batch; outputs are
 	// matched by call_id later in the input.
 	callBatch := map[string]*foldBatch{}
@@ -750,12 +800,107 @@ type googlePending struct {
 	next   int
 }
 
-func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error) {
-	p, err := newParsedRequest(raw, "google")
-	if err != nil {
-		return nil, err
+// googleCloudCodePath identifies the native Antigravity Cloud Code request
+// envelope; the public Gemini API continues to use the flat contents shape.
+func googleCloudCodePath(path string) bool {
+	switch strings.ToLower(strings.TrimSuffix(path, "/")) {
+	case "/v1internal:streamgeneratecontent", "/v1internal:generatecontent":
+		return true
 	}
-	p.Model = extractModel(p.Root, modelHint)
+	return false
+}
+
+// uniqueGoogleObject checks only the new wrapper and its immediate request
+// object. A duplicate envelope or contents key cannot safely be selected by
+// JSON map last-write-wins; forward such bodies unchanged.
+func uniqueGoogleObject(raw []byte) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	token, err := dec.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, false
+	}
+	out := map[string]json.RawMessage{}
+	for dec.More() {
+		keyToken, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return nil, false
+		}
+		if _, exists := out[key]; exists {
+			return nil, false
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return nil, false
+		}
+		out[key] = value
+	}
+	token, err = dec.Token()
+	if err != nil || token != json.Delim('}') {
+		return nil, false
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, false
+	}
+	return out, true
+}
+
+func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error) {
+	var p *parsedRequest
+	var envelope map[string]json.RawMessage
+	if googleCloudCodePath(pathHint) {
+		p = &parsedRequest{Protocol: "google", Raw: raw, CanRewrite: true, Model: modelHint, Main: classifyMain(modelHint)}
+		var ok bool
+		envelope, ok = uniqueGoogleObject(raw)
+		if !ok {
+			// Without an unambiguous requestType, it could be a same-model
+			// checkpoint. Never let malformed envelope replace main usage.
+			p.Main = false
+			p.CanRewrite = false
+			p.Reason = "invalid content"
+			return p, nil
+		}
+		p.Model = extractModel(envelope, modelHint)
+		p.Main = classifyMain(p.Model)
+		// Actual AGY native sends an auxiliary checkpoint using the same
+		// wire model as the agent. Never rewrite or replace main metering
+		// with the checkpoint (or an unknown future request type).
+		if rawString(envelope, "requestType") != "agent" {
+			p.Main = false
+			p.CanRewrite = false
+			p.Reason = "unsupported protocol"
+			return p, nil
+		}
+		if rawString(envelope, "model") == "" {
+			p.Main = false
+			p.CanRewrite = false
+			p.Reason = "invalid content"
+			return p, nil
+		}
+		p.Main = true // explicit, verified native agent request type
+		request, ok := uniqueGoogleObject(envelope["request"])
+		_, flatContents := envelope["contents"]
+		_, innerModel := request["model"]
+		if !ok || flatContents || innerModel {
+			p.CanRewrite = false
+			p.Reason = "invalid content"
+			return p, nil
+		}
+		// The planner needs the nested generationConfig and contents; on
+		// write-back keep the complete outer envelope and unknown fields.
+		p.Root = request
+	} else {
+		var err error
+		p, err = newParsedRequest(raw, "google")
+		if err != nil {
+			return nil, err
+		}
+		p.Model = extractModel(p.Root, modelHint)
+	}
 	if p.Model == "" {
 		if idx := strings.Index(pathHint, "models/"); idx >= 0 {
 			rest := pathHint[idx+len("models/"):]
@@ -765,7 +910,9 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 			p.Model = rest
 		}
 	}
-	p.Main = classifyMain(p.Model)
+	if envelope == nil {
+		p.Main = classifyMain(p.Model)
+	}
 	if !p.Main {
 		// Auxiliary model requests are metered but never rewritten. Avoid
 		// recursively decoding their history under the route plan lock.
@@ -777,6 +924,18 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 		p.Reason = "no contents"
 		return p, nil
 	}
+	// Both protobuf JSON spellings describe the same logical instruction.
+	// If both are supplied, retain both in order rather than guessing precedence.
+	scope := appendInstruction(nil, "systemInstruction", "", p.Root["systemInstruction"])
+	scope = appendInstruction(scope, "systemInstruction", "", p.Root["system_instruction"])
+	scopeDomain := "google"
+	if envelope != nil {
+		scopeDomain = "google-cloud-code"
+		scope = appendInstruction(scope, "cloud-code-envelope", "", json.RawMessage(`"v1internal"`))
+		scope = appendInstruction(scope, "cloud-code-project", "", envelope["project"])
+		scope = appendInstruction(scope, "cloud-code-session", "", p.Root["sessionId"])
+	}
+	p.System = systemScopeIdentity(scopeDomain, scope)
 	contents := make([]*googleContent, 0, len(contentsRaw))
 	for _, cr := range contentsRaw {
 		cm := map[string]json.RawMessage{}
@@ -810,6 +969,7 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 			}
 			var calls []callInfo
 			signed := false
+			invalidCall := false
 			for _, pr := range gc.parts {
 				pm := map[string]json.RawMessage{}
 				if json.Unmarshal(pr, &pm) != nil {
@@ -823,13 +983,17 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 					Name string          `json:"name"`
 					ID   string          `json:"id"`
 				}
-				if json.Unmarshal(pm["functionCall"], &fc) == nil {
+				if raw, exists := pm["functionCall"]; exists {
+					if json.Unmarshal(raw, &fc) != nil || fc.Name == "" {
+						invalidCall = true
+						continue
+					}
 					calls = append(calls, callInfo{fc.ID, fc.Name, fc.Args})
 				}
 			}
 			if len(calls) > 0 {
 				batchSeq++
-				b := &foldBatch{ID: batchSeq, Order: ci, Expected: len(calls), Complete: true, AllText: true, Signed: signed}
+				b := &foldBatch{ID: batchSeq, Order: ci, Expected: len(calls), Complete: !invalidCall, AllText: true, Signed: signed}
 				pb := &googlePending{batch: b, byID: map[string]*googleCall{}, byName: map[string][]*googleCall{}}
 				for idx, c := range calls {
 					key := c.id
@@ -840,6 +1004,9 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 					call := &googleCall{id: key, name: c.name}
 					pb.calls = append(pb.calls, call)
 					if c.id != "" {
+						if pb.byID[c.id] != nil {
+							b.Complete = false
+						}
 						pb.byID[c.id] = call
 					}
 					pb.byName[c.name] = append(pb.byName[c.name], call)
@@ -888,13 +1055,24 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 			id := rawString(rm, "id")
 			name := rawString(rm, "name")
 			var call *googleCall
-			if id != "" && pending.byID[id] != nil {
+			if id != "" {
+				// A supplied id is authoritative; falling back to name for an
+				// unknown id may associate one result with another tool call.
 				call = pending.byID[id]
-			} else if len(pending.byName[name]) > 0 {
-				call = pending.byName[name][0]
-				pending.byName[name] = pending.byName[name][1:]
+			} else {
+				// Some Gemini clients omit both call/response ids. Match in
+				// declaration order only among still-unanswered calls.
+				queue := pending.byName[name]
+				for len(queue) > 0 && queue[0].responded {
+					queue = queue[1:]
+				}
+				if len(queue) > 0 {
+					call = queue[0]
+					queue = queue[1:]
+				}
+				pending.byName[name] = queue
 			}
-			if call == nil || call.responded {
+			if call == nil || call.responded || name == "" || call.name != name {
 				pending.batch.Complete = false
 				continue
 			}
@@ -923,6 +1101,14 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 			if !okText {
 				pending.batch.AllText = false
 				u.Reason = "structured function response"
+			}
+			// A response-side signature may cover the response payload itself.
+			// Preserve that entire batch, unlike a model-side signature which
+			// remains untouched when the paired response text is folded.
+			if len(pm["thoughtSignature"]) > 0 || len(pm["thought_signature"]) > 0 || len(rm["thoughtSignature"]) > 0 || len(rm["thought_signature"]) > 0 {
+				pending.batch.AllText = false
+				u.Foldable = false
+				u.Reason = "signed function response"
 			}
 			gcRef := gc
 			partIdx, rkey := pi, respKey
@@ -991,6 +1177,10 @@ func parseGoogle(raw []byte, pathHint, modelHint string) (*parsedRequest, error)
 			}
 		}
 		p.Root["contents"] = marshalJSON(contentsRaw)
+		if envelope != nil {
+			envelope["request"] = marshalJSON(p.Root)
+			return marshalJSON(envelope)
+		}
 		return marshalJSON(p.Root)
 	}
 	return p, nil

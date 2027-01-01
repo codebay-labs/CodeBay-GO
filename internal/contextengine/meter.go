@@ -22,8 +22,12 @@ func (rt *Route) beginMainMeter(meta *prepareResult) *mainMeter {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	m := &mainMeter{at: meta.At, providerID: rt.providerID, done: make(chan struct{})}
-	if rt.meter == nil || !m.at.Before(rt.meter.at) {
+	providerID := meta.ProviderID
+	if meta.Generation == 0 { // legacy synthetic metadata
+		providerID = rt.providerID
+	}
+	m := &mainMeter{at: meta.At, providerID: providerID, done: make(chan struct{})}
+	if !rt.closed && (meta.Generation == 0 || meta.Generation == rt.generation) && (rt.meter == nil || !m.at.Before(rt.meter.at)) {
 		rt.meter = m
 	}
 	return m
@@ -67,7 +71,7 @@ func builtinReason(reason string) string {
 		return "unknown_window"
 	case "unparsable request":
 		return "unparsable_request"
-	case "unsupported protocol", "no messages", "invalid message", "incremental previous_response_id", "no input items", "invalid item", "server history reference", "no contents", "invalid content":
+	case "request body integrity protected", "unsupported request encoding", "unsupported protocol", "no messages", "invalid message", "incremental previous_response_id", "no input items", "invalid item", "server history reference", "no contents", "invalid content":
 		return "unsupported_request"
 	case "recovery tools unavailable; observe only":
 		return "recovery_tools_unavailable"

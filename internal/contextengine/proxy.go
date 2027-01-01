@@ -99,7 +99,7 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 		upReq.ContentLength = int64(len(meta.Body))
 	}
 	for k, vals := range r.Header {
-		if hopHeaders[http.CanonicalHeaderKey(k)] || strings.EqualFold(k, "Host") {
+		if hopHeaders[http.CanonicalHeaderKey(k)] || strings.EqualFold(k, "Host") || strings.EqualFold(k, "Content-Length") || (meta.DecodedRequest && strings.EqualFold(k, "Content-Encoding")) {
 			continue
 		}
 		for _, v := range vals {
@@ -119,6 +119,9 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 	client := rt.engine.httpClient()
 	if publicOnly {
 		client = rt.engine.publicHTTPClient()
+		if strings.EqualFold(rt.agent, "codex") {
+			client = rt.engine.codexPublicHTTPClient()
+		}
 	}
 	upstreamStarted := time.Now()
 	var headersAt, firstByteAt time.Duration
@@ -136,7 +139,7 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 	}
 	defer func() {
 		if outcome != "complete" {
-			reportTiming(outcome)
+			reportTiming(proxyTimingOutcome(outcome, sample))
 		} else if firstByteAt == 0 {
 			reportTiming("empty_body")
 		}
@@ -180,6 +183,8 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	isSSE := strings.Contains(ct, "text/event-stream")
+	responseEncoding := contextBodyEncoding(resp.Header)
+	streamPlainSSE := isSSE && responseEncoding == "identity"
 	parser := newSSEParser(meta.Protocol)
 	var jsonBuf bytes.Buffer
 	const maxJSONCapture = 16 << 20
@@ -198,7 +203,7 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 				reportTiming("first_byte")
 			}
 			chunk := buf[:n]
-			if !meta.SkipMeter && isSSE {
+			if !meta.SkipMeter && streamPlainSSE {
 				parser.feed(chunk)
 			} else if !meta.SkipMeter && !jsonOverflow {
 				if jsonBuf.Len()+len(chunk) > maxJSONCapture {
@@ -230,14 +235,22 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 	if reqCtx.Err() != nil || r.Context().Err() != nil {
 		outcome = "cancelled"
 	}
-	if isSSE {
+	if streamPlainSSE {
 		parser.finish()
-	}
-	if isSSE {
 		sample = parser.sample
 	} else if !jsonOverflow && jsonBuf.Len() > 0 {
-		sample = usageSample{proto: meta.Protocol}
-		absorbJSON(jsonBuf.Bytes(), &sample)
+		// Decode only supported encodings into the same bounded capture
+		// budget, solely for metering; forwarded response framing is unchanged.
+		if decoded, ok := decodeContextBody(jsonBuf.Bytes(), responseEncoding, maxJSONCapture); ok {
+			if isSSE || framedSSEBody(decoded) {
+				parser.feed(decoded)
+				parser.finish()
+				sample = parser.sample
+			} else {
+				sample = usageSample{proto: meta.Protocol}
+				absorbJSON(decoded, &sample)
+			}
+		}
 	}
 	if !meta.SkipMeter && meta.Main && sample.input <= 0 {
 		encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding"))
@@ -254,7 +267,11 @@ func (rt *Route) forward(w http.ResponseWriter, r *http.Request, target string, 
 }
 
 func (rt *Route) recordUsage(meta *prepareResult, sample usageSample, ttftMs int, ended time.Time) {
-	if meta == nil || meta.SkipMeter || rt.engine == nil || rt.engine.store == nil || !rt.engine.store.available() {
+	if meta == nil || meta.SkipMeter || rt.engine == nil || rt.engine.store == nil || !rt.beginSessionAccess() {
+		return
+	}
+	defer rt.endSessionAccess()
+	if !rt.engine.store.available() {
 		return
 	}
 	needRow := sample.found || (meta.Main && (meta.AppliedFolds > 0 || meta.Recovery > 0))
@@ -262,10 +279,13 @@ func (rt *Route) recordUsage(meta *prepareResult, sample usageSample, ttftMs int
 		return
 	}
 	rt.mu.Lock()
-	providerID := rt.providerID
+	providerID := meta.ProviderID
+	if meta.Generation == 0 { // legacy synthetic metadata
+		providerID = rt.providerID
+	}
 	// Calibrate on full main requests only. Never enlarge a window on an
 	// optimistic sample, and bound the influence of a single outlier.
-	if meta.Main && meta.Budget > 0 && meta.EstTokens >= 1024 && sample.input > 0 && rt.status.LastModel == meta.Model {
+	if !rt.closed && (meta.Generation == 0 || meta.Generation == rt.generation) && meta.Main && meta.Budget > 0 && meta.EstTokens >= 1024 && sample.input > 0 && rt.status.LastModel == meta.Model {
 		ratio := min(200, max(100, sample.input*100/meta.EstTokens))
 		if rt.calibrationModel == meta.Model {
 			ratio = (rt.calibration + ratio) / 2
@@ -299,6 +319,16 @@ func (rt *Route) recordUsage(meta *prepareResult, sample usageSample, ttftMs int
 		TTFTms:       ttftMs,
 	}
 	_ = rt.engine.store.addUsage(row)
+}
+
+// A client may close an SSE stream once it has received the terminal usage
+// report. Report the observed metering separately from a pre-usage cancel;
+// this timing label does not claim that the whole upstream stream completed.
+func proxyTimingOutcome(outcome string, sample usageSample) string {
+	if outcome == "cancelled" && sample.found && sample.input > 0 {
+		return "closed_after_usage"
+	}
+	return outcome
 }
 
 // ---------- SSE and usage parsing ----------

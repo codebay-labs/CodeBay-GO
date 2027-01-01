@@ -40,7 +40,7 @@ func TestQuotaWarningFailoverContinuesOriginalTask(t *testing.T) {
 	if !ok || next.Member.ID != b.ID || next.EffectiveWorkDir != first.EffectiveWorkDir {
 		t.Fatalf("missing safe takeover: %+v", next)
 	}
-	for _, part := range []string{"实现任务，保留现有改动", "main.go", "修改文件", "接管"} {
+	for _, part := range []string{"实现任务，保留现有改动", "main.go", "修改文件", "Automatic takeover"} {
 		if !strings.Contains(next.Prompt, part) {
 			t.Fatalf("missing %q in handoff prompt: %s", part, next.Prompt)
 		}

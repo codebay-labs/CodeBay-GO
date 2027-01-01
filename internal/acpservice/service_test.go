@@ -23,6 +23,16 @@ func TestMain(m *testing.M) {
 }
 
 func fakeAgent() {
+	if os.Getenv("CODEBAY_FAKE_SYSTEM") == "reject-launch" && len(os.Args) > 1 {
+		if os.Args[1] == "--help" {
+			_, _ = os.Stdout.WriteString("--append-system-prompt\n")
+			return
+		}
+		if strings.HasPrefix(os.Args[1], "--append-system-prompt=") {
+			_ = os.WriteFile(os.Getenv("CODEBAY_FAKE_SETUP_LOG")+".rejected", []byte("rejected"), 0600)
+			return
+		}
+	}
 	in := json.NewDecoder(bufio.NewReader(os.Stdin))
 	out := json.NewEncoder(os.Stdout)
 	send := func(v any) { _ = out.Encode(v) }
@@ -35,11 +45,31 @@ func fakeAgent() {
 		if err := in.Decode(&msg); err != nil {
 			return
 		}
+		if log := os.Getenv("CODEBAY_FAKE_SETUP_LOG"); log != "" && (msg.Method == "session/new" || msg.Method == "session/load" || msg.Method == "session/resume") {
+			if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+				_ = json.NewEncoder(f).Encode(msg)
+				_ = f.Close()
+			}
+			if os.Getenv("CODEBAY_FAKE_SYSTEM") == "reject" && strings.Contains(string(msg.Params), `"systemPrompt"`) {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "unsupported systemPrompt"}})
+				continue
+			}
+		}
 		switch msg.Method {
 		case "initialize":
 			caps := map[string]any{"loadSession": true}
 			if os.Getenv("CODEBAY_FAKE_ACP_RESUME") == "1" {
 				caps = map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}}}
+			}
+			if os.Getenv("CODEBAY_FAKE_AGY") == "1" {
+				caps["_meta"] = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": true}}}
+			} else if os.Getenv("CODEBAY_FAKE_SYSTEM") != "" {
+				session, _ := caps["sessionCapabilities"].(map[string]any)
+				if session == nil {
+					session = map[string]any{}
+				}
+				session["systemPrompt"] = map[string]any{}
+				caps["sessionCapabilities"] = session
 			}
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID,
 				"result": map[string]any{"protocolVersion": 1, "agentCapabilities": caps}})
@@ -665,5 +695,113 @@ func TestExpectedChannelAttemptCloseIsAtomicAndPreservesOtherOwner(t *testing.T)
 	service.sessions[id].ownsChannel = false
 	if _, err := service.Close(context.Background(), mustJSON(t, map[string]any{"id": id, "expected_channel_attempt": "new-attempt"})); err != nil || service.session(id) != nil {
 		t.Fatalf("owned close failed: %v", err)
+	}
+}
+
+func TestChannelInstructionsDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, capability, method string
+		injected                        bool
+	}{
+		{"claude", "claudeCode", "yes", "session/new", true},
+		{"codex", "codex", "yes", "session/new", true},
+		{"load", "codex", "yes", "session/load", true},
+		{"resume", "claudeCode", "yes", "session/resume", true},
+		{"absent", "codex", "", "session/new", false},
+		{"rejected", "claudeCode", "reject", "session/load", false},
+		{"other", "deepSeek", "yes", "session/new", false},
+		{"old-opencode", "openCode", "", "session/new", false},
+		{"omp-retry", "omp", "reject-launch", "session/new", false},
+		{"agy", "antigravity", "yes", "session/new", true},
+		{"agy-unsupported", "antigravity", "", "session/new", false},
+		{"agy-rejected", "antigravity", "reject", "session/new", false},
+		{"agy-reopen", "antigravity", "yes", "session/load", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := make(chan emitted, 256)
+			s := newFakeService(events)
+			defer s.CloseAll()
+			dir := t.TempDir()
+			setup, log := filepath.Join(dir, "setup"), filepath.Join(dir, "turns")
+			const instructions = "Standing instructions.\n\n"
+			p := StartParams{ID: "chan:c:t:m", ProjectID: "ch:c", ChannelTurn: 1, ChannelAttempt: "first", Cwd: dir, Agent: tc.agent, Argv: []string{os.Args[0]}, Env: []string{"CODEBAY_FAKE_ACP=1", "CODEBAY_FAKE_SYSTEM=" + tc.capability, "CODEBAY_FAKE_SETUP_LOG=" + setup, "CODEBAY_FAKE_COMPACT=unsupported", "CODEBAY_FAKE_ACP_PROMPT_LOG=" + log}, ChannelInstructions: instructions, Prompt: instructions + "用户原文"}
+			if tc.agent == "antigravity" && tc.capability != "" {
+				p.Env = append(p.Env, "CODEBAY_FAKE_AGY=1")
+			}
+			if tc.method != "session/new" {
+				p.Resume = "s1"
+			}
+			if tc.method == "session/resume" {
+				p.Env = append(p.Env, "CODEBAY_FAKE_ACP_RESUME=1")
+			}
+			if err := s.StartOwnedChannel(p); err != nil {
+				t.Fatal(err)
+			}
+			ready := func() {
+				waitFor(t, events, protocol.EventAgentStatus, func(v any) bool { return v.(StatusEvent).Status == StatusRunning })
+				waitFor(t, events, protocol.EventAgentStatus, func(v any) bool { return v.(StatusEvent).Status == StatusReady })
+			}
+			ready()
+			if err := s.PromptOwnedChannel(PromptParams{ID: p.ID, ChannelTurn: 2, ChannelAttempt: "second", Text: "next"}); err != nil {
+				t.Fatal(err)
+			}
+			ready()
+			if tc.capability == "reject-launch" {
+				if _, err := os.Stat(setup + ".rejected"); err != nil {
+					t.Fatal("injected launch was not attempted")
+				}
+			}
+			raw, err := os.ReadFile(setup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			count := 1
+			if tc.capability == "reject" {
+				count = 2
+			}
+			if len(lines) != count {
+				t.Fatalf("unexpected setup: %s", raw)
+			}
+			for i, line := range lines {
+				var req struct {
+					Method string
+					Params struct {
+						SystemPrompt *acp.SystemPrompt
+						Meta         struct {
+							Antigravity struct{ SystemPrompt struct{ Append string } }
+						} `json:"_meta"`
+					}
+				}
+				if err := json.Unmarshal([]byte(line), &req); err != nil || req.Method != tc.method {
+					t.Fatalf("setup: %s", line)
+				}
+				sp := req.Params.SystemPrompt
+				if tc.agent == "antigravity" {
+					want := ""
+					if tc.method == "session/new" && i == 0 && tc.capability != "" {
+						want = instructions
+					}
+					if sp != nil || req.Params.Meta.Antigravity.SystemPrompt.Append != want {
+						t.Fatalf("unexpected AGY setup: %s", line)
+					}
+					continue
+				}
+				if tc.injected || count == 2 && i == 0 {
+					if sp == nil || sp.Mode != "append" || len(sp.Content) != 1 || sp.Content[0].Type != "text" || sp.Content[0].Text != instructions {
+						t.Fatalf("invalid system instructions: %s", line)
+					}
+				} else if sp != nil {
+					t.Fatalf("unexpected system instructions: %s", line)
+				}
+			}
+			want := "用户原文\nnext\n"
+			if !tc.injected {
+				want = instructions + want
+			}
+			if got, err := os.ReadFile(log); err != nil || string(got) != want {
+				t.Fatalf("turns=%q err=%v", got, err)
+			}
+		})
 	}
 }

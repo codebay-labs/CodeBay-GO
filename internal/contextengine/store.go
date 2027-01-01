@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -83,7 +84,8 @@ type planRange struct {
 // migrating fails, store is disabled and the engine degrades to passthrough.
 type store struct {
 	mu        sync.Mutex
-	db        *sql.DB
+	db        *sql.DB // immutable after openStore returns
+	closed    atomic.Bool
 	path      string
 	maxBytes  int64
 	disabled  bool
@@ -198,16 +200,14 @@ func migrate(db *sql.DB) error {
 func (s *store) close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.db == nil {
+	if s.closed.Swap(true) || s.db == nil {
 		return nil
 	}
-	err := s.db.Close()
-	s.db = nil
-	return err
+	return s.db.Close()
 }
 
 func (s *store) available() bool {
-	return s != nil && !s.disabled && s.db != nil
+	return s != nil && !s.disabled && s.db != nil && !s.closed.Load()
 }
 
 func (s *store) dirSizeLocked() int64 {
@@ -234,6 +234,9 @@ func (s *store) setSummary(id, summary string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return errors.New("context-engine: storage unavailable")
+	}
 	_, err := s.db.Exec(`UPDATE contents SET summary=? WHERE id=?`, summary, id)
 	s.secureFiles()
 	return err
@@ -245,6 +248,9 @@ func (s *store) getContent(id, sessionID string) (contentRow, bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return contentRow{}, false, errors.New("context-engine: storage unavailable")
+	}
 	var row contentRow
 	err := s.db.QueryRow(`SELECT id, session_id, conversation, branch, call_id, content_hash, raw, line_count, summary, created_at
 		FROM contents WHERE id=? AND session_id=?`, id, sessionID).
@@ -265,6 +271,9 @@ func (s *store) countContents(sessionID string) int {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return 0
+	}
 	var n int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM contents WHERE session_id=?`, sessionID).Scan(&n)
 	return n
@@ -285,6 +294,9 @@ func (s *store) searchContents(sessionID string, ids []string, ref, query string
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return nil, errors.New("context-engine: storage unavailable")
+	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -337,6 +349,9 @@ func (s *store) loadPlan(sessionID, conversation, branch string) (plan, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return plan{Version: 0}, nil
+	}
 	var version int
 	var entries string
 	err := s.db.QueryRow(`SELECT version, entries FROM plans WHERE session_id=? AND conversation=? AND branch=?`,
@@ -367,6 +382,9 @@ func (s *store) savePlan(sessionID, conversation, branch string, p plan, expecte
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return errors.New("context-engine: storage unavailable")
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -428,6 +446,9 @@ func (s *store) addUsage(row usageRow) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return errors.New("context-engine: storage unavailable")
+	}
 	// Expire old metering only, never recoverable history or saved plans.
 	if time.Since(s.lastPrune) > time.Hour {
 		if _, err := s.db.Exec("DELETE FROM usage WHERE ended_at>0 AND ended_at<?", time.Now().AddDate(0, 0, -30).UnixMilli()); err == nil {
@@ -459,6 +480,9 @@ func (s *store) lastUsage(ctx context.Context, sessionID, providerID string, sta
 	defer cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return usageRow{}, false
+	}
 	var row usageRow
 	var main int
 	q := `SELECT session_id, provider_id, conversation, request_id, at, ended_at, main, model, input, output, cache_read, cache_write, est_saved, recovery, ttft_ms
@@ -489,6 +513,9 @@ func (s *store) usageWindowStats(ctx context.Context, sessionID, providerID stri
 	defer cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return 0, 0
+	}
 	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(est_saved),0), COALESCE(SUM(recovery),0)
 		FROM usage WHERE session_id=? AND main=1 AND at BETWEEN ? AND ?
 		AND (?='' OR provider_id=? OR provider_id='')`,
@@ -502,6 +529,9 @@ func (s *store) deleteSession(sessionID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.available() {
+		return nil
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

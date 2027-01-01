@@ -518,6 +518,10 @@ func (rt *Route) toolStatus() (string, bool) {
 }
 
 func (rt *Route) toolCompress(args json.RawMessage) (string, bool) {
+	if !rt.beginSessionAccess() {
+		return "context-engine session cleared", true
+	}
+	defer rt.endSessionAccess()
 	rt.planMu.Lock()
 	defer rt.planMu.Unlock()
 	var a struct {

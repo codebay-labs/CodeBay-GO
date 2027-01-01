@@ -166,11 +166,11 @@ func TestChannelMCPMessageScopeAndPromptContext(t *testing.T) {
 		t.Fatal("expected dispatched turn")
 	}
 	for _, want := range []string{
-		"[消息可见范围]",
-		"全局递增",
-		"不代表漏收消息",
-		"按话题隔离",
-		"当前共享权限",
+		"[Message Scope]",
+		"increase globally",
+		"do not indicate missing messages",
+		"isolated by topic",
+		"Sharing:",
 	} {
 		if !strings.Contains(req.Prompt, want) {
 			t.Fatalf("turn prompt missing %q:\n%s", want, req.Prompt)
@@ -199,7 +199,7 @@ func TestChannelMCPMessageScopeAndPromptContext(t *testing.T) {
 	if readPayload.Scope.OldestID != firstMsg.ID || readPayload.Scope.NewestID <= firstMsg.ID+3 {
 		t.Fatalf("expected visible range spanning global ID gap across topics, got %+v", readPayload.Scope)
 	}
-	if readPayload.Scope.TopicTotal < 2 || !strings.Contains(readPayload.Scope.IDNote, "全局递增") {
+	if readPayload.Scope.TopicTotal < 2 || !strings.Contains(readPayload.Scope.IDNote, "increase globally") {
 		t.Fatalf("unexpected scope counts/note: %+v", readPayload.Scope)
 	}
 
@@ -279,7 +279,7 @@ func TestFeishuSingleTurnReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	req, ok := d.pop()
-	if !ok || !strings.Contains(req.Prompt, "飞书会自动同步") {
+	if !ok || !strings.Contains(req.Prompt, "Feishu syncs") {
 		t.Fatal("missing single-answer instruction")
 	}
 	ticket := channelmcp.Ticket{ID: req.SessionKey, Turn: req.MessageID}
@@ -1465,13 +1465,13 @@ func TestChannelMCPFollowupReview(t *testing.T) {
 	for _, want := range []string{"补充检查", "汇总结果"} {
 		h.OnTurnDone(ctx, ch.ID, top.ID, b.ID, "上一项结束")
 		req, ok := d.pop()
-		if !ok || req.Member.ID != b.ID || !strings.Contains(req.Prompt, "分工 "+want) {
+		if !ok || req.Member.ID != b.ID || !strings.Contains(req.Prompt, "assignment: "+want) {
 			t.Fatalf("missing followup %s: %s", want, req.Prompt)
 		}
 	}
 	h.OnTurnDone(ctx, ch.ID, top.ID, b.ID, "已汇总")
 	req, ok := d.pop()
-	if !ok || req.Member.ID != a.ID || !strings.Contains(req.Prompt, "请验收派单") {
+	if !ok || req.Member.ID != a.ID || !strings.Contains(req.Prompt, "Review assignment") {
 		t.Fatalf("missing review: %s", req.Prompt)
 	}
 	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "验收通过")

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/codebay-labs/codebay-go/internal/contextlaunch"
 )
 
 // binding is one allowed upstream base for a route.
@@ -30,6 +32,9 @@ type Route struct {
 	engine     *Engine
 	token      string
 	sessionID  string
+	gate       *sessionGate
+	epoch      uint64
+	generation uint64 // provider/model selection generation, guarded by mu
 	providerID string
 	agent      string
 	protocol   string
@@ -109,35 +114,38 @@ type routeStatus struct {
 // prepareResult carries the forwarded body and metering metadata for one
 // request.
 type prepareResult struct {
-	Body          []byte
-	Changed       bool
-	Protocol      string
-	Model         string
-	Main          bool
-	Conversation  string
-	Branch        string
-	EstSaved      int
-	Recovery      int
-	Folding       bool
-	AppliedFolds  int
-	OverBudget    bool
-	Budget        int
-	Trigger       int
-	Target        int
-	EstTokens     int
-	CanRewrite    bool
-	Reason        string
-	RequestID     string
-	At            time.Time
-	SkipMeter     bool
-	BodyRead      time.Duration
-	PrepareWait   time.Duration
-	PrepareTime   time.Duration
-	StoreBlocked  bool
-	Window        int
-	InputBudget   int
-	TriggerTokens int
-	TargetTokens  int
+	Body           []byte
+	Changed        bool
+	DecodedRequest bool // changed encoded request now carries plain JSON
+	Protocol       string
+	Model          string
+	Main           bool
+	Conversation   string
+	ProviderID     string
+	Generation     uint64
+	Branch         string
+	EstSaved       int
+	Recovery       int
+	Folding        bool
+	AppliedFolds   int
+	OverBudget     bool
+	Budget         int
+	Trigger        int
+	Target         int
+	EstTokens      int
+	CanRewrite     bool
+	Reason         string
+	RequestID      string
+	At             time.Time
+	SkipMeter      bool
+	BodyRead       time.Duration
+	PrepareWait    time.Duration
+	PrepareTime    time.Duration
+	StoreBlocked   bool
+	Window         int
+	InputBudget    int
+	TriggerTokens  int
+	TargetTokens   int
 }
 
 func normalizeProtocol(p string) (string, error) {
@@ -441,6 +449,8 @@ func (rt *Route) update(upd RouteUpdate) error {
 	}
 	if upd.ProviderID != "" {
 		if rt.providerID != upd.ProviderID {
+			rt.generation++
+			rt.meter = nil
 			if rt.providerID != "" {
 				rt.window = 0
 				rt.maxOutput = 0
@@ -463,6 +473,9 @@ func (rt *Route) update(upd RouteUpdate) error {
 	if upd.Model != "" {
 		model := canonicalRouteModel(upd.Model)
 		if model != rt.model {
+			rt.generation++
+			rt.meter = nil
+			rt.calibrationModel, rt.calibration = "", 0
 			rt.window = 0
 			rt.maxOutput = 0
 		}
@@ -542,9 +555,40 @@ func canonicalRouteModel(model string) string {
 	model = strings.TrimSpace(model)
 	var decoded string
 	if json.Unmarshal([]byte(model), &decoded) == nil {
-		return strings.TrimSpace(decoded)
+		model = strings.TrimSpace(decoded)
+	}
+	// DSH's Magpie picker returns ["magpie", "provider/model"], but
+	// the local Magpie gateway receives the qualified provider/model on the
+	// OpenAI wire. Retain that qualification: never borrow a window from a
+	// different provider merely because the model slug happens to match.
+	var selector []string
+	if json.Unmarshal([]byte(model), &selector) == nil && len(selector) == 2 && selector[0] == "magpie" {
+		qualified := strings.TrimSpace(selector[1])
+		provider, name, ok := strings.Cut(qualified, "/")
+		if ok && strings.TrimSpace(provider) != "" && strings.TrimSpace(name) != "" {
+			return qualified
+		}
 	}
 	return model
+}
+
+// matchesBudgetModel preserves the route selector as its generation identity.
+// Claude's explicit [1m] suffix is a picker mode, not part of the wire model.
+// Other protocols and agents retain exact canonical matching.
+func (rt *Route) matchesBudgetModel(model string) bool {
+	if rt.model == "" {
+		return false
+	}
+	wire := canonicalRouteModel(model)
+	if wire == rt.model {
+		return true
+	}
+	if rt.agent == "claudeCode" {
+		if declared, _ := contextlaunch.ClaudeDeclaredModelWindow(rt.model); declared != "" {
+			return wire == declared
+		}
+	}
+	return false
 }
 
 // Do not classify arbitrary POST bodies as model calls. Restrict context
@@ -578,7 +622,30 @@ func (rt *Route) requestMeta(r *http.Request, path, protocol string, body []byte
 			At: time.Now(), SkipMeter: true,
 		}
 	}
-	return rt.prepareContext(r.Context(), body, protocol, path, modelHint, reqID)
+	// Any body-integrity declaration makes the wire body immutable, whether
+	// the representation is plain JSON or compressed.
+	if hasBodyIntegrityHeaders(r.Header) {
+		return rt.prepareWithObserveReason(r.Context(), body, protocol, path, modelHint, reqID, "request body integrity protected")
+	}
+	encoding := contextBodyEncoding(r.Header)
+	if encoding == "identity" {
+		return rt.prepareContext(r.Context(), body, protocol, path, modelHint, reqID)
+	}
+	decoded, ok := decodeContextBody(body, encoding, maxDecodedContextBody)
+	if !ok {
+		return rt.prepareWithObserveReason(r.Context(), body, protocol, path, modelHint, reqID, "unsupported request encoding")
+	}
+	meta := rt.prepareContext(r.Context(), decoded, protocol, path, modelHint, reqID)
+	if !meta.Changed {
+		// The parser inspected plain JSON but the original encoded bytes and
+		// headers remain authoritative if no context rewrite took place.
+		meta.Body = body
+	} else {
+		// Modified JSON is sent as identity with a newly computed length;
+		// retaining the old Content-Encoding would corrupt the request.
+		meta.DecodedRequest = true
+	}
+	return meta
 }
 
 // handleProxy is invoked by the loopback HTTP server for an allowed binding.
@@ -607,6 +674,26 @@ func (rt *Route) getModel() string {
 	return rt.model
 }
 
+// beginSessionAccess prevents an old route from repopulating a cleared
+// session. Keep the returned read lock until all persistence is complete.
+func (rt *Route) beginSessionAccess() bool {
+	if rt.gate == nil {
+		return true
+	}
+	rt.gate.mu.RLock()
+	if rt.epoch != rt.gate.epoch {
+		rt.gate.mu.RUnlock()
+		return false
+	}
+	return true
+}
+
+func (rt *Route) endSessionAccess() {
+	if rt.gate != nil {
+		rt.gate.mu.RUnlock()
+	}
+}
+
 // prepare computes the folded request body, persists new folds and updates
 // status. It retries on optimistic plan version conflicts without touching the
 // network.
@@ -614,13 +701,25 @@ func (rt *Route) prepare(body []byte, protocol, pathHint, modelHint, requestID s
 	return rt.prepareContext(context.Background(), body, protocol, pathHint, modelHint, requestID)
 }
 
-func (rt *Route) prepareContext(ctx context.Context, body []byte, protocol, pathHint, modelHint, requestID string) (result *prepareResult) {
+func (rt *Route) prepareContext(ctx context.Context, body []byte, protocol, pathHint, modelHint, requestID string) *prepareResult {
+	return rt.prepareWithObserveReason(ctx, body, protocol, pathHint, modelHint, requestID, "")
+}
+
+func (rt *Route) prepareWithObserveReason(ctx context.Context, body []byte, protocol, pathHint, modelHint, requestID, observeReason string) (result *prepareResult) {
 	waitStarted := time.Now()
+	if !rt.beginSessionAccess() {
+		return &prepareResult{Body: body, Protocol: protocol, Model: modelHint, RequestID: requestID, At: time.Now(), Reason: "session cleared", SkipMeter: true}
+	}
+	defer rt.endSessionAccess()
 	rt.planMu.Lock()
 	wait := time.Since(waitStarted)
 	prepareStarted := time.Now()
+	rt.mu.Lock()
+	providerID, generation := rt.providerID, rt.generation
+	rt.mu.Unlock()
 	defer func() {
 		if result != nil {
+			result.ProviderID, result.Generation = providerID, generation
 			result.PrepareWait = wait
 			result.PrepareTime = time.Since(prepareStarted)
 		}
@@ -632,6 +731,21 @@ func (rt *Route) prepareContext(ctx context.Context, body []byte, protocol, path
 			// waiting for the folding plan. Never parse or mutate the plan
 			// for work the agent has already abandoned.
 			return &prepareResult{Body: body, Protocol: protocol, Model: modelHint, RequestID: requestID, At: time.Now(), Reason: "cancelled before preparation", SkipMeter: true}
+		}
+		if observeReason != "" {
+			// Unknown/immutable wire requests cannot establish that they
+			// are the main inference merely from the route's model hint.
+			// Preserve an already verified main sample/plan. Auxiliary
+			// usage may still be recorded if the response identifies it.
+			res := &prepareResult{Protocol: protocol, Model: modelHint, RequestID: requestID, At: time.Now(), Reason: observeReason}
+			rt.mu.Lock()
+			noObservation := rt.status.At == 0
+			rt.mu.Unlock()
+			if noObservation {
+				rt.recordObserve(res)
+			}
+			res.Body = body
+			return res
 		}
 		res, retry := rt.prepareOnce(body, protocol, pathHint, modelHint, requestID)
 		if retry {
@@ -699,7 +813,7 @@ func (rt *Route) prepareOnce(body []byte, protocol, pathHint, modelHint, request
 	window := rt.window
 	tools := rt.tools
 	maxOutput := rt.maxOutput
-	if rt.model == "" || canonicalRouteModel(model) != rt.model {
+	if !rt.matchesBudgetModel(model) {
 		window = 0
 		maxOutput = 0
 	}

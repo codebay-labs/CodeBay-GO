@@ -118,11 +118,11 @@ func (r RoleKind) DefaultModelHint() string {
 
 // JudgePersonaNote is the line a judging member's prompt carries so it does not
 // try to run the work it was asked to opine on.
-const JudgePersonaNote = "你是判断型成员：只读与给意见，不执行命令、不改文件、不装环境。需要动手的部分请 @ 对应的产能型成员。"
+const JudgePersonaNote = "Read and advise only. Never run commands, edit files or install tools. Delegate execution to a hands-on member."
 
 // DesignPersonaNote keeps a design member on docs and proposals instead of
 // drifting into implementation work that belongs to an executing member.
-const DesignPersonaNote = "你是设计型成员：主要负责写文档与架构设计、前端设计、API 接口设计，输出清晰可落地的方案与文档，可在工作区及其子项目的 .docs/shared/<任务>/demo/、工作区 docs 内原型目录或 designs/ 中用文件工具创建 HTML/CSS/JS 等独立设计产物；不执行任意脚本、编译、测试或安装，也不直接改业务代码，需要落地实现请 @ 对应的产能型成员。"
+const DesignPersonaNote = "Design documents, architecture, interfaces and APIs. Use file tools for standalone HTML/CSS/JS prototypes only in workspace or subproject .docs/shared/<task>/demo/, docs prototype directories or designs/. Never run arbitrary scripts, build, test, install or change application code. Delegate implementation to a hands-on member."
 
 // RoleLabel names a member's trade for the roster, empty when unset.
 func (m Member) RoleLabel() string {

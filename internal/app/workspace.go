@@ -883,6 +883,10 @@ type paneResizeOvershootKey struct{}
 // parent chain of workspaceMain, so collapsing or expanding never remounts
 // message lists, markdown caches, scroll offsets, or input focus.
 func (a *App) workspaceBody() {
+	if a.showBrandSplash() {
+		a.startupSplashView()
+		return
+	}
 	if a.daemonUnavailable || a.daemonStarting {
 		a.daemonUnavailableView()
 		return

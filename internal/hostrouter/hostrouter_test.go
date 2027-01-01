@@ -437,6 +437,9 @@ func TestBridgeRemoteTurnMCPApprovalWorktreeAndReconnect(t *testing.T) {
 	starts, prompts := fake.startCount, fake.promptCount
 	lastStart := fake.lastStart
 	fake.mu.Unlock()
+	if lastStart.ChannelInstructions == "" || !strings.HasPrefix(lastStart.Prompt, lastStart.ChannelInstructions) || strings.Contains(lastStart.ChannelInstructions, "first\n") {
+		t.Fatal("remote start must preserve the inline fallback separately from user data")
+	}
 	if lastStart.CompactPercent != 80 {
 		t.Fatal("remote threshold missing", lastStart.CompactPercent)
 	}

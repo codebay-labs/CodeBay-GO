@@ -10,11 +10,13 @@ package acp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
@@ -98,9 +100,38 @@ type PromptCapabilities struct {
 
 // AgentCapabilities is what the agent reported at initialize.
 type AgentCapabilities struct {
+	Meta                json.RawMessage            `json:"_meta,omitempty"`
 	LoadSession         bool                       `json:"loadSession"`
 	PromptCapabilities  PromptCapabilities         `json:"promptCapabilities"`
 	SessionCapabilities map[string]json.RawMessage `json:"sessionCapabilities"`
+}
+
+// AntigravityAppend checks the vendor extension independently of ACP's standard field.
+func (c AgentCapabilities) AntigravityAppend() bool {
+	var meta struct {
+		Antigravity struct{ SystemPrompt struct{ Append bool } }
+	}
+	return json.Unmarshal(c.Meta, &meta) == nil && meta.Antigravity.SystemPrompt.Append
+}
+
+// AntigravitySessionMeta preserves other extensions and existing append text.
+// Copy each level so an MCP retry or a reopen cannot accumulate instructions.
+func AntigravitySessionMeta(base map[string]any, text string) map[string]any {
+	meta := map[string]any{}
+	maps.Copy(meta, base)
+	vendor, _ := base["antigravity"].(map[string]any)
+	agy := map[string]any{}
+	maps.Copy(agy, vendor)
+	current, _ := vendor["systemPrompt"].(map[string]any)
+	prompt := map[string]any{}
+	maps.Copy(prompt, current)
+	if previous, _ := current["append"].(string); previous != "" {
+		text = previous + "\n\n" + text
+	}
+	prompt["append"] = text
+	agy["systemPrompt"] = prompt
+	meta["antigravity"] = agy
+	return meta
 }
 
 // CanLoadSession reports whether a saved session can be reopened: loadSession,
@@ -153,17 +184,33 @@ type SessionRef struct {
 	SessionID string `json:"sessionId"`
 }
 
+// SystemPrompt is the text-only append mode shared by Claude and Codex.
+type SystemPrompt struct {
+	Mode    string         `json:"mode"`
+	Content []ContentBlock `json:"content"`
+}
+
+func (c AgentCapabilities) AppendInstructions(text string) *SystemPrompt {
+	raw := bytes.TrimSpace(c.SessionCapabilities["systemPrompt"])
+	if text == "" || len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		return nil
+	}
+	return &SystemPrompt{Mode: "append", Content: []ContentBlock{{Type: "text", Text: text}}}
+}
+
 type sessionParams struct {
-	Cwd        string           `json:"cwd"`
-	McpServers []map[string]any `json:"mcpServers"`
-	Meta       map[string]any   `json:"_meta,omitempty"`
+	SystemPrompt *SystemPrompt    `json:"systemPrompt,omitempty"`
+	Cwd          string           `json:"cwd"`
+	McpServers   []map[string]any `json:"mcpServers"`
+	Meta         map[string]any   `json:"_meta,omitempty"`
 }
 
 type loadSessionParams struct {
-	SessionID  string           `json:"sessionId"`
-	Cwd        string           `json:"cwd"`
-	McpServers []map[string]any `json:"mcpServers"`
-	Meta       map[string]any   `json:"_meta,omitempty"`
+	SystemPrompt *SystemPrompt    `json:"systemPrompt,omitempty"`
+	SessionID    string           `json:"sessionId"`
+	Cwd          string           `json:"cwd"`
+	McpServers   []map[string]any `json:"mcpServers"`
+	Meta         map[string]any   `json:"_meta,omitempty"`
 }
 
 type promptParams struct {
@@ -567,11 +614,15 @@ func (c *Client) NewSession(ctx context.Context, dir string, mcp []map[string]an
 // NewSessionWithMeta opens a conversation in dir with optional ACP _meta
 // parameters attached to session/new.
 func (c *Client) NewSessionWithMeta(ctx context.Context, dir string, mcp []map[string]any, meta map[string]any) (SessionInfo, error) {
+	return c.NewSessionWithInstructions(ctx, dir, mcp, meta, nil)
+}
+
+func (c *Client) NewSessionWithInstructions(ctx context.Context, dir string, mcp []map[string]any, meta map[string]any, prompt *SystemPrompt) (SessionInfo, error) {
 	var out rawSessionResult
 	if mcp == nil {
 		mcp = []map[string]any{}
 	}
-	params := sessionParams{Cwd: dir, McpServers: mcp}
+	params := sessionParams{Cwd: dir, McpServers: mcp, SystemPrompt: prompt}
 	if len(meta) > 0 {
 		params.Meta = meta
 	}
@@ -593,6 +644,10 @@ func (c *Client) LoadSession(ctx context.Context, id, dir string, mcp []map[stri
 // LoadSessionWithMeta reopens a saved conversation with optional ACP _meta
 // parameters attached to session/load or session/resume.
 func (c *Client) LoadSessionWithMeta(ctx context.Context, id, dir string, mcp []map[string]any, caps AgentCapabilities, meta map[string]any) (SessionInfo, error) {
+	return c.LoadSessionWithInstructions(ctx, id, dir, mcp, caps, meta, nil)
+}
+
+func (c *Client) LoadSessionWithInstructions(ctx context.Context, id, dir string, mcp []map[string]any, caps AgentCapabilities, meta map[string]any, prompt *SystemPrompt) (SessionInfo, error) {
 	if mcp == nil {
 		mcp = []map[string]any{}
 	}
@@ -600,7 +655,7 @@ func (c *Client) LoadSessionWithMeta(ctx context.Context, id, dir string, mcp []
 	if caps.ResumeInsteadOfLoad() {
 		method = "session/resume"
 	}
-	params := loadSessionParams{SessionID: id, Cwd: dir, McpServers: mcp}
+	params := loadSessionParams{SessionID: id, Cwd: dir, McpServers: mcp, SystemPrompt: prompt}
 	if len(meta) > 0 {
 		params.Meta = meta
 	}

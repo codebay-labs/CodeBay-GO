@@ -82,6 +82,7 @@ func (a *App) daemonCallNow(method string, params, out any) error {
 // files on its own.
 func (a *App) markDaemonUnavailable(err error) {
 	a.daemonUnavailable = true
+	a.brandSplashPending = false
 	if err != nil {
 		a.daemonDownReason = err.Error()
 	}

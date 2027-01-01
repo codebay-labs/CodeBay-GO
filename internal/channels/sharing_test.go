@@ -27,7 +27,7 @@ func TestChannelSharingScopeAndTextRecall(t *testing.T) {
 	if err != nil || !ok || !strings.Contains(next.Prompt, "current") || !next.ResetSession || next.ResumeSessionID != "" {
 		t.Fatal("new request missing or old session resumed", err)
 	}
-	for _, secret := range []string{"first-private", "old-only-result", "old-evidence", "只汇报新增证据", "均停止自动接力", "查阅:#", "workspace_get", "artifact_publish", "执行前检查是否已有相同工作"} {
+	for _, secret := range []string{"first-private", "old-only-result", "old-evidence", "Report results and new changes only", "pause automatic handoffs", "lookup:#", "workspace_get", "artifact_publish", "Avoid duplicate assignments"} {
 		if strings.Contains(next.Prompt, secret) {
 			t.Fatalf("disabled content in prompt: %s", secret)
 		}
@@ -124,7 +124,7 @@ func TestChannelCustomKeywordAndSpacedRoles(t *testing.T) {
 	}
 	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "[[请求:role:Data QA verify this]]")
 	req, ok = d.pop()
-	if !ok || req.Member.ID != b.ID || !strings.Contains(req.Prompt, "分工 verify this") {
+	if !ok || req.Member.ID != b.ID || !strings.Contains(req.Prompt, "assignment: verify this") {
 		t.Fatal("spaced role not resolved")
 	}
 	if _, err := h.store.DeleteMember(b.ID); err != nil {

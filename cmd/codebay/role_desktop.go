@@ -60,6 +60,7 @@ func runRole(args []string) {
 	state := app.New()
 	mygo.App.SetName(app.Name)
 	mygo.App.WhenReady(func() {
+		state.PrepareBrandStartup()
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:                app.Name,
 			Width:                1280,

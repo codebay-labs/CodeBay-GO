@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -101,11 +102,12 @@ type Engine struct {
 	models         map[string]int
 	explicitModels map[string]int
 
-	mu       sync.Mutex
-	byToken  map[string]*Route
-	bySess   map[string]*Route
-	closed   bool
-	shutdown chan struct{}
+	mu           sync.Mutex
+	byToken      map[string]*Route
+	bySess       map[string]*Route
+	sessionGates sync.Map // session ID -> *sessionGate
+	closed       bool
+	shutdown     chan struct{}
 
 	wg sync.WaitGroup
 
@@ -114,6 +116,9 @@ type Engine struct {
 	publicClientOnce sync.Once
 	publicClientVal  *http.Client
 	publicDial       func(context.Context, string, string) (net.Conn, error)
+	codexPublicOnce  sync.Once
+	codexPublicVal   *http.Client
+	officialProxy    func(*url.URL) (*url.URL, error)
 }
 
 // New creates an engine rooted at opts.Dir. Storage failures degrade to
@@ -128,12 +133,13 @@ func New(opts Options) *Engine {
 		}
 	}
 	e := &Engine{
-		opts:       opts,
-		store:      openStore(opts.Dir, opts.MaxBytes),
-		byToken:    map[string]*Route{},
-		bySess:     map[string]*Route{},
-		shutdown:   make(chan struct{}),
-		publicDial: dialPublicContext,
+		opts:          opts,
+		store:         openStore(opts.Dir, opts.MaxBytes),
+		byToken:       map[string]*Route{},
+		bySess:        map[string]*Route{},
+		shutdown:      make(chan struct{}),
+		publicDial:    dialPublicContext,
+		officialProxy: officialProxyFromEnvironment(),
 	}
 	e.models = loadModelWindows(opts.Models)
 	e.explicitModels = map[string]int{}
@@ -161,11 +167,30 @@ func (e *Engine) StoreError() error {
 	return nil
 }
 
+// sessionGate serializes explicit clearing with persistent writes for one
+// session, including writes from routes that were replaced before the clear.
+// No engine-global lock is held while waiting for a session to drain.
+type sessionGate struct {
+	mu    sync.RWMutex
+	epoch uint64
+}
+
+func (e *Engine) sessionGate(id string) *sessionGate {
+	if gate, ok := e.sessionGates.Load(id); ok {
+		return gate.(*sessionGate)
+	}
+	gate, _ := e.sessionGates.LoadOrStore(id, &sessionGate{})
+	return gate.(*sessionGate)
+}
+
 // OpenRoute registers a new session route and returns its proxy handle.
 func (e *Engine) OpenRoute(ctx context.Context, opts RouteOptions) (*Route, error) {
 	if opts.SessionID == "" {
 		return nil, errors.New("context-engine: empty session id")
 	}
+	gate := e.sessionGate(opts.SessionID)
+	gate.mu.RLock()
+	defer gate.mu.RUnlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -180,6 +205,9 @@ func (e *Engine) OpenRoute(ctx context.Context, opts RouteOptions) (*Route, erro
 		engine:      e,
 		token:       token,
 		sessionID:   opts.SessionID,
+		gate:        gate,
+		epoch:       gate.epoch,
+		generation:  1,
 		providerID:  opts.ProviderID,
 		agent:       opts.Agent,
 		protocol:    opts.Protocol,
@@ -232,6 +260,11 @@ func (e *Engine) CloseRoute(sessionID string) {
 
 // ClearSession removes persisted data for one session.
 func (e *Engine) ClearSession(sessionID string) error {
+	gate := e.sessionGate(sessionID)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	// Invalidate every previously opened route, not just the active one.
+	gate.epoch++
 	e.CloseRoute(sessionID)
 	if e.store == nil {
 		return nil
@@ -284,7 +317,7 @@ func (e *Engine) Usage(ctx context.Context, q UsageQuery) Reading {
 				out.Health, out.Reason = "storage", "storage_unavailable"
 			case !st.Tools:
 				out.Health, out.Reason = "tools", "recovery_tools_unavailable"
-			case st.OverBudget:
+			case st.OverBudget || (out.ProxyUsage == "measured" && st.InputBudget > 0 && out.Input > uint64(st.InputBudget)):
 				out.Health, out.Reason = "budget", "over_budget"
 			case st.LastReason != "":
 				out.Health, out.Reason = "observe", builtinReason(st.LastReason)
@@ -484,6 +517,14 @@ func (e *Engine) httpClient() *http.Client {
 func (e *Engine) publicHTTPClient() *http.Client {
 	e.publicClientOnce.Do(func() { e.publicClientVal = newContextHTTPClient(e.publicDial) })
 	return e.publicClientVal
+}
+
+func (e *Engine) codexPublicHTTPClient() *http.Client {
+	if e.officialProxy == nil {
+		return e.publicHTTPClient()
+	}
+	e.codexPublicOnce.Do(func() { e.codexPublicVal = newContextHTTPClient(e.dialCodexOfficial) })
+	return e.codexPublicVal
 }
 
 // serveHTTP handles direct loopback requests under /ctx/<token>/...

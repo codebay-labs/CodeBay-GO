@@ -126,8 +126,9 @@ func TestRosterUsesSkillLookup(tst *testing.T) {
 	}
 	other := ch.Members[0]
 	prompt := channels.BuildPrompt(filled, ch.Topics[0], other, nil, nil, true, false)
-	if strings.Contains(prompt, "要查正式环境日志") || !strings.Contains(prompt, "member_list") {
-		tst.Fatal(prompt)
+	instructions := (channels.TurnRequest{Channel: filled, Member: other}).SessionInstructions()
+	if strings.Contains(prompt+instructions, "要查正式环境日志") || !strings.Contains(instructions, "member_list") || !strings.Contains(prompt, "Recommended skills: 2") {
+		tst.Fatal(prompt, instructions)
 	}
 	h.hub.SetSkillNotes(state.fillSkillNotes)
 	lookup := h.hub.ChannelTool(other.Remote, channelmcp.Ticket{ID: channels.SessionKey(ch.ID, ch.Topics[0].ID, other.ID)}, channelmcp.Call{Name: "member_list", Args: channelmcp.Args{Target: m.Handle, Text: "正式"}})

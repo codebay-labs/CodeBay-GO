@@ -524,7 +524,7 @@ func TestMentionAndPromptWithGeneratedHandle(t *testing.T) {
 		SenderName:   "Dev",
 		SenderHandle: "bot-222222",
 	})
-	if got != "Dev (@bot-222222, 本地)" {
-		t.Fatalf("formatSender = %q, want %q", got, "Dev (@bot-222222, 本地)")
+	if got != "Dev (@bot-222222, local)" {
+		t.Fatalf("formatSender = %q, want %q", got, "Dev (@bot-222222, local)")
 	}
 }

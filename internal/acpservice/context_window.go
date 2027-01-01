@@ -22,7 +22,7 @@ func (s *Service) syncCodexContextWindow(sess *Session, reported int) {
 	}
 	model := sess.contextModel
 	if option, ok := acp.FindConfig(sess.config, "model"); ok && option.CurrentValue != "" {
-		model = contextlaunch.CodexModelName(option.CurrentValue)
+		model = contextlaunch.CodexWireModelName(option.CurrentValue)
 		if model == "" {
 			// Keep a provider-specific opaque selector unequal to every
 			// official catalog slug. The route must not inherit its old window.
@@ -48,7 +48,7 @@ func (s *Service) syncCodexContextWindow(sess *Session, reported int) {
 	}
 	// A composite selector does not identify one model in the wire protocol.
 	// Never borrow a numeric budget from the provider's other model.
-	if contextlaunch.CodexModelName(model) != model {
+	if contextlaunch.CodexWireModelName(model) != model {
 		reported = 0
 	}
 	if reported >= 1024 && reported <= 1<<30 {

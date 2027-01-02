@@ -214,7 +214,13 @@ func (a *App) channelPoliciesSection(ch channels.Channel) {
 // The member view also includes implicit rules, which cannot be removed here.
 func (a *App) channelPolicyRow(ch channels.Channel, rule policy.Rule, editable bool) {
 	p := a.palette
-	ui.Column().Key("ch-pol:"+rule.ID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+	key := rule.ID
+	if key == "" {
+		// Generated member/lead policies are not persisted and have no ID.
+		// Distinguish their actual rules rather than reusing one empty key.
+		key = fmt.Sprintf("implicit:%s:%s:%s:%t:%t:%s", rule.Remote, rule.Deny, rule.Match, rule.DesignOnly, rule.CoordinatorOnly, rule.Why)
+	}
+	ui.Column().Key("ch-pol:"+key).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		if editable {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 				host := policy.HostLabel(rule.Remote)

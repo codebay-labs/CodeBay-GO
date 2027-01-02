@@ -441,8 +441,21 @@ func TestCodingWorkspaceKeepsItsOwnGround(tst *testing.T) {
 			if a.workspaceCardGround() != term {
 				tst.Fatalf("terminal workspace ground = %v, want %v", a.workspaceCardGround(), term)
 			}
+			if options := a.terminalOptions(); options.Theme == nil || options.Theme.Background != term {
+				tst.Fatalf("live terminal options no longer use the chosen theme: %+v", options.Theme)
+			}
+			// Footer controls/text vary with the native font metrics (Intel
+			// snapshots hit a tinted control at x=800). Sample the actual
+			// blank left padding, before the row's 12pt content inset,
+			// exactly as TestMiddleCardKeepsTheTerminalThemesGround does.
+			// Both samples still require the literal custom terminal color.
+			tt.MoveTo(ui.Point{X: 1, Y: 1})
+			settle()
+			footerX := int(a.resolvedRailWidth()+homeColumnGap) + 8
+			footerY := 820 - int(cardInset) - int(statusBarHeight)/2
 			assertWorkspaceZone(tst, tt.Image(), "terminal card", term, []cardGroundPoint{
-				{"footer inside card", 800, 820 - int(cardInset) - int(statusBarHeight)/2},
+				{"footer left padding", footerX, footerY - 2},
+				{"footer left padding lower", footerX, footerY + 2},
 			})
 			assertWorkspaceZone(tst, tt.Image(), "terminal drawer", a.palette.Drawer, []cardGroundPoint{{"blank", 200, 600}})
 			a.switchMode(workspace.Channels)

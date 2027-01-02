@@ -40,6 +40,21 @@ func highlightColors(img *image.RGBA, r ui.Rect) (yellow, orange int) {
 		gb := int(c.G) - int(c.B)
 		return gb-rg >= 15 && gb >= 15
 	}
+	// Native Intel and ARM font rasterizers blend the edge of the orange
+	// current mark slightly differently. A warm pixel within two pixels
+	// of an orange band is its antialias fringe, not a separate ordinary
+	// match. Keep the same >=12 negative/positive threshold for genuinely
+	// separate yellow bands, even if they are adjacent to the current match.
+	nearOrange := func(x, y int) bool {
+		for py := max(y-2, y0); py < min(y+3, y1); py++ {
+			for px := max(x-2, x0); px < min(x+3, x1); px++ {
+				if isOrange(img.RGBAAt(px, py)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	for y := y0; y < y1; y++ {
 		orun, yrun := 0, 0
 		flushOrange := func() {
@@ -65,7 +80,7 @@ func highlightColors(img *image.RGBA, r ui.Rect) (yellow, orange int) {
 				continue
 			}
 			flushOrange()
-			if isYellow(c) {
+			if isYellow(c) && !nearOrange(x, y) {
 				yrun++
 				continue
 			}
@@ -312,6 +327,9 @@ func TestChannelFindHighlightsTextAcrossMessagesAndThemes(tst *testing.T) {
 				tst.Fatalf("expected one Chinese match, texts = %v", tt.Texts())
 			}
 			selectCurrentChannelSearchResult(tst, tt, a)
+			if hs := a.channels.channelFindHighlightState(); hs.Query != "告警" || hs.CurrentID != mUser.ID || !hs.Active {
+				tst.Fatalf("Chinese search highlight state is stale: %+v", hs)
+			}
 			img = tt.Image()
 			assertHighlightMark(tst, img, findRect(userText), "current Chinese user query", false, true)
 			assertHighlightMark(tst, img, findRect(memberText), "member without Chinese hit", false, false)
@@ -633,4 +651,26 @@ func TestChannelFindHighlightsStreamingBody(tst *testing.T) {
 	tt.Advance(2 * time.Second)
 	tt.Frame()
 	assertHighlightMark(tst, tt.Image(), bodyRect(), "completed markdown after stream ordinary", true, false)
+}
+
+// The Intel renderer can produce a thin yellow antialias fringe on a current
+// orange mark; a separate genuine yellow match must still count.
+func TestFindHighlightRasterDistinguishesOrangeFringeFromOrdinaryMatch(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 80, 40))
+	fill := func(x0, y0, x1, y1 int, c color.RGBA) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				img.SetRGBA(x, y, c)
+			}
+		}
+	}
+	fill(0, 0, 80, 40, color.RGBA{R: 25, G: 25, B: 25, A: 255})
+	orange := color.RGBA{R: 190, G: 120, B: 60, A: 255}
+	yellow := color.RGBA{R: 170, G: 155, B: 70, A: 255}
+	fill(10, 10, 30, 24, orange)
+	fill(10, 9, 30, 10, yellow)
+	r := ui.Rect{X: 0, Y: 0, W: 80, H: 40}
+	assertHighlightMark(t, img, r, "current only with native edge fringe", false, true)
+	fill(40, 10, 60, 24, yellow)
+	assertHighlightMark(t, img, r, "distinct ordinary result next to current", true, true)
 }

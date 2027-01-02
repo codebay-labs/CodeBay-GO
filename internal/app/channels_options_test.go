@@ -243,16 +243,28 @@ func TestMemberOptionsRefreshPreservesScroll(tst *testing.T) {
 	if scroll.MaxY() <= 0 {
 		tst.Fatalf("expected scrollable modal body, got maxY=%v", scroll.MaxY())
 	}
-	targetY := min(scroll.MaxY(), float32(120))
-	scroll.ScrollTo(0, targetY)
-	tt.Frame()
-	beforeY := scroll.Y()
-	if beforeY < targetY-1 {
-		tst.Fatalf("scroll did not move before refresh: got %v want >= %v", beforeY, targetY-1)
+	// The redesigned header and environment/Agent sections are taller than
+	// the old modal. Scroll to the real Refresh button along the form body,
+	// rather than assuming it is visible after a fixed 120 DIP offset.
+	var beforeY float32
+	var clickErr error
+	for y := min(scroll.MaxY(), float32(120)); ; y = min(scroll.MaxY(), y+40) {
+		scroll.ScrollTo(0, y)
+		tt.Frame()
+		beforeY = scroll.Y()
+		if beforeY < y-1 {
+			tst.Fatalf("scroll did not move before refresh: got %v want >= %v", beforeY, y-1)
+		}
+		clickErr = tt.Click("刷新选项")
+		if clickErr == nil || y >= scroll.MaxY() {
+			break
+		}
 	}
-
-	if err := tt.Click("刷新选项"); err != nil {
-		tst.Fatalf("click refresh: %v; %v", err, tt.Texts())
+	if clickErr != nil {
+		tst.Fatalf("refresh unreachable after scrolling to %v / %v: %v; %v", beforeY, scroll.MaxY(), clickErr, tt.Texts())
+	}
+	if beforeY <= 0 {
+		tst.Fatal("refresh must be exercised from a scrolled position")
 	}
 	tt.Frame()
 	if got := scroll.Y(); got < beforeY-1 {

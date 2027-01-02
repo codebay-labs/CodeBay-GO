@@ -87,11 +87,11 @@ func New(t testing.TB, agent string, managed bool) *Fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.AddMember(channels.Member{ChannelID: ch.ID, Handle: "验收员", DisplayName: "验收员", AgentKind: "claudeCode", WorkDir: root, Role: "独立验收，避免凭自述判定完成", Enabled: true})
+	coordinator, err := st.AddMember(channels.Member{ChannelID: ch.ID, Handle: "协调员", DisplayName: "协调员", AgentKind: "claudeCode", WorkDir: root, Role: "协调验收进度，不执行具体验收", Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch.LeadMemberID = peer.ID
+	ch.LeadMemberID = coordinator.ID
 	ch.Collaboration.Developer = peer.ID
 	ch.Collaboration.Builder = member.ID
 	if ch, err = st.UpdateChannel(ch); err != nil {

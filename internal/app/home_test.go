@@ -216,13 +216,13 @@ func TestHomeBlankPageShowsTheCover(t *testing.T) {
 }
 
 // TestHomeComposerSendButtonFollowsTheDraft types into the composer and watches
-// the send button go from quiet grey to blue, in both appearances.
+// the send button go from the quiet chrome token to the Sage accent, in both appearances.
 func TestHomeComposerSendButtonFollowsTheDraft(t *testing.T) {
 	state := homeTestApp(t)
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	if got := homeSendPixel(t, tt); !homeNear(got, hex(0xF0F2F6)) {
-		t.Fatalf("light idle send = %v, want #F0F2F6", got)
+	if got, want := homeSendPixel(t, tt), PaletteFor("", false).Raised; !homeNear(got, want) {
+		t.Fatalf("light idle send = %v, want %v", got, want)
 	}
 
 	chip, ok := tt.Find("主工作区")
@@ -235,21 +235,21 @@ func TestHomeComposerSendButtonFollowsTheDraft(t *testing.T) {
 		t.Fatalf("typed draft = %q; the composer did not take the keystrokes", state.draft)
 	}
 	tt.Frame()
-	if got := homeSendPixel(t, tt); !homeNear(got, hex(0x176ECD)) {
-		t.Fatalf("light ready send = %v, want #176ECD", got)
+	if got, want := homeSendPixel(t, tt), PaletteFor("", false).Brand; !homeNear(got, want) {
+		t.Fatalf("light ready send = %v, want %v", got, want)
 	}
 
-	// Dark takes its own pair: the quiet disc lifts, the ready disc turns light blue.
+	// Dark takes its own quiet and ready theme tokens.
 	state.setDraft("")
 	tt.SetDark(true)
 	tt.Frame()
-	if got := homeSendPixel(t, tt); !homeNear(got, hex(0x34363E)) {
-		t.Fatalf("dark idle send = %v, want #34363E", got)
+	if got, want := homeSendPixel(t, tt), PaletteFor("", true).Raised; !homeNear(got, want) {
+		t.Fatalf("dark idle send = %v, want %v", got, want)
 	}
 	state.setDraft("重做首页")
 	tt.Frame()
-	if got := homeSendPixel(t, tt); !homeNear(got, hex(0x75B6FF)) {
-		t.Fatalf("dark ready send = %v, want #75B6FF", got)
+	if got, want := homeSendPixel(t, tt), PaletteFor("", true).Brand; !homeNear(got, want) {
+		t.Fatalf("dark ready send = %v, want %v", got, want)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/cron"
@@ -380,43 +381,73 @@ func assertSettingsSplit(t *testing.T, tt *ui.Tester, dark bool, listPoints, mai
 
 func TestCodingWorkspaceKeepsItsOwnGround(tst *testing.T) {
 	for _, dark := range []bool{false, true} {
-		dark := dark
 		tst.Run(themeLabel(dark), func(tst *testing.T) {
 			a, group, _ := newWorkspaceCardChannelsApp(tst, dark)
+			// A deliberately different terminal theme exposes accidental bleed
+			// into a conversation or loss of the selected editor/terminal ground.
+			a.setSettingsValues(map[string]any{"terminal": map[string]any{"themes": map[string]any{"light": "solarized-light", "dark": "solarized-dark"}}})
+			a.palette = PaletteFor("", dark).onGround(a.terminalGround())
+			term := hex(0xFDF6E3)
+			if dark {
+				term = hex(0x002B36)
+			}
+			if a.terminalGround() != term || homeNear(term, groupMessageGroundBaseline(dark)) {
+				tst.Fatalf("custom terminal theme ground = %v, want isolated %v", a.terminalGround(), term)
+			}
 			openGroupMain(tst, a, group)
 			tt := renderWorkspaceTester(tst, a)
 			assertWorkspaceZone(tst, tt.Image(), "group main before code", groupMessageGroundBaseline(dark), []cardGroundPoint{
 				{"message body", 800, 500},
 				{"footer", 800, 816},
 			})
-
-			term := a.terminalGround()
-			if homeNear(term, groupMessageGroundBaseline(dark)) {
-				tst.Fatalf("terminal ground %v equals group chat ground; coding workspace would change", term)
+			settle := func() { tt.Frame(); tt.Advance(paneSlideDuration); tt.Frame() }
+			a.switchMode(workspace.Code)
+			settle()
+			if !a.centerChat() || a.workspaceCardGround() != groupMessageGroundBaseline(dark) {
+				tst.Fatal("conversation-only Studio must use the Sage conversation ground")
 			}
-
-			for _, mode := range []workspace.Mode{workspace.Code, workspace.Agent} {
-				a.switchMode(mode)
-				tt.Frame()
-				tt.Frame()
-				if got := a.workspaceCardGround(); got != term {
-					tst.Errorf("mode %v card ground = %v, want preserved terminal ground %v", mode, got, term)
-				}
-				img := tt.Image()
-				footer := homePixel(img, 400, 800)
-				if !homeNear(footer, term) {
-					tst.Errorf("mode %v footer = %v, want preserved terminal ground %v", mode, footer, term)
-				}
-				drawer := homePixel(img, 200, 600)
-				if !homeNear(drawer, a.palette.Drawer) {
-					tst.Errorf("mode %v left drawer = %v, want preserved drawer ground %v", mode, drawer, a.palette.Drawer)
-				}
+			// The composer occupies the app's central lower region; sample
+			// its clear left margin, not the composer's surface.
+			assertWorkspaceZone(tst, tt.Image(), "Studio conversation ground", groupMessageGroundBaseline(dark), []cardGroundPoint{{"left margin below composer", 400, 800}})
+			// Real focused editor path: the first file switches the Studio
+			// canvas from conversation ground to the chosen terminal theme.
+			editorState := &editor.State{Buffer: editor.NewBuffer("fixture notes")}
+			file := &readerTab{projectID: a.activeProject, path: "notes.txt", state: editorState, loaded: true}
+			a.readerTabs = []*readerTab{file}
+			a.activateReaderTab(file)
+			settle()
+			if a.centerChat() || a.workspaceCardGround() != term || a.readerActive != file {
+				tst.Fatal("opening a file failed to preserve the coding workspace ground")
 			}
+			if editorState.Theme == nil || editorState.Theme.Background != term {
+				tst.Fatalf("reader theme lost terminal ground: %+v", editorState.Theme)
+			}
+			assertWorkspaceZone(tst, tt.Image(), "Studio editor canvas", term, []cardGroundPoint{{"editor blank", 800, 500}, {"footer", 800, 806}})
+			assertWorkspaceZone(tst, tt.Image(), "Studio drawer", a.palette.Drawer, []cardGroundPoint{{"blank", 200, 600}})
 
+			// Expanding the Agent conversation returns to the Sage surface,
+			// without replacing the file or mutating its selected theme.
+			a.expandEditorAgent()
+			settle()
+			if !a.centerChat() || a.workspaceCardGround() != groupMessageGroundBaseline(dark) || a.readerActive != file {
+				tst.Fatal("expanded Studio conversation lost its ground or reader")
+			}
+			assertWorkspaceZone(tst, tt.Image(), "expanded Studio conversation footer", groupMessageGroundBaseline(dark), []cardGroundPoint{{"footer", 800, 806}})
+
+			// The retained Agent/terminal workspace still uses its chosen
+			// theme. Measure inside its inset card, not on the outer desk.
+			a.switchMode(workspace.Agent)
+			settle()
+			if a.workspaceCardGround() != term {
+				tst.Fatalf("terminal workspace ground = %v, want %v", a.workspaceCardGround(), term)
+			}
+			assertWorkspaceZone(tst, tt.Image(), "terminal card", term, []cardGroundPoint{
+				{"footer inside card", 800, 820 - int(cardInset) - int(statusBarHeight)/2},
+			})
+			assertWorkspaceZone(tst, tt.Image(), "terminal drawer", a.palette.Drawer, []cardGroundPoint{{"blank", 200, 600}})
 			a.switchMode(workspace.Channels)
 			openGroupMain(tst, a, group)
-			tt.Frame()
-			tt.Frame()
+			settle()
 			assertWorkspaceZone(tst, tt.Image(), "channels main after code", groupMessageGroundBaseline(dark), []cardGroundPoint{
 				{"message body", 800, 500},
 				{"right dock", 1220, 740},

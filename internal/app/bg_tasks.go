@@ -855,10 +855,7 @@ func (a *App) workspaceFooterFailed(m *bgTaskManager, primary *bgTask, p Palette
 	a.trackFooterPress(item)
 	item.OnClick(func() {
 		m.footerPressed = false
-		m.open = true
-		m.activeTab = bgTabTasks
-		m.rev++
-		a.refreshModel()
+		a.openBackgroundSettings(bgTabTasks)
 	})
 	item.Children(func() {
 		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(p.Red), style.NoShrink(true))

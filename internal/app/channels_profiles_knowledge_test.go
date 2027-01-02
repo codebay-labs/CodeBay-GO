@@ -75,6 +75,15 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatalf("saved member permission wrong: %+v", savedVM)
 	}
 
+	// Drain the saved member's metadata event on the modal tester before
+	// replacing it. Unlike the real unified window, two Tester instances
+	// have separate UI queues; closing a queue with a pending single-flight
+	// callback would leave the app waiting forever.
+	h.settle()
+	waitForCondition(tst, tt, func() bool {
+		return !a.channels.refreshIO.running && a.channels.refreshIO.pending.empty()
+	}, "member settings metadata refresh")
+	tt.Close()
 	// Save the reply to group knowledge and verify it remains accessible in another topic.
 	a.switchMode(workspace.Channels)
 	a.dockCollapsed = false
@@ -88,6 +97,7 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	h.selectTopic(ch.ID, top.ID)
 	view := ui.NewTester(a.View, 1400, 1120)
 	view.Frame()
+	waitForCondition(tst, view, func() bool { return view.HasText(msg.Text) }, "saved reply visible in topic")
 	// Sage moved the action from the permanent footer to the message
 	// action sheet. Exercise the actual new entry, not the old footer.
 	if err := view.Hover(msg.Text); err != nil {
@@ -114,8 +124,10 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	h.selectTopic(ch.ID, other.ID)
-	view.Frame()
-	view.Frame()
+
+	waitForCondition(tst, view, func() bool {
+		return a.channels.dock.topicID == other.ID && view.HasText("群聊知识")
+	}, "other topic knowledge tab")
 	if err := view.Click("群聊知识"); err != nil {
 		tst.Fatal(err)
 	}
@@ -129,8 +141,9 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	h.selectTopic(empty.ID, empty.Topics[0].ID)
-	view.Frame()
-	view.Frame()
+	waitForCondition(tst, view, func() bool {
+		return a.channels.dock.topicID == empty.Topics[0].ID && view.HasText("群聊知识")
+	}, "empty group topic knowledge tab")
 	if a.channels.dock.knowledgeOpen {
 		tst.Fatal("knowledge drawer should reset when switching channels")
 	}
@@ -287,5 +300,40 @@ func TestChannelAutomaticKnowledgeCrossTopicDemo(tst *testing.T) {
 	}, "knowledge links exact stage")
 	if a.channels.dock.knowledgeOpen || a.channels.activeTopicID != source.ID {
 		tst.Fatal("knowledge navigation did not leave tab for source topic", tt.Texts())
+	}
+}
+
+// The metadata cache can lag an explicit selection. A frame rendered before
+// the authoritative refresh must not overwrite that selection or expose the
+// wrong conversation. Once the refresh completes, real deletions still fall
+// back to a valid topic.
+func TestKnowledgeTopicSelectionSurvivesStaleMetadata(tst *testing.T) {
+	old := channels.Topic{ID: "old", ChannelID: "group", Title: "Original topic"}
+	next := channels.Topic{ID: "next", ChannelID: "group", Title: "New topic"}
+	group := channels.Channel{ID: "group", Topics: []channels.Topic{old}}
+	st := &channelsState{list: []channels.Channel{group}, activeID: group.ID, activeTopicID: next.ID, activeTopicByChannel: map[string]string{group.ID: next.ID}}
+	a := &App{channels: st}
+	st.refreshIO.running = true
+	if _, _, ok := a.activeTopic(); ok || st.activeTopicID != next.ID {
+		tst.Fatalf("stale list replaced explicit topic selection: %q, selected=%t", st.activeTopicID, ok)
+	}
+	st.refreshIO.running = false
+	st.refreshIO.pending.meta = true
+	if _, _, ok := a.activeTopic(); ok || st.activeTopicID != next.ID {
+		tst.Fatal("queued refresh must preserve explicit selection")
+	}
+	st.refreshIO.pending = channelRefreshPlan{}
+	st.list[0].Topics = append(st.list[0].Topics, next)
+	if _, top, ok := a.activeTopic(); !ok || top.ID != next.ID {
+		tst.Fatalf("newly loaded selection not visible: %+v", top)
+	}
+	st.list[0].Topics = []channels.Topic{old}
+	resolved := resolveRefreshView(channelRefreshView{active: group.ID, topic: next.ID, remembered: next.ID}, st.list)
+	if resolved.topic != old.ID {
+		tst.Fatalf("deleted selection not repaired by authoritative metadata: %q", resolved.topic)
+	}
+	st.activeTopicID = resolved.topic
+	if _, top, ok := a.activeTopic(); !ok || top.ID != old.ID {
+		tst.Fatalf("deleted topic did not settle on valid fallback: %+v", top)
 	}
 }

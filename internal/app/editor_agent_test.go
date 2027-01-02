@@ -16,7 +16,17 @@ func TestEditorAgentTabsAndDrafts(tst *testing.T) {
 	a.activateReaderTab(file)
 	tt := ui.NewTester(a.View, 1280, 820)
 	tt.Frame()
+	// Studio starts focused on the editor. Open the actual Agent sidebar.
+	if a.editorCollapsed {
+		if err := tt.Click(t("切换 Agent 侧边栏", "Toggle Agent sidebar")); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
+	}
 	first := a.runs.Get(a.activeTab)
+	if first == nil {
+		tst.Fatal("Agent sidebar has no draft session")
+	}
 	a.runs.AddBlank("other", root, "Other project")
 	click := func(label string) {
 		tst.Helper()

@@ -513,7 +513,7 @@ func (a *App) settingsWorkspaceTasks() {
 	m, p := a.bgTaskState(), a.settingsPalette()
 	tab := settingsLocal(a, "workspace-task-tab", func() string { return "tasks" })
 	watchUI(func() string {
-		return fmt.Sprintf("%d|%s|%t|%d", m.rev, *tab, m.errorsOnly, len(a.remoteBackgroundTasks()))
+		return fmt.Sprintf("%d|%s|%t|%s", m.rev, *tab, m.errorsOnly, a.remoteBackgroundKey())
 	}, func(string) {
 		a.settingsPageHeader(t("后台任务与日志", "Background tasks & logs"), t("查看运行进度、错误和后台服务事件。", "Inspect progress, errors and service events."), nil)
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {

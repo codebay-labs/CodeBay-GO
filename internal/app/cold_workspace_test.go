@@ -212,6 +212,7 @@ func TestColdGitAndExplorerClickKeepsUIResponsive(t *testing.T) {
 }
 
 func TestUnifiedFooterTaskIndicatorIncludesSSHAndKeepsStopInPanel(t *testing.T) {
+	settingsTestHome(t)
 	old := uiLanguage()
 	setUILanguage("zh-Hans")
 	defer setUILanguage(old)
@@ -234,17 +235,24 @@ func TestUnifiedFooterTaskIndicatorIncludesSSHAndKeepsStopInPanel(t *testing.T) 
 	if err := tt.Click("扫描 Git 仓库"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	tt.Frame()
-	if !tt.HasText("SSH fixture") || !tt.HasText("同步文件") || !tt.HasText("正在检查远端…") || tt.HasText("checking") {
-		t.Fatalf("popover missing separate tasks: %v", tt.Texts())
+	destination := settingsTaskDestination(t, a, "tasks")
+	if !destination.HasText("SSH fixture") || !destination.HasText("同步文件") || !destination.HasText("正在检查远端…") || destination.HasText("checking") {
+		t.Fatalf("settings task center missing separate SSH/Git/file tasks: %v", destination.Texts())
 	}
-	if err := tt.Click("停止"); err != nil {
+	// SSH updates in place even though the number of connecting hosts does not change.
+	a.remoteProgress("fixture", .5, "uploading component")
+	destination.Frame()
+	destination.Frame()
+	if !destination.HasText("正在上传远端组件") || destination.HasText("正在检查远端…") {
+		t.Fatalf("settings task center did not refresh SSH progress: %v", destination.Texts())
+	}
+	if err := destination.Click("停止"); err != nil {
 		t.Fatal(err)
 	}
 	if !canceled.Load() {
-		t.Fatal("popover stop did not cancel selected scan")
+		t.Fatal("settings task center stop did not cancel selected scan")
 	}
 	tt.Resize(430, 600)
 	tt.Frame()
+
 }

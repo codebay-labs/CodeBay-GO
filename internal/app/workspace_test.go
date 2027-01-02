@@ -119,6 +119,7 @@ func TestProjectSwitchDropsAnotherProjectsPatch(t *testing.T) {
 func TestRestoreLegacyAgentModeMigratesToCodeAndShowsFiles(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	a := dockTestApp(tst, project, root)
+	a.panels[project.ID].files = []string{"README.md"}
 	a.workspaces = map[string]workspace.State{
 		project.ID: {Mode: workspace.Agent},
 	}
@@ -128,7 +129,17 @@ func TestRestoreLegacyAgentModeMigratesToCodeAndShowsFiles(tst *testing.T) {
 	}
 	tt := ui.NewTester(a.drawer, 260, 640)
 	tt.Frame()
-	if !tt.HasText(t("搜索文件", "Search files")) || tt.HasText(t("Agent 会话", "Agent sessions")) {
-		tst.Fatalf("expected file sidebar in Code mode; texts = %v", tt.Texts())
+	if !tt.HasText(t("搜索文件", "Search files")) || !tt.HasText(t("Agent 会话", "Agent sessions")) || !tt.HasText(t("工作台", "Workbench")) {
+		tst.Fatalf("legacy Agent must restore into unified Studio with file and session entrances: %v", tt.Texts())
+	}
+	if a.explorerExpanded || tt.HasText("README.md") || !tt.HasText(t("展开资源管理器或搜索文件", "Expand Explorer or search for files")) {
+		tst.Fatalf("explorer must start collapsed in unified Studio: %v", tt.Texts())
+	}
+	if err := tt.Click(t("资源管理器", "Explorer")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !a.explorerExpanded || !tt.HasText("README.md") || a.mode() != workspace.Code {
+		tst.Fatalf("legacy workspace lost functional file explorer: %v", tt.Texts())
 	}
 }

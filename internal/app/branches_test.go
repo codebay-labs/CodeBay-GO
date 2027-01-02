@@ -580,21 +580,20 @@ func TestMultiRepoSameBranchNameIndependentTabsAndCheckout(t *testing.T) {
 	}
 }
 
-// TestWorkbenchIsATab checks the Git workbench wears a tab like any other: the
-// chip brings it back, its cross closes it, and the empty page reopens it.
+// TestWorkbenchIsATab checks the compact Git workbench uses the tab strip
+// only when detail tabs exist. Its chip switches back, its cross closes it,
+// and the empty page reopens it without replacing the repository state.
 func TestWorkbenchIsATab(t *testing.T) {
 	root, project := dockTestRepo(t)
 	state := dockTestApp(t, project, root)
 	state.activeMode = workspace.Git
 	state.openWorkbenchTab()
+	workbench := state.workbench
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	if state.frontKind() != "workbench" {
-		t.Fatalf("Git mode without tabs: front = %q, want workbench", state.frontKind())
-	}
-	chip, ok := tt.Find("工作台标签页")
-	if !ok {
-		t.Fatalf("no workbench chip; texts = %v", tt.Texts())
+	if state.frontKind() != "workbench" || !tt.HasText("变更") ||
+		!tt.HasText("提交历史") || !tt.HasText("分支") || tt.HasText("工作台标签页") {
+		t.Fatalf("standalone workbench must use compact navigation: front=%q texts=%v", state.frontKind(), tt.Texts())
 	}
 
 	page, err := state.gitForProject(project).Log(context.Background(), root, protocol.GitLogOptions{Limit: 1})
@@ -606,29 +605,47 @@ func TestWorkbenchIsATab(t *testing.T) {
 	if state.frontKind() != "commit" {
 		t.Fatalf("front = %q, want commit", state.frontKind())
 	}
-	tt.ClickAt(ui.Point{X: chip.X + chip.W/2, Y: chip.Y + chip.H/2})
+	// The detail tab reveals the actual Git tab strip; find its current
+	// bounds, not a stale coordinate from the collapsed single-tab view.
+	if err := tt.Click("工作台标签页"); err != nil {
+		t.Fatalf("detail tab missing workbench chip: %v; texts=%v", err, tt.Texts())
+	}
 	tt.Frame()
-	if state.frontKind() != "workbench" {
+	if state.frontKind() != "workbench" || state.workbench != workbench {
 		t.Fatalf("clicking the workbench chip left front = %q", state.frontKind())
 	}
-	state.closeCommitTab(state.commitActive) // nothing left to fall back to
+	if err := tt.Click("关闭工作台"); err != nil {
+		t.Fatalf("close workbench chip: %v; texts=%v", err, tt.Texts())
+	}
 	tt.Frame()
-	tt.Click("关闭工作台")
+	if state.frontKind() != "commit" || state.workbenchOpen || state.commitActive == nil {
+		t.Fatalf("closing workbench must preserve its sibling commit, front=%q", state.frontKind())
+	}
+	state.closeCommitTab(state.commitActive)
 	tt.Frame()
 	if state.frontKind() != "" || !tt.HasText("Git 工作台已关闭") {
-		t.Fatalf("the cross left front = %q without the empty page", state.frontKind())
+		t.Fatalf("closing last detail left front = %q without the empty page", state.frontKind())
 	}
-	tt.Click("打开 Git 工作台")
+	if err := tt.Click("打开 Git 工作台"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
-	if state.frontKind() != "workbench" {
-		t.Fatalf("the empty page button left front = %q", state.frontKind())
+	if state.frontKind() != "workbench" || state.workbench != workbench || tt.HasText("工作台标签页") {
+		t.Fatalf("the empty page button failed to restore compact workbench, front=%q", state.frontKind())
+	}
+	// The standalone workspace must still support the existing close shortcut,
+	// even though it no longer renders a redundant tab cross by default.
+	tt.Key(ui.Cmd, ui.KeyW)
+	tt.Frame()
+	if state.frontKind() != "" || !tt.HasText("Git 工作台已关闭") {
+		t.Fatalf("closing standalone workbench by shortcut failed, front=%q", state.frontKind())
 	}
 }
 
 // TestWorkbenchTabNeverJumpsAheadOfSessions verifies Activity Rail group
-// isolation: Agent mode's strip shows only session tabs (never the Git
-// workbench chip), while Git mode's strip shows only Git tabs (never session
-// chips).
+// isolation: Agent mode's strip shows only session tabs; Git shows only its
+// compact workbench navigation, then restores the original session through
+// the Studio workbench entry.
 func TestWorkbenchTabNeverJumpsAheadOfSessions(t *testing.T) {
 	state := homeTestApp(t)
 	tab := state.runs.OpenAgent("p1", "/Users/wu/Harbor", "openCode", "OpenCode", "顺序探针会话")
@@ -645,10 +662,17 @@ func TestWorkbenchTabNeverJumpsAheadOfSessions(t *testing.T) {
 
 	state.switchMode(workspace.Git)
 	tt.Frame()
-	if _, ok := tt.Find("工作台标签页"); !ok {
-		t.Fatalf("workbench chip missing from Git strip; texts = %v", tt.Texts())
+	if state.frontKind() != "workbench" || !tt.HasText("变更") || !tt.HasText("提交历史") || !tt.HasText("分支") || tt.HasText("工作台标签页") {
+		t.Fatalf("Git compact workbench missing or redundant chip visible; texts = %v", tt.Texts())
 	}
 	if _, ok := tt.Find("顺序探针会话"); ok {
-		t.Fatal("Agent session tab leaked into Git strip")
+		t.Fatal("Agent session tab leaked into Git workspace")
+	}
+	if err := tt.Click("工作台"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if state.mode() != workspace.Code || state.activeTab != tab.ID || state.runs.Get(tab.ID) != tab || !tt.HasText("顺序探针会话") || tt.HasText("工作台标签页") {
+		t.Fatalf("returning to Studio workbench lost or reordered the active session; texts = %v", tt.Texts())
 	}
 }

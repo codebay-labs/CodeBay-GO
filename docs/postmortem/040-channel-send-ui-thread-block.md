@@ -23,3 +23,13 @@
 - `TestChannelSendSlowRefreshAndSwitchKeepsNewDraft`：消息刷新被阻塞时仍可切换话题，旧回调不覆盖新草稿。
 - `TestChannelSendFailureKeepsDraftAndPreventsDoubleSend`：失败提示、原草稿保留、拒绝重复发送。
 - `TestChannelSendLongTimelineResponsiveness`：180 条合成消息及 1080 条工具记录的大时间线；并验证图片、串内发送、忙碌队列、自动命名等已有功能。
+
+### 补充：选择新话题时缓存尚未刷新
+
+v3.0.0 全量回归发现，在成员/知识库元数据刷新尚未完成时选择刚创建的新话题，旧群聊列表中还没有该话题。渲染阶段调用的 `activeTopic()` 会把明确选择的 ID 改写成缓存列表的首个话题；后台下一批刷新又以这个被改写的 ID 为目标，从而错误停留在旧会话。不能用延时或重复点击来掩盖这一问题。
+
+修复：当明确选择尚不在缓存且单飞刷新正在执行或排队时，暂不暴露旧话题作为可操作会话，不改写选择。由权威元数据的 `resolveRefreshView` 决定保留新选择、或在话题已实际删除时回退到有效话题。现有草稿分支和历史预览恢复逻辑保持不变。
+
+- `TestKnowledgeTopicSelectionSurvivesStaleMetadata`：覆盖在途及排队刷新期间的旧缓存、刷新到达后的新选择、真实删除后的合法回退。
+- `TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge`：跨真实成员权限保存、主消息操作菜单保存知识、切换到另一话题读取、切换空群验证隔离；等待对应真实话题呈现，不以旧话题的知识入口作为通过条件。
+- `TestMemberOptionsRefreshPreservesScroll`：窄高成员弹窗按实际按钮位置滚动、启动及完成选项刷新后均保留滚动位置，禁止用固定旧布局坐标代替真实控件。

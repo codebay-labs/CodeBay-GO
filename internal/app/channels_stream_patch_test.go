@@ -241,7 +241,7 @@ func TestChannelToolCardClickPreservesScroll(t *testing.T) {
 	h.settle()
 	waitForCondition(t, tt, func() bool {
 		latest, ok := a.channels.latestMessage(topID, msgID)
-		return ok && latest.Status == channels.MessageDone && tt.HasText("all done") && !a.channels.runtimeFetching
+		return ok && latest.Status == channels.MessageDone && tt.HasText("all done") && !a.channels.runtimeFetching && !a.channels.refreshIO.running && a.channels.refreshIO.pending.empty()
 	}, "completed turn")
 	tt.Frame()
 	if got := toolScroll.Y(); math.Abs(float64(got-scrollBefore)) > 1 {
@@ -249,6 +249,8 @@ func TestChannelToolCardClickPreservesScroll(t *testing.T) {
 	}
 
 	// Toggling the same tool row on the completed message must preserve scroll and avoid full refresh.
+	// Wait for the completion event and its single-flight metadata projection;
+	// a pending unrelated refresh must not be attributed to the tool click.
 	revAfterDone := a.channels.revision
 	if err := tt.Click(targetLabel); err != nil {
 		t.Fatalf("collapse %q on done message: %v", targetLabel, err)

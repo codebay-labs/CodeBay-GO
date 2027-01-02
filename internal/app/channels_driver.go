@@ -1722,6 +1722,15 @@ func (a *App) activeTopic() (channels.Channel, channels.Topic, bool) {
 		if top, ok := ch.TopicByID(a.channels.activeTopicID); ok {
 			return ch, top, true
 		}
+		// The selected topic may have just been created or opened from a
+		// fresh notification while the authoritative metadata refresh is
+		// in flight. Rendering must not replace that selection with the
+		// first cached topic, or a subsequent refresh will target the
+		// wrong conversation. Wait for resolveRefreshView (which also
+		// repairs genuinely deleted topics).
+		if a.channels.refreshIO.running || !a.channels.refreshIO.pending.empty() {
+			return ch, channels.Topic{}, false
+		}
 	}
 	if len(ch.Topics) > 0 {
 		a.channels.activeTopicID = ch.Topics[0].ID

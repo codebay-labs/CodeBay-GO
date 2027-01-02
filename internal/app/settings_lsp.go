@@ -335,8 +335,11 @@ func (a *App) settingsLSPPage(writeErr *string) {
 		a.settingsLSPHeader(writeErr)
 		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(16), s.Align(s.Stretch)).Children(func() {
 			a.settingsLSPList(groups, servers, query, writeErr)
-			ui.ScrollView().TrackScroll(a.scrollState("lsp-detail:"+a.lspSelected)).Key("lsp-detail-scroll:"+a.lspSelected).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.PaddingEnd(6)).Children(func() {
-				a.settingsLSPDetail(writeErr)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Gap(8)).Children(func() {
+				ui.ScrollView().TrackScroll(a.scrollState("lsp-detail:"+a.lspSelected)).Key("lsp-detail-scroll:"+a.lspSelected).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.PaddingEnd(6)).Children(func() {
+					a.settingsLSPDetail(writeErr)
+				})
+				a.settingsLSPDetailActions(writeErr)
 			})
 		})
 	})
@@ -632,7 +635,7 @@ func (a *App) settingsLSPDetail(writeErr *string) {
 func (a *App) settingsLSPLanguageDetail(group lsp.LanguageGroup, draft *lspLanguageDraft, writeErr *string) {
 	p := a.settingsPalette()
 	root := ui.Column()
-	dirty := settingsLocal(a, "lsp-language-draft:"+draft.key+":"+strconv.Itoa(a.lspDraftGen), func() lspLanguageDraft { return *draft })
+	dirty := a.lspLanguageForm(draft)
 	form := *dirty
 	settings := lsp.SettingsForLanguage(draft.key)
 	root.Style(s.Gap(14)).Children(func() {
@@ -692,20 +695,56 @@ func (a *App) settingsLSPLanguageDetail(group lsp.LanguageGroup, draft *lspLangu
 					})
 			}
 		})
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+
+		a.settingsFooter(t("保存后正在运行的服务器会重启；环境变量只在启动时读一次。",
+			"A running server restarts when this is saved; the environment is read once, at start."))
+	})
+}
+
+func (a *App) lspLanguageForm(draft *lspLanguageDraft) *lspLanguageDraft {
+	return settingsLocal(a, "lsp-language-draft:"+draft.key+":"+strconv.Itoa(a.lspDraftGen), func() lspLanguageDraft { return *draft })
+}
+
+func (a *App) lspServerForm(draft *lspServerSetting, isNew bool) *lspServerSetting {
+	key := "lsp-server-draft:new:" + strconv.Itoa(a.lspDraftGen)
+	if !isNew {
+		key = "lsp-server-draft:" + draft.ID + ":" + strconv.Itoa(a.lspDraftGen)
+	}
+	return settingsLocal(a, key, func() lspServerSetting { return *draft })
+}
+
+// Keep Save reachable even when a language form has many server candidates
+// or the settings window is short. Both footer actions use the same draft as
+// the scrollable detail, not a second copy.
+func (a *App) settingsLSPDetailActions(writeErr *string) {
+	if draft := a.lspLanguage; draft != nil && strings.HasPrefix(a.lspSelected, "lang:") {
+		dirty := a.lspLanguageForm(draft)
+		ui.Row().Style(s.Width(s.Fill), s.Padding(8, 6), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			ui.Spacer()
 			a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() {
 				a.openLSPLanguageEditor(draft.key)
 				a.lspDraftGen++
 				*writeErr = ""
 			})
-			a.settingsSmallButton(t("保存", "Save"), "primary").OnClick(func() {
-				a.saveLSPLanguage(dirty, writeErr)
-			})
+			a.settingsSmallButton(t("保存", "Save"), "primary").OnClick(func() { a.saveLSPLanguage(dirty, writeErr) })
 		})
-		a.settingsFooter(t("保存后正在运行的服务器会重启；环境变量只在启动时读一次。",
-			"A running server restarts when this is saved; the environment is read once, at start."))
-	})
+		return
+	}
+	if draft := a.lspEdit; draft != nil {
+		isNew := a.lspNew
+		dirty := a.lspServerForm(draft, isNew)
+		ui.Row().Style(s.Width(s.Fill), s.Padding(8, 6), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			if !isNew {
+				a.settingsSmallButton(t("移除", "Remove"), "danger").OnClick(func() { a.removeLSPServer(*draft, writeErr) })
+			}
+			ui.Spacer()
+			a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() {
+				a.cancelLSPCustom(isNew, *draft)
+				*writeErr = ""
+			})
+			a.settingsSmallButton(t("保存", "Save"), "primary").OnClick(func() { a.saveLSPDraft(*draft, dirty, writeErr) })
+		})
+	}
 }
 
 // lspRowSeparator draws the hairline between the LSP detail rows, sharing the
@@ -821,11 +860,7 @@ func (a *App) settingsLSPCustomDetail(draft *lspServerSetting, isNew bool, write
 		}
 	}
 	root := ui.Column()
-	key := "lsp-server-draft:new:" + strconv.Itoa(a.lspDraftGen)
-	if !isNew {
-		key = "lsp-server-draft:" + draft.ID + ":" + strconv.Itoa(a.lspDraftGen)
-	}
-	dirty := settingsLocal(a, key, func() lspServerSetting { return *draft })
+	dirty := a.lspServerForm(draft, isNew)
 	server := *dirty
 	root.Style(s.Gap(14)).Children(func() {
 		ui.Column().Style(s.Gap(2)).Children(func() {
@@ -854,21 +889,6 @@ func (a *App) settingsLSPCustomDetail(draft *lspServerSetting, isNew bool, write
 			})
 			a.lspTextField(t("语言 ID", "Language Id"), t("发给服务器的语言标识，留空用第一个扩展名", "Language id sent to the server; empty uses the first extension"),
 				"swift", &server.LanguageID, &dirty.LanguageID)
-		})
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			if !isNew {
-				a.settingsSmallButton(t("移除", "Remove"), "danger").OnClick(func() {
-					a.removeLSPServer(server, writeErr)
-				})
-			}
-			ui.Spacer()
-			a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() {
-				a.cancelLSPCustom(isNew, *draft)
-				*writeErr = ""
-			})
-			a.settingsSmallButton(t("保存", "Save"), "primary").OnClick(func() {
-				a.saveLSPDraft(server, dirty, writeErr)
-			})
 		})
 		a.settingsFooter(lspInstallGuide())
 	})

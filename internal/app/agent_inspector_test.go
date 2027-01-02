@@ -42,21 +42,40 @@ func TestActivityRailTabGroupsAreIsolated(t *testing.T) {
 	// 2. Code mode: the editor has a file strip and an Agent sidebar, with Git separate.
 	state.switchMode(workspace.Code)
 	tt.Frame()
-	if !tt.HasText("main.go") {
-		t.Fatalf("Code strip missing file tab; texts = %v", tt.Texts())
+	if !tt.HasText("main.go") || !tt.HasText("关闭文件") {
+		t.Fatalf("Code strip missing active file tab or its close control; texts = %v", tt.Texts())
 	}
 	if !tt.HasText("会话 Alpha") || tt.HasText("工作台标签页") || !tt.HasText("新建会话") || !tt.HasText("展开 Agent 到全宽") {
 		t.Fatalf("unexpected editor sidebar or Git controls; texts = %v", tt.Texts())
 	}
 
-	// 3. Git mode: only Git workbench tab, no Agent session or Code file tab.
-	state.switchMode(workspace.Git)
-	tt.Frame()
-	if !tt.HasText("工作台标签页") {
-		t.Fatalf("Git strip missing workbench chip; texts = %v", tt.Texts())
+	// 3. Studio's Git entry shows its own workbench, without a redundant
+	// tab strip when no detail tab is open.
+	reader, workbench := state.readerActive, state.workbench
+	if err := tt.Click("Git"); err != nil {
+		t.Fatal(err)
 	}
-	if tt.HasText("会话 Alpha") || tt.HasText("新建会话") {
-		t.Fatalf("Git strip leaked Agent controls; texts = %v", tt.Texts())
+	tt.Frame()
+	if state.mode() != workspace.Git || state.frontKind() != "workbench" ||
+		!tt.HasText("变更") || !tt.HasText("提交历史") || !tt.HasText("分支") || tt.HasText("工作台标签页") {
+		t.Fatalf("Git workbench missing or redundant tab visible; texts = %v", tt.Texts())
+	}
+	// main.go is legitimately present in the Git change list/Diff because
+	// it is untracked. The active reader tab has a distinct close control;
+	// the Git workspace may offer the generic Agent sessions entry but not
+	// the actual session tab or its editor controls.
+	if tt.HasText("会话 Alpha") || tt.HasText("新建会话") || tt.HasText("关闭文件") {
+		t.Fatalf("Git workspace leaked Agent or Code tab controls; texts = %v", tt.Texts())
+	}
+	// Return through the new Studio navigation. The hidden groups must be
+	// the same instances, not recreated or discarded during mode switches.
+	if err := tt.Click("工作台"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if state.mode() != workspace.Code || state.frontKind() != "reader" || state.readerActive != reader || state.workbench != workbench ||
+		state.runs.Get(tab.ID) != tab || !tt.HasText("main.go") || !tt.HasText("会话 Alpha") || tt.HasText("工作台标签页") {
+		t.Fatalf("Studio return did not preserve the file, Agent, and Git groups; texts = %v", tt.Texts())
 	}
 }
 

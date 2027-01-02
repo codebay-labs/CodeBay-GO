@@ -33,9 +33,9 @@ const (
 	minPairingPort     = 1
 	maxPairingPort     = 65535
 
-	pairingPopoverWidth float32 = 392
-	pairingPopoverMaxH  float32 = 760
-	pairingQRSize       float32 = 256
+	pairingPopoverWidth float32 = 780
+	pairingPopoverMaxH  float32 = 580
+	pairingQRSize       float32 = 220
 
 	pairingRPCStartTimeout    = 6 * time.Second
 	pairingRPCRefreshTimeout  = 6 * time.Second
@@ -77,6 +77,8 @@ type pairingUIState struct {
 	expandedPeers      map[string]bool
 	unpairFn           func(context.Context, string) (daemonPairingSnapshot, error)
 	open               bool
+	settingsOwner      bool
+	inviteRequested    bool
 	loading            bool
 	refreshing         bool
 	port               int
@@ -84,12 +86,13 @@ type pairingUIState struct {
 	portErr            string
 	errMsg             string
 
-	lanPasswordDraft string
-	lanErr           string
-	relayURLDraft    string
-	relayKeyDraft    string
-	relayErr         string
-	extBusy          bool
+	lanPasswordDraft    string
+	lanErr              string
+	relayURLDraft       string
+	relayURLInitialized bool
+	relayKeyDraft       string
+	relayErr            string
+	extBusy             bool
 	// tab selects the remote route allowed in the invite:
 	// "tailscale", "relay" or "lan".
 	tab        string
@@ -152,6 +155,16 @@ func (st *pairingUIState) drain() {
 		st.qmu.Unlock()
 		fn()
 	}
+}
+
+// Pairing events refresh the owning native settings window as well as the main model.
+func (a *App) pairingPost(fn func()) {
+	a.post(func() {
+		fn()
+		if a.settingsWin != nil && a.settingsOpen {
+			a.settingsWin.Invalidate()
+		}
+	})
 }
 
 func (a *App) pairingState() *pairingUIState {
@@ -340,6 +353,20 @@ func (st *pairingUIState) selectInvite() {
 // applyPairingSnapshot stores a sanitized snapshot and rebuilds the QR bitmap.
 // Only an active snapshot keeps its payload and code, and only in memory.
 func (a *App) applyPairingSnapshot(st *pairingUIState, snap daemonPairingSnapshot) {
+	// Initialize once outside the render pass. Polls must not overwrite edits,
+	// even when the user intentionally empties the input.
+	if !st.inviteRequested && st.settingsOwner {
+		// A management snapshot must never expose an invitation from another surface.
+		snap.Payload, snap.Code, snap.ExpiresAt = "", "", ""
+		snap.RemainingMS = 0
+		if snap.State == "active" {
+			snap.State = "empty"
+		}
+	}
+	if !st.relayURLInitialized {
+		st.relayURLDraft = snap.RelayURL
+		st.relayURLInitialized = true
+	}
 	if st.loading && st.tab == "tailscale" && snap.Endpoint == "" && !st.modeChosen {
 		if snap.RelayURL != "" {
 			st.tab = "relay"
@@ -396,6 +423,14 @@ func (a *App) failPairingRequest(st *pairingUIState, err error) {
 }
 
 func (a *App) openPairingPopover() {
+	a.openPairingController(false, true, "")
+}
+
+func (a *App) openSettingsPairingPopover(invite bool, tab string) {
+	a.openPairingController(true, invite, tab)
+}
+
+func (a *App) openPairingController(settingsOwner, invite bool, tab string) {
 	st := a.pairingState()
 	if st.open {
 		return
@@ -410,10 +445,14 @@ func (a *App) openPairingPopover() {
 	}
 	port := a.configuredPairingPort()
 	st.open = true
+	st.settingsOwner = settingsOwner
+	st.inviteRequested = invite
 	st.scopeID, st.scopeBusy = "", ""
 	st.confirmID, st.removingID, st.removeErr = "", "", ""
 	st.expandedPeers = nil
-	st.everEngaged = true
+	if invite {
+		st.everEngaged = true
+	}
 	st.port = port
 	st.portDraft = strconv.Itoa(port)
 	st.portErr = ""
@@ -425,13 +464,45 @@ func (a *App) openPairingPopover() {
 	st.snap = daemonPairingSnapshot{}
 	st.lanErr, st.relayErr = "", ""
 	st.lanPasswordDraft, st.relayKeyDraft, st.relayURLDraft = "", "", ""
-	if !st.modeChosen {
+	st.relayURLInitialized = false
+	if tab != "" {
+		st.tab = tab
+		st.modeChosen = true
+	} else if !st.modeChosen {
 		st.tab = "tailscale"
 	}
 	a.clearPairingQR(st)
 	epoch := st.epoch.Add(1)
 	st.enqueue(func() {
-		a.runPairingStart(st, epoch, port)
+		if invite {
+			a.runPairingStart(st, epoch, port)
+		} else {
+			a.runPairingRead(st, epoch)
+		}
+	})
+}
+
+// Read device and connection state without issuing an invitation.
+func (a *App) runPairingRead(st *pairingUIState, epoch uint64) {
+	if st.epoch.Load() != epoch {
+		return
+	}
+	fn := st.snapshotFn
+	if fn == nil {
+		fn = a.pairingSnapshotRPC
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pairingRPCSnapshotTimeout)
+	snap, err := fn(ctx)
+	cancel()
+	a.pairingPost(func() {
+		if !st.open || st.epoch.Load() != epoch {
+			return
+		}
+		if err != nil {
+			a.failPairingRequest(st, err)
+			return
+		}
+		a.applyPairingSnapshot(st, snap)
 	})
 }
 
@@ -452,7 +523,7 @@ func (a *App) runPairingStart(st *pairingUIState, epoch uint64, port int) {
 		snap, _ = a.pairingSnapshotRPC(fallback)
 		stop()
 	}
-	a.post(func() {
+	a.pairingPost(func() {
 		if !st.open || st.epoch.Load() != epoch {
 			return
 		}
@@ -472,6 +543,9 @@ func (a *App) refreshPairingCode() {
 		return
 	}
 	st.scopeBusy = ""
+	firstInvite := st.settingsOwner && !st.inviteRequested
+	st.inviteRequested = true
+	st.everEngaged = true
 	epoch := st.epoch.Add(1)
 	st.refreshing = true
 	st.errMsg = ""
@@ -481,7 +555,11 @@ func (a *App) refreshPairingCode() {
 	a.clearPairingQR(st)
 	port := st.port
 	st.enqueue(func() {
-		a.runPairingRefresh(st, epoch, port)
+		if firstInvite {
+			a.runPairingStart(st, epoch, port)
+		} else {
+			a.runPairingRefresh(st, epoch, port)
+		}
 	})
 }
 
@@ -507,7 +585,7 @@ func (a *App) runPairingRefresh(st *pairingUIState, epoch uint64, port int) {
 		snap, err = startFn(startCtx, port)
 		startCancel()
 	}
-	a.post(func() {
+	a.pairingPost(func() {
 		if !st.open || st.epoch.Load() != epoch {
 			return
 		}
@@ -536,7 +614,7 @@ func (a *App) pollPairingSnapshot() {
 		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCSnapshotTimeout)
 		snap, err := fn(ctx)
 		cancel()
-		a.post(func() {
+		a.pairingPost(func() {
 			if !st.open || st.epoch.Load() != epoch || st.loading || st.refreshing {
 				return
 			}
@@ -557,7 +635,10 @@ func (a *App) closePairingPopover() {
 		return
 	}
 	st.epoch.Add(1)
+	shouldRevoke := !st.settingsOwner || st.inviteRequested
 	st.open = false
+	st.settingsOwner = false
+	st.inviteRequested = false
 	st.scopeID, st.scopeBusy = "", ""
 	st.loading = false
 	st.refreshing = false
@@ -566,10 +647,22 @@ func (a *App) closePairingPopover() {
 	st.portErr = ""
 	st.lanErr, st.relayErr = "", ""
 	st.lanPasswordDraft, st.relayKeyDraft, st.relayURLDraft = "", "", ""
+	st.relayURLInitialized = false
 	st.deadline = time.Time{}
 	st.snap = daemonPairingSnapshot{}
 	a.clearPairingQR(st)
-	a.enqueuePairingStop(st)
+	if shouldRevoke {
+		a.enqueuePairingStop(st)
+	}
+	if a.settingsWin != nil {
+		a.settingsWin.Invalidate()
+	}
+}
+
+func (a *App) closeSettingsPairingPopover() {
+	if a.pairingUI != nil && a.pairingUI.settingsOwner {
+		a.closePairingPopover()
+	}
 }
 
 func (a *App) enqueuePairingStop(st *pairingUIState) {
@@ -639,6 +732,9 @@ func (a *App) applyPairingPort() {
 	st.portErr = ""
 	st.port = port
 	st.portDraft = strconv.Itoa(port)
+	if st.settingsOwner && !st.inviteRequested {
+		return
+	}
 	st.errMsg = ""
 	st.loading = true
 	st.refreshing = false
@@ -666,12 +762,11 @@ func (a *App) pairingRailButton() {
 		open, dark bool
 	}
 	watchUI(func() railState {
-		return railState{a.pairingState().open, a.palette.Dark}
+		return railState{a.settingsOpen && a.settingsPage == settingsPageIndex("pairing"), a.palette.Dark}
 	}, func(railState) { a.pairingRailButtonView() })
 }
 
 func (a *App) pairingRailButtonView() {
-	st := a.pairingState()
 	p := a.palette
 	btn := ui.ButtonBase().Style(
 		style.Width(36), style.Height(32), style.Radius(8), style.NoShrink(true),
@@ -679,7 +774,7 @@ func (a *App) pairingRailButtonView() {
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Shadow: true}),
 	).Label(t("手机配对", "Phone pairing"))
 	a.railTooltip(btn, t("手机配对", "Phone pairing"))
-	if st.open {
+	if a.settingsOpen && a.settingsPage == settingsPageIndex("pairing") {
 		btn.Style(style.Background(p.RailToolHover))
 	}
 	btn.Style(style.Hover(style.Background(p.RailToolHover)))
@@ -689,15 +784,21 @@ func (a *App) pairingRailButtonView() {
 		}
 	})
 	btn.OnClick(func() {
-		a.togglePairingPopover()
+		a.openSettingsPage("pairing")
 	})
 }
 
 func (a *App) pairingPopover() {
 	a.bindUIContext()
+	a.pairingPopoverSurface(false)
+}
+
+func (a *App) settingsPairingPopover() { a.pairingPopoverSurface(true) }
+
+func (a *App) pairingPopoverSurface(settingsOwner bool) {
 	watchUI(func() time.Duration {
 		st := a.pairingState()
-		if !st.open || st.loading || st.refreshing {
+		if !st.open || st.settingsOwner != settingsOwner || st.loading || st.refreshing {
 			return 0
 		}
 		if st.pollInterval > 0 {
@@ -721,12 +822,10 @@ func (a *App) pairingPopover() {
 		cancel = ctx.After(delay, poll)
 		ui.OnCleanup(func() { cancel() })
 	})
-	watchUI(a.pairingPopoverKey, func(string) {
-		st := a.pairingState()
-		if !st.open {
-			return
+	watchUI(func() bool { st := a.pairingState(); return st.open && st.settingsOwner == settingsOwner }, func(show bool) {
+		if show {
+			a.pairingPopoverView(a.pairingState())
 		}
-		a.pairingPopoverView(st)
 	})
 }
 
@@ -746,7 +845,7 @@ func (a *App) pairingPopoverKey() string {
 			fmt.Fprintf(&devices, "expanded=%t;", st.expandedPeers[d.Peer])
 		}
 	}
-	return devices.String() + "|" + st.tab + "|" + st.confirmID + "|" + st.removingID + "|" + st.removeErr + "|" + fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t|%t|%t|%d|%t|%s|%s|%s|%t|%s|%s|%s|%t|%s",
+	return fmt.Sprintf("%t|%t|", st.settingsOwner, st.inviteRequested) + devices.String() + "|" + st.tab + "|" + st.confirmID + "|" + st.removingID + "|" + st.removeErr + "|" + fmt.Sprintf("%t|%t|%t|%d|%t|%s|%s|%d|%s|%s|%t|%t|%t|%d|%t|%s|%s|%s|%t|%s|%s|%s|%t|%s",
 		st.open, st.loading, st.refreshing, st.qrGen,
 		st.snap.Running, st.snap.State, st.snap.Endpoint, st.snap.PairedDevices,
 		st.errMsg, st.portErr, a.palette.Dark,
@@ -756,27 +855,18 @@ func (a *App) pairingPopoverKey() string {
 }
 
 func (a *App) pairingPopoverView(st *pairingUIState) {
-	p := a.palette
-	ui.Overlay(func() {
-		panel := ui.Column().Key("pairing-popover").Style(
-			style.Position(style.Absolute),
-			style.Left(activityRailWidth+10), style.Bottom(14),
-			style.Width(dialogWidth(pairingPopoverWidth, activityRailWidth+24)),
-			style.MaxHeight(dialogHeight(pairingPopoverMaxH, 28)),
-			floatingPanel(p),
-			style.Background(p.PopoverGround),
-			style.Overflow(style.Clip),
-		)
-		panel.OnHover(func(bool) {})
-		panel.OverlayShortcut(0, ui.KeyEscape, func() {
+	open := ui.NewSignal(true)
+	ui.Watch(open.Get, func(v, _ bool) {
+		if !v && st.open {
 			a.closePairingPopover()
-		})
-		panel.Children(func() {
-			a.pairingPopoverBody(st)
-			a.pairingPopoverFooter(st)
-		})
-		panel.OnPressOutside(func() {
-			a.closePairingPopover()
+		}
+	})
+	panelDialog(open, func(panel ui.Element) {
+		// The wide form reuses the group dialog's exact surface and heading.
+		panel.Key("pairing-popover").Style(style.MaxWidth(pairingPopoverWidth), style.Width(dialogWidth(pairingPopoverWidth, 48)), style.Overflow(style.Clip))
+		panelForm(pairingPopoverWidth-40).Style(style.Width(style.Fill), style.Height(dialogHeight(pairingPopoverMaxH-40, dialogInsets))).Children(func() {
+			a.desktopDialogHeader(t("手机配对", "Phone pairing"), t("关闭配对", "Close pairing"), func() { open.Set(false) })
+			watchUI(a.pairingPopoverKey, func(string) { a.pairingPopoverBody(st); a.pairingPopoverFooter(st) })
 		})
 	})
 }
@@ -790,12 +880,16 @@ func (a *App) pairingStatusPill(st *pairingUIState) (string, style.Color) {
 		return t("不可用", "Unavailable"), p.Red
 	case !st.snap.Running:
 		return t("未启动", "Stopped"), p.Muted
+	case st.settingsOwner && !st.inviteRequested:
+		return t("服务运行中", "Service running"), p.Green
 	case st.tab == "lan" && st.snap.LanError != "":
 		return t("局域网不可用", "LAN unavailable"), p.Red
 	case st.snap.PairedDevices > 0:
 		return fmt.Sprintf(t("已配对 %d 台", "%d paired"), st.snap.PairedDevices), p.Green
 	case st.snap.State == "revoked":
 		return t("未配对", "Not paired"), p.Muted
+	case st.snap.State == "active" && st.qr == nil:
+		return t("当前线路未就绪", "Route not ready"), p.Amber
 	case st.snap.State == "active":
 		return t("等待扫码", "Waiting for scan"), p.Green
 	case st.snap.State == "expired":
@@ -810,24 +904,16 @@ func (a *App) pairingStatusPill(st *pairingUIState) (string, style.Color) {
 func (a *App) pairingPopoverHeader(st *pairingUIState) {
 	p := a.palette
 	label, color := a.pairingStatusPill(st)
-	ui.Row().Style(
-		style.Width(style.Fill), style.Padding(14, 16), style.Gap(10),
-		panelCardStyle(p), style.Background(statusCardColor(p)), style.Align(style.Center),
-	).Children(func() {
-		ui.Icon(Chrome("smartphone")).Style(style.Width(18), style.Height(18), style.TextColor(p.Ink))
-		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-			ui.Text(t("手机配对", "Phone pairing")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(p.Ink))
-			ui.Text(t("选择连接模式，同网时优先局域网", "Choose a mode. LAN takes priority when available.")).Style(style.FontSize(11), style.TextColor(p.Muted))
-		})
-		ui.Row().Style(
-			style.Padding(4, 8), style.Radius(999), style.Background(daemonTint(color, 0.14)), style.Align(style.Center),
-		).Children(func() {
-			ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(color))
-		})
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true), style.NoShrink(true)).Children(func() {
+		ui.Text(t("选择连接模式，同网时优先局域网", "Choose a mode. LAN takes priority when available.")).Style(style.FontSize(12), style.TextColor(p.Muted), style.Grow(1), style.MinWidth(0), style.Wrap(true))
+		panelPill(p, label, color)
 	})
 }
 
 func (a *App) pairingStateCopy(st *pairingUIState) (string, string) {
+	if st.settingsOwner && !st.inviteRequested && !st.loading && st.errMsg == "" {
+		return t("尚未生成邀请", "No invitation generated"), t("可管理设备及连接设置；需要新设备时点击生成二维码。", "Manage devices and connections; generate a QR when adding a new device.")
+	}
 	switch {
 	case st.loading:
 		return t("正在启动配对服务…", "Starting pairing…"),
@@ -868,79 +954,98 @@ func pairingRemainingSeconds(st *pairingUIState) int {
 	return int((remaining + time.Second - 1) / time.Second)
 }
 
-func (a *App) pairingQRCard(st *pairingUIState) {
-	if st.tab == "lan" && !st.loading && !st.refreshing && (!st.snap.LanRunning || (st.snap.State == "active" && st.qr == nil)) {
-		return
-	}
+func (a *App) pairingQRCard(st *pairingUIState, compact bool) {
 	p := a.palette
 	title, detail := a.pairingStateCopy(st)
 	active := st.snap.Running && st.snap.State == "active" && st.qr != nil
-	ui.Column().Style(
-		style.Width(style.Fill), style.Padding(10), style.Gap(6), style.Align(style.Center), panelCardStyle(p),
-	).Children(func() {
-		if !active && st.snap.State == "active" {
-			ui.Text(t("请先完成所选模式的配置，连接就绪后将显示二维码。", "Finish setup for this mode to show its QR code.")).Style(style.FontSize(12), style.TextColor(p.Muted), style.Wrap(true))
+	missing := !st.loading && !st.refreshing && st.snap.Running && st.snap.State == "active" && st.qr == nil
+	if missing {
+		title = t("当前线路暂无二维码", "No QR for this route")
+		detail = t("请检查右侧线路配置，连接就绪后刷新二维码。", "Check the route settings and refresh when connected.")
+		if compact {
+			detail = t("请检查下方线路配置，连接就绪后刷新二维码。", "Check the settings below and refresh when connected.")
+		}
+		if st.tab == "lan" {
+			detail = t("请连接同一网络并开启局域网服务。", "Join the same network and enable LAN service.")
+		}
+	}
+	qrSize := pairingQRSize
+	if compact {
+		qrSize = 144
+	}
+	size := ui.Current().Size()
+	qrDimension := func() float32 {
+		available := size.Get()
+		if compact {
+			return min(qrSize, max(100, min((available.Width-100)*.40, available.Height-320)))
+		}
+		return min(qrSize, max(120, available.Height-290))
+	}
+	qrVisual := func() {
+		if active {
+			bmp := st.qr
+			ui.Image(func() ui.ImageSource { return bmp }).Fit(ui.Contain).Role(ui.RoleImage).Label(t("配对二维码", "Pairing QR code")).Style(
+				style.Width(qrDimension), style.Height(qrDimension), style.NoShrink(true),
+				style.Background(hex(0xFFFFFF)), style.Radius(8),
+			)
 			return
 		}
-		ui.Column().Style(
-			style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center),
-		).Children(func() {
-			if active {
-				bmp := st.qr
-				ui.Image(func() ui.ImageSource { return bmp }).Fit(ui.Contain).Style(
-					style.Width(pairingQRSize), style.Height(pairingQRSize),
-					style.Background(hex(0xFFFFFF)),
-				)
-				return
+		placeholder, color := "smartphone", p.Muted
+		switch {
+		case st.loading || st.refreshing:
+		case st.errMsg != "" || missing:
+			placeholder, color = "alert", p.Amber
+		case st.snap.State == "expired":
+			placeholder, color = "clock", p.Amber
+		case st.snap.State == "paired":
+			placeholder, color = "check", p.Green
+		}
+		ui.Column().Style(style.Width(48), style.Height(48), style.Radius(12), style.Background(p.DrawerWell), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+			if st.loading || st.refreshing {
+				ui.Spinner().Style(style.FontSize(20), style.TextColor(p.Muted))
+			} else if svg := Chrome(placeholder); svg != nil {
+				ui.Icon(svg).Style(style.Width(25), style.Height(25), style.TextColor(color))
 			}
-			placeholder := "smartphone"
-			iconColor := p.Muted
-			switch {
-			case st.loading || st.refreshing:
-			case st.errMsg != "":
-				placeholder, iconColor = "alert", p.Red
-			case st.snap.Running && st.snap.State == "expired":
-				placeholder, iconColor = "clock", p.Amber
-			case st.snap.Running && st.snap.State == "paired":
-				placeholder, iconColor = "check", p.Green
-			}
-			ui.Column().Style(
-				style.Width(54), style.Height(54), style.Radius(12),
-				style.Background(p.Surface), style.BorderWidth(1), style.BorderColor(p.Hairline),
-				style.Align(style.Center), style.Justify(style.Center), style.Gap(8),
-			).Children(func() {
-				if st.loading || st.refreshing {
-					ui.Spinner().Style(style.FontSize(20), style.TextColor(p.Muted))
-					return
-				}
-				if svg := Chrome(placeholder); svg != nil {
-					ui.Icon(svg).Style(style.Width(28), style.Height(28), style.TextColor(iconColor))
-				}
-			})
 		})
-		ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.Ink), style.TextAlign(style.Center))
-		ui.Text(detail).Style(style.FontSize(11), style.TextColor(p.Muted), style.TextAlign(style.Center), style.MaxWidth(300))
-		if st.snap.Running && st.snap.State == "active" {
-			a.settingsSmallButton(t("复制配对链接", "Copy pairing link"), "plain").OnClick(func() {
-				if st.invite != "" && pairingRemainingSeconds(st) > 0 {
-					ui.Current().WriteClipboard("codebay://pair#" + base64.RawURLEncoding.EncodeToString([]byte(st.invite)))
-				}
-			})
-			watchUI(func() int { return pairingRemainingSeconds(st) }, func(seconds int) {
-				ui.Text(fmt.Sprintf(t("有效期剩余 %d 秒", "Expires in %ds"), seconds)).Style(
-					style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.Ink),
-				)
-			})
+	}
+	copyDetails := func() {
+		alignment := style.Center
+		if compact {
+			alignment = style.Start
 		}
-		ui.Text(fmt.Sprintf(t("已配对设备 %d", "Paired devices %d"), st.snap.PairedDevices)).Style(
-			style.FontSize(10.5), style.TextColor(p.Muted),
-		)
-		if st.tab == "tailscale" && st.snap.Running && st.snap.Endpoint != "" {
-			ui.Text(t("监听地址 ", "Listen address ")+wrapPairingDisplay(st.snap.Endpoint, 34)).Style(
-				style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Ink), style.TextAlign(style.Center),
-			)
+		column := ui.Column().Style(style.MinWidth(0), style.Gap(6), style.Align(alignment))
+		if compact {
+			column.Style(style.Grow(1))
+		} else {
+			column.Style(style.Width(style.Fill))
 		}
-	})
+		column.Children(func() {
+			ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink), style.TextAlign(alignment), style.Wrap(true))
+			ui.Text(detail).Style(style.FontSize(11), style.TextColor(p.Muted), style.TextAlign(alignment), style.Wrap(true))
+			if active {
+				watchUI(func() int { return pairingRemainingSeconds(st) }, func(seconds int) {
+					ui.Text(fmt.Sprintf(t("有效期剩余 %d 秒", "Expires in %ds"), seconds)).Style(style.FontSize(11), style.TextColor(p.Muted))
+				})
+				dialogSecondaryButton(p, t("复制配对链接", "Copy pairing link")).OnClick(func() {
+					if st.invite != "" && pairingRemainingSeconds(st) > 0 {
+						ui.Current().WriteClipboard("codebay://pair#" + base64.RawURLEncoding.EncodeToString([]byte(st.invite)))
+					}
+				})
+			}
+			ui.Text(fmt.Sprintf(t("已配对设备 %d", "Paired devices %d"), st.snap.PairedDevices)).Style(style.FontSize(10.5), style.TextColor(p.Muted))
+		})
+	}
+	if compact {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(4, 0), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			qrVisual()
+			copyDetails()
+		})
+	} else {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 4), style.Gap(12), style.Align(style.Center)).Children(func() {
+			qrVisual()
+			copyDetails()
+		})
+	}
 }
 
 func wrapPairingDisplay(value string, width int) string {
@@ -1039,11 +1144,12 @@ func shortPairingDeviceID(id string) string {
 func (a *App) pairingDeviceRow(st *pairingUIState, device chatbridge.PairedDevice) {
 	p := a.palette
 	ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-		ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 			ui.Text(device.Peer).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
 			ui.Text(t("设备 ", "Device ")+shortPairingDeviceID(device.ID)).Style(style.FontSize(11), style.TextColor(p.Muted), style.Font(homeMonoFont)).Tooltip(device.ID)
-			ui.Text(t("配对 ", "Paired ")+device.PairedAt.Local().Format("01-02 15:04:05")).Style(style.FontSize(11), style.TextColor(p.Muted))
-			ui.Text(t("最近访问 ", "Last seen ")+device.LastSeen.Local().Format("01-02 15:04:05")).Style(style.FontSize(11), style.TextColor(p.Muted))
+			paired := t("配对 ", "Paired ") + device.PairedAt.Local().Format("01-02 15:04:05")
+			last := t("最近访问 ", "Last seen ") + device.LastSeen.Local().Format("01-02 15:04:05")
+			ui.Text(paired+" · "+last).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
 		})
 		id := device.ID
 		switch {
@@ -1074,7 +1180,11 @@ func (a *App) pairingDeviceRow(st *pairingUIState, device chatbridge.PairedDevic
 		ui.Spinner().Style(style.FontSize(14))
 		return
 	}
-	a.settingsSmallButton(t("撤销全部权限", "Revoke all permissions"), "danger").OnClick(func() { a.pairingScopes(st, device.ID, []string{}, device.ScopeRev) })
+	a.pairingDivider()
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+		ui.Text(t("设备权限", "Device permissions")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.Ink), style.Grow(1))
+		a.settingsSmallButton(t("撤销全部权限", "Revoke all permissions"), "danger").OnClick(func() { a.pairingScopes(st, device.ID, []string{}, device.ScopeRev) })
+	})
 	labels := map[string]string{
 		protocol.ScopeChatRead: t("查看聊天", "Read chats"), protocol.ScopeChatSend: t("发送消息", "Send messages"),
 		protocol.ScopeMembersRead: t("查看成员", "View members"), protocol.ScopeMembersWrite: t("管理成员", "Manage members"),
@@ -1091,7 +1201,7 @@ func (a *App) pairingDeviceRow(st *pairingUIState, device chatbridge.PairedDevic
 		}
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 			ui.Text(labels[scope]).Tooltip(scope).Style(style.Grow(1), style.FontSize(12), style.TextColor(p.Ink))
-			a.settingsSmallButton(label, "ghost").OnClick(func() {
+			panelChoice(p, label, device.HasScope(scope), compactChoice).OnClick(func() {
 				next := make([]string, 0, len(device.Scopes)+1)
 				for _, v := range device.Scopes {
 					if v != scope {
@@ -1130,7 +1240,7 @@ func (a *App) pairingScopes(st *pairingUIState, id string, scopes []string, rev 
 		if scopes == nil || conflict {
 			err = a.pairingCall(ctx, protocol.MethodChatPairScopesGet, args, &result)
 		}
-		a.post(func() {
+		a.pairingPost(func() {
 			if !st.open || st.epoch.Load() != epoch || st.scopeBusy != id {
 				return
 			}
@@ -1158,7 +1268,8 @@ func (a *App) pairingDevicesCard(st *pairingUIState) {
 		return
 	}
 	p := a.palette
-	ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(8), panelCardStyle(p)).Children(func() {
+	a.pairingDivider()
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		ui.Text(t("已配对设备", "Paired devices")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.Ink))
 		for _, group := range groupPairingDevices(st.snap.Devices) {
 			if len(group.devices) == 1 {
@@ -1212,7 +1323,7 @@ func (a *App) unpairDevice(st *pairingUIState, id string) {
 		} else {
 			err = a.pairingCall(ctx, protocol.MethodChatPairUnpair, map[string]string{"id": id}, &snap)
 		}
-		a.post(func() {
+		a.pairingPost(func() {
 			if !st.open || st.removingID != id {
 				return
 			}
@@ -1233,24 +1344,18 @@ func (a *App) pairingPortCard(st *pairingUIState) {
 	p := a.palette
 	busy := st.loading || st.refreshing
 	ui.Column().Style(
-		style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), panelCardStyle(p),
+		style.Width(style.Fill), style.Gap(7),
 	).Children(func() {
 		ui.Text(t("监听端口", "Listen port")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 			v := bindUI(&st.portDraft)
-			input := ui.TextInput(v).OnChange(func() { st.portDraft = v.Peek() })
-			input.Placeholder("8787").Style(style.FontSize(12.5), panelFieldStyle(p), style.Padding(5, 10), style.Grow(1))
+			input := panelTextInput(p, v).OnChange(func() { st.portDraft = v.Peek() })
+			input.Placeholder("8787").Style(style.Grow(1), style.MinWidth(0))
 			input.OnSubmit(func() {
 				a.applyPairingPort()
 			})
 			label := t("应用", "Apply")
-			btn := ui.ButtonBase().Style(
-				style.Height(panelControlHeight), style.Padding(0, 12), style.Gap(5), panelPlainStyle(p),
-				style.Justify(style.Center), style.Align(style.Center),
-			).Label(label).Disabled(busy)
-			btn.Children(func() {
-				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
-			})
+			btn := dialogSecondaryButton(p, label).Style(panelPlainStyle(p)).Disabled(busy)
 			btn.OnClick(func() {
 				if !busy {
 					a.applyPairingPort()
@@ -1260,7 +1365,11 @@ func (a *App) pairingPortCard(st *pairingUIState) {
 		if st.portErr != "" {
 			ui.Text(st.portErr).Style(style.FontSize(11), style.TextColor(p.Red))
 		} else {
-			ui.Text(t("默认 8787，范围 1–65535；修改后点击应用会重新启动配对服务。", "Default 8787, range 1–65535; applying restarts pairing.")).Style(
+			note := t("默认 8787，范围 1–65535；修改后点击应用会重新启动配对服务。", "Default 8787, range 1–65535; applying restarts pairing.")
+			if st.settingsOwner && !st.inviteRequested {
+				note = t("默认 8787，范围 1–65535；保存后在下次生成邀请时生效。", "Default 8787, range 1–65535; applies when generating the next invitation.")
+			}
+			ui.Text(note).Style(
 				style.FontSize(10.5), style.TextColor(p.Muted),
 			)
 		}
@@ -1273,16 +1382,17 @@ func (a *App) runPairingExtension(st *pairingUIState, call func(context.Context)
 	}
 	st.extBusy = true
 	port := st.port
+	restartInvite := !st.settingsOwner || st.inviteRequested
 	st.lanErr = ""
 	st.relayErr = ""
 	st.enqueue(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), pairingRPCStartTimeout)
 		defer cancel()
 		snap, err := call(ctx)
-		if err == nil && !snap.Running && (snap.LanEnabled || snap.RelayURL != "") {
+		if err == nil && restartInvite && !snap.Running && (snap.LanEnabled || snap.RelayURL != "") {
 			snap, err = a.pairingStartRPC(ctx, port)
 		}
-		a.post(func() {
+		a.pairingPost(func() {
 			st.extBusy = false
 			if !st.open {
 				return
@@ -1319,7 +1429,7 @@ func (a *App) savePairingLAN(st *pairingUIState, enabled bool) {
 		var snap daemonPairingSnapshot
 		err := a.pairingCall(ctx, pairingMethodLAN, params, &snap)
 		if err == nil {
-			a.post(func() { st.lanPasswordDraft = "" })
+			a.pairingPost(func() { st.lanPasswordDraft = "" })
 		}
 		return snap, err
 	})
@@ -1328,15 +1438,19 @@ func (a *App) savePairingLAN(st *pairingUIState, enabled bool) {
 func (a *App) savePairingRelay(st *pairingUIState) {
 	urlValue := strings.TrimSpace(st.relayURLDraft)
 	keyValue := strings.TrimSpace(st.relayKeyDraft)
-	if urlValue != "" && (!strings.HasPrefix(urlValue, "https://") || keyValue == "") {
-		st.relayErr = t("请填写 https:// 中继地址与共享密钥。", "Enter an https:// relay URL and shared key.")
+	if !strings.HasPrefix(urlValue, "https://") {
+		st.relayErr = t("请填写 https:// 中继地址。", "Enter an https:// relay URL.")
+		return
+	}
+	if keyValue == "" {
+		st.relayErr = t("保存中继配置需重新输入服务器共享密钥，现有配置不会改变。", "Re-enter the server shared key to save. The existing configuration is unchanged.")
 		return
 	}
 	a.runPairingExtension(st, func(ctx context.Context) (daemonPairingSnapshot, error) {
 		var snap daemonPairingSnapshot
 		err := a.pairingCall(ctx, pairingMethodRelay, map[string]string{"url": urlValue, "key": keyValue}, &snap)
 		if err == nil {
-			a.post(func() { st.relayKeyDraft = "" })
+			a.pairingPost(func() { st.relayKeyDraft = "" })
 		}
 		return snap, err
 	})
@@ -1344,7 +1458,7 @@ func (a *App) savePairingRelay(st *pairingUIState) {
 
 func (a *App) pairingTailscaleCard(st *pairingUIState) {
 	p := a.palette
-	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), panelCardStyle(p)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		ui.Text(t("Tailscale 使用说明", "Tailscale guide")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
 		ui.Text(t("在电脑和手机上安装 Tailscale，登录同一网络并在两端开启连接。确认设备列表中能看到对方，再刷新二维码。", "Install Tailscale on both devices, join the same tailnet and connect. Check that each device sees the other, then refresh the QR code.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
 		if st.tab == "tailscale" && st.snap.Running && st.snap.Endpoint != "" {
@@ -1358,7 +1472,7 @@ func (a *App) pairingTailscaleCard(st *pairingUIState) {
 func (a *App) pairingRelayCard(st *pairingUIState) {
 	p := a.palette
 	busy := st.loading || st.refreshing || st.extBusy
-	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), panelCardStyle(p)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		ui.Text(t("中继服务器", "Relay server")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
 		relayStatus := t("未配置", "Not configured")
 		if st.snap.RelayURL != "" {
@@ -1376,23 +1490,24 @@ func (a *App) pairingRelayCard(st *pairingUIState) {
 				relayStatus = t("等待配对服务启动", "Waiting for pairing service")
 			}
 		}
-		ui.Text(t("在服务器设置 CODEBAY_RELAY_KEY，启动 codebay relay（默认端口 8787）。用有效证书配置 HTTPS，反向代理须支持 WebSocket。下方填写公网 HTTPS 地址和相同密钥，保存后等到已连接。", "Set CODEBAY_RELAY_KEY on your server and run codebay relay (default port 8787). Configure HTTPS with a trusted certificate and WebSocket forwarding. Save the public HTTPS origin and matching key below, then wait for Connected.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
-		ui.Text(relayStatus).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
-		urlV := bindUI(&st.relayURLDraft)
-		urlInput := ui.TextInput(urlV).OnChange(func() { st.relayURLDraft = urlV.Peek() })
-		if st.relayURLDraft == "" && st.snap.RelayURL != "" {
-			st.relayURLDraft = st.snap.RelayURL
-			urlV = bindUI(&st.relayURLDraft)
-			urlInput = ui.TextInput(urlV).OnChange(func() { st.relayURLDraft = urlV.Peek() })
+		relayColor := p.Muted
+		if st.snap.RelayConnected {
+			relayColor = p.Green
+		} else if st.snap.RelayError != "" {
+			relayColor = p.Red
 		}
-		urlInput.Placeholder("https://relay.example.com").Style(style.FontSize(12.5), panelFieldStyle(p), style.Padding(5, 10), style.Width(style.Fill))
+		ui.Text(relayStatus).Style(style.FontSize(11), style.TextColor(relayColor), style.Wrap(true))
+		urlLabel := t("公网 HTTPS 地址", "Public HTTPS URL")
+		ui.Text(urlLabel).Style(style.FontSize(11.5), style.TextColor(p.Muted))
+		urlV := bindUI(&st.relayURLDraft)
+		panelTextInput(p, urlV).OnChange(func() { st.relayURLDraft = urlV.Peek() }).Label(urlLabel).Placeholder("https://relay.example.com").Style(style.Width(style.Fill))
+		keyLabel := t("中继共享密钥", "Relay shared key")
+		ui.Text(keyLabel).Style(style.FontSize(11.5), style.TextColor(p.Muted))
 		keyV := bindUI(&st.relayKeyDraft)
-		keyInput := ui.TextInput(keyV).OnChange(func() { st.relayKeyDraft = keyV.Peek() })
-		keyInput.Placeholder(t("中继共享密钥", "Relay shared key")).Style(style.FontSize(12.5), panelFieldStyle(p), style.Padding(5, 10), style.Width(style.Fill))
+		panelTextInput(p, keyV).OnChange(func() { st.relayKeyDraft = keyV.Peek() }).Password(true).Label(keyLabel).Placeholder(t("输入服务器共享密钥以保存", "Enter server shared key to save")).Style(style.Width(style.Fill))
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			saveLabel := t("保存中继", "Save relay")
-			saveBtn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(saveLabel).Disabled(busy)
-			saveBtn.Children(func() { ui.Text(saveLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink)) })
+			saveBtn := dialogSecondaryButton(p, saveLabel).Style(panelPlainStyle(p)).Disabled(busy)
 			saveBtn.OnClick(func() {
 				if !busy {
 					a.savePairingRelay(st)
@@ -1400,8 +1515,7 @@ func (a *App) pairingRelayCard(st *pairingUIState) {
 			})
 			if st.snap.RelayURL != "" {
 				clearLabel := t("清除中继", "Clear relay")
-				clearBtn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(clearLabel).Disabled(busy)
-				clearBtn.Children(func() { ui.Text(clearLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink)) })
+				clearBtn := dialogSecondaryButton(p, clearLabel).Disabled(busy)
 				clearBtn.OnClick(func() {
 					if busy {
 						return
@@ -1411,6 +1525,9 @@ func (a *App) pairingRelayCard(st *pairingUIState) {
 					a.runPairingExtension(st, func(ctx context.Context) (daemonPairingSnapshot, error) {
 						var snap daemonPairingSnapshot
 						err := a.pairingCall(ctx, pairingMethodRelay, map[string]string{"url": "", "key": ""}, &snap)
+						if err == nil {
+							a.pairingPost(func() { st.relayURLDraft = "" })
+						}
 						return snap, err
 					})
 				})
@@ -1419,6 +1536,7 @@ func (a *App) pairingRelayCard(st *pairingUIState) {
 		if st.relayErr != "" {
 			ui.Text(st.relayErr).Style(style.FontSize(11), style.TextColor(p.Red))
 		}
+		ui.Text(t("在服务器设置 CODEBAY_RELAY_KEY，启动 codebay relay（默认端口 8787）。用有效证书配置 HTTPS，反向代理须支持 WebSocket。下方填写公网 HTTPS 地址和相同密钥，保存后等到已连接。", "Set CODEBAY_RELAY_KEY on your server and run codebay relay (default port 8787). Configure HTTPS with a trusted certificate and WebSocket forwarding. Save the public HTTPS origin and matching key below, then wait for Connected.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
 		ui.Text(t("共享密钥只填在电脑端。中继只转发端到端加密的数据。", "Enter the shared key only on the computer. The relay forwards end-to-end encrypted data.")).Style(style.FontSize(10.5), style.TextColor(p.Muted), style.Wrap(true))
 	})
 }
@@ -1426,7 +1544,7 @@ func (a *App) pairingRelayCard(st *pairingUIState) {
 func (a *App) pairingLANCard(st *pairingUIState) {
 	p := a.palette
 	busy := st.loading || st.refreshing || st.extBusy
-	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14), style.Gap(8), panelCardStyle(p)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		ui.Text(t("局域网直连（mDNS）", "LAN direct (mDNS)")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
 		lanStatus := t("未开启", "Off")
 		color := p.Muted
@@ -1454,8 +1572,8 @@ func (a *App) pairingLANCard(st *pairingUIState) {
 		ui.Text(lanStatus).Style(style.FontSize(11), style.TextColor(color), style.Wrap(true))
 		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			v := bindUI(&st.lanPasswordDraft)
-			input := ui.TextInput(v).OnChange(func() { st.lanPasswordDraft = v.Peek() })
-			input.Placeholder(t("可选密码（8–128 位）", "Optional password (8–128 characters)")).Style(style.FontSize(12.5), panelFieldStyle(p), style.Padding(5, 10), style.Grow(1))
+			input := panelTextInput(p, v).OnChange(func() { st.lanPasswordDraft = v.Peek() })
+			input.Password(true).Placeholder(t("可选密码（8–128 位）", "Optional password (8–128 characters)")).Style(style.Grow(1), style.MinWidth(0))
 			input.OnSubmit(func() {
 				if !busy {
 					a.savePairingLAN(st, true)
@@ -1467,8 +1585,7 @@ func (a *App) pairingLANCard(st *pairingUIState) {
 			} else if st.snap.LanRunning {
 				label = t("保存密码", "Save password")
 			}
-			btn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(label).Disabled(busy).Style(style.NoShrink(true))
-			btn.Children(func() { ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink)) })
+			btn := dialogSecondaryButton(p, label).Style(panelPlainStyle(p), style.NoShrink(true)).Disabled(busy)
 			btn.OnClick(func() {
 				if !busy {
 					a.savePairingLAN(st, true)
@@ -1480,12 +1597,12 @@ func (a *App) pairingLANCard(st *pairingUIState) {
 			if !st.snap.LanRunning {
 				offLabel = t("取消自动开启", "Disable automatic startup")
 			}
-			offBtn := ui.ButtonBase().Style(style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center)).Label(offLabel).Disabled(busy)
-			offBtn.Children(func() { ui.Text(offLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink)) })
-			offBtn.OnClick(func() {
-				if !busy {
-					a.savePairingLAN(st, false)
-				}
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+				dialogSecondaryButton(p, offLabel).Disabled(busy).OnClick(func() {
+					if !busy {
+						a.savePairingLAN(st, false)
+					}
+				})
 			})
 		}
 		ui.Text(t("两端连接同一 Wi-Fi 或可互访的同一网段。扫码或粘贴链接无需密码。关闭后，其他模式也会停用局域网直连。", "Connect both devices to the same Wi-Fi or subnet. QR and link pairing need no password. Turning LAN off disables direct access in all modes.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
@@ -1495,27 +1612,15 @@ func (a *App) pairingLANCard(st *pairingUIState) {
 	})
 }
 
+func (a *App) pairingDivider() {
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(a.palette.Hairline), style.NoShrink(true))
+}
+
 func (a *App) pairingPopoverBody(st *pairingUIState) {
-	p := a.palette
-	panelHeight := dialogHeight(pairingPopoverMaxH, 28)
-	scrollHeight := func() float32 {
-		h := panelHeight() - 218
-		if h < 80 {
-			return 80
-		}
-		return h
-	}
-	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 0, 12), style.Gap(8)).Children(func() {
-		a.pairingPopoverHeader(st)
-		if st.errMsg != "" {
-			a.daemonBanner(st.errMsg, p.Red)
-		}
-		a.pairingTabBar(st)
-		ui.ScrollView().TrackScroll(a.scrollState("pairing-panel:"+st.tab)).Style(
-			style.Width(style.Fill), style.Height(scrollHeight), style.MinHeight(0),
-		).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 0, 2, 4), style.Gap(8)).Children(func() {
-				a.pairingQRCard(st)
+	width := ui.Current().Size()
+	settings := func() {
+		ui.ScrollView().TrackScroll(a.scrollState("pairing-panel:"+st.tab)).Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, 4, 2, 0), style.Gap(12)).Children(func() {
 				switch st.tab {
 				case "relay":
 					a.pairingRelayCard(st)
@@ -1523,10 +1628,29 @@ func (a *App) pairingPopoverBody(st *pairingUIState) {
 					a.pairingLANCard(st)
 				default:
 					a.pairingTailscaleCard(st)
+					a.pairingDivider()
 					a.pairingPortCard(st)
 				}
 				a.pairingDevicesCard(st)
 			})
+		})
+	}
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Gap(12)).Children(func() {
+		a.pairingPopoverHeader(st)
+		a.pairingTabBar(st)
+		if st.errMsg != "" {
+			ui.Text(st.errMsg).Style(style.FontSize(12), style.TextColor(a.palette.Red), style.Wrap(true))
+		}
+		watchUI(func() bool { return width.Get().Width >= 740 }, func(wide bool) {
+			if wide {
+				ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(18), style.Align(style.Stretch)).Children(func() {
+					ui.Column().Style(style.Width(250), style.NoShrink(true), style.MinHeight(0)).Children(func() { a.pairingQRCard(st, false) })
+					ui.Box().Style(style.Width(1), style.Height(style.Fill), style.NoShrink(true), style.Background(a.palette.Hairline))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(settings)
+				})
+				return
+			}
+			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(10)).Children(func() { a.pairingQRCard(st, true); a.pairingDivider(); settings() })
 		})
 	})
 }
@@ -1534,40 +1658,19 @@ func (a *App) pairingPopoverBody(st *pairingUIState) {
 func (a *App) pairingPopoverFooter(st *pairingUIState) {
 	p := a.palette
 	busy := st.loading || st.refreshing
-	ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 12, 12), style.NoShrink(true), style.Gap(8)).Children(func() {
-		ui.Text(t("关闭面板后二维码和链接失效，请勿转发。", "Closing this panel invalidates the QR and link. Keep both private.")).Style(
-			style.FontSize(10.5), style.TextColor(p.Muted),
-		)
-		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-			closeLabel := t("关闭", "Close")
-			closeBtn := ui.ButtonBase().Style(
-				style.Height(panelControlHeight), style.Padding(0, 11), style.Gap(5), panelPlainStyle(p),
-				style.Justify(style.Center), style.Align(style.Center),
-			).Label(closeLabel)
-			closeBtn.Children(func() {
-				ui.Text(closeLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(p.Ink))
-			})
-			closeBtn.OnClick(func() {
-				a.closePairingPopover()
-			})
-			ui.Spacer()
-			refreshLabel := t("刷新二维码", "Refresh QR")
-			if st.refreshing {
-				refreshLabel = t("刷新中…", "Refreshing…")
+	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8)).Children(func() {
+		a.pairingDivider()
+		ui.Text(t("关闭面板后二维码和链接失效，请勿转发。", "Closing this panel invalidates the QR and link. Keep both private.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
+		panelActions().Children(func() {
+			dialogSecondaryButton(p, t("关闭", "Close")).OnClick(a.closePairingPopover)
+			label := t("刷新二维码", "Refresh QR")
+			if st.settingsOwner && !st.inviteRequested {
+				label = t("生成二维码", "Generate QR")
 			}
-			refreshBtn := ui.ButtonBase().Style(
-				style.Height(panelControlHeight), style.Padding(0, 12), style.Gap(6), panelPrimaryStyle(p),
-				style.Justify(style.Center), style.Align(style.Center),
-			).Label(refreshLabel).Disabled(busy)
-			refreshBtn.Children(func() {
-				if st.refreshing {
-					ui.Spinner().Style(style.FontSize(11), style.TextColor(p.primaryInk()))
-				} else if svg := Chrome("refresh"); svg != nil {
-					ui.Icon(svg).Style(style.Width(13), style.Height(13), style.TextColor(p.primaryInk()))
-				}
-				ui.Text(refreshLabel).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.primaryInk()))
-			})
-			refreshBtn.OnClick(func() {
+			if st.refreshing {
+				label = t("刷新中…", "Refreshing…")
+			}
+			dialogPrimaryButton(label).Disabled(busy).OnClick(func() {
 				if !busy {
 					a.refreshPairingCode()
 				}

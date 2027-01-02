@@ -192,6 +192,7 @@ func TestHighRiskMethodMetadata(t *testing.T) {
 		protocol.MethodChannelsPolicyUpdate,
 		protocol.MethodChannelsPolicyRemove,
 		protocol.MethodChannelsKnownSessions,
+		protocol.MethodChannelsInputReceipts,
 		protocol.MethodChannelsTopicMemberState,
 		protocol.MethodChannelsTopicSetVerify,
 		protocol.MethodChannelsTopicPostSystemNote,

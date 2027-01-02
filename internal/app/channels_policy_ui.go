@@ -398,12 +398,12 @@ func (a *App) channelPolicyModalsView() {
 					open.Set(false)
 				}
 			}
-			panelForm(480).Children(func() {
+			panelForm(450).Children(func() {
 				title := t("添加绝对禁止", "Add a hard prohibition")
 				if editing {
 					title = t("编辑执行规则", "Edit execution rule")
 				}
-				ui.Text(title).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(title, t("关闭", "Close"), func() { open.Set(false) })
 				ui.Text(t("这条规则由执行命令的那台机器上的后台服务强制生效，自动审批与成员人设都越不过它。",
 					"Enforced by the daemon on the machine that would run it; auto-approve and persona cannot cross it.")).
 					Style(s.FontSize(11), s.TextColor(p.Faint), s.MaxLines(2))
@@ -443,13 +443,13 @@ func (a *App) channelPolicyModalsView() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 						ui.Text(t("仅当命令包含（可空，用于只禁某个目标，如生产库地址）", "Only when the command contains (optional; e.g. one production host)")).
 							Style(s.FontSize(11), s.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.polModalMatch)).Placeholder("prod-db.example.com").OnSubmit(submit).Style(s.Width(s.Fill))
+						panelTextInput(p, bindUI(&st.polModalMatch)).Placeholder("prod-db.example.com").OnSubmit(submit).Style(s.Width(s.Fill))
 					})
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 						ui.Text(t("为什么（必填，会连同禁令一起告知成员）", "Why (required; the member is told this with the denial)")).
 							Style(s.FontSize(11), s.TextColor(p.Muted))
-						whyInput := ui.TextInput(bindUI(&st.polModalWhy)).
+						whyInput := panelTextInput(p, bindUI(&st.polModalWhy)).
 							Placeholder(t("例如：共享 VM，磁盘上限曾写满导致升级损坏", "e.g. shared VM; its disk cap once filled and broke an upgrade"))
 						whyInput.AutoFocus()
 						whyInput.OnSubmit(submit)
@@ -471,7 +471,7 @@ func (a *App) channelPolicyModalsView() {
 					}
 				})
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						st.polModalOpen = false
 						open.Set(false)
 					})
@@ -479,7 +479,7 @@ func (a *App) channelPolicyModalsView() {
 					if editing {
 						submitLabel = t("保存修改", "Save changes")
 					}
-					panelPrimaryButton(submitLabel).OnClick(submit)
+					dialogPrimaryButton(submitLabel).OnClick(submit)
 				})
 			})
 		})
@@ -494,8 +494,8 @@ func (a *App) channelPolicyModalsView() {
 	if st.verModalOpen {
 		open := ui.NewSignal(true)
 		panelDialog(open, func(panel ui.Element) {
-			panelForm(500).Children(func() {
-				ui.Text(t("话题验收", "Topic acceptance")).Style(panelTitle(p.Ink))
+			panelForm(450).Children(func() {
+				a.desktopDialogHeader(t("话题验收", "Topic acceptance"), t("关闭", "Close"), func() { open.Set(false) })
 				ui.Text(t("做完的标准由你写，是否做到由机器判定——成员干完活后自动在指定机器上跑一次，结果作为证据贴回话题。",
 					"You write what done means; a machine decides whether it is. The check runs after a member finishes and its output lands in the topic as evidence.")).
 					Style(s.FontSize(11), s.TextColor(p.Faint), s.MaxLines(3))
@@ -503,22 +503,22 @@ func (a *App) channelPolicyModalsView() {
 				panelFormScroll(a.scrollState("ch-verify-modal-form"), 360, 170, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 						ui.Text(t("做完的标准", "Done means")).Style(s.FontSize(11), s.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.verModalDone)).
+						panelTextInput(p, bindUI(&st.verModalDone)).
 							Placeholder(t("例如：全量单测通过，且导出 CSV 的列顺序与旧版一致", "e.g. the full test suite passes and the CSV column order matches")).AutoFocus().
 							Style(s.Width(s.Fill))
 					})
 					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 						ui.Text(t("验收命令（留空则只记录标准）", "Check command (empty records the criteria only)")).Style(s.FontSize(11), s.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.verModalCommand)).Placeholder("go test ./...").Style(s.Width(s.Fill))
+						panelTextInput(p, bindUI(&st.verModalCommand)).Placeholder("go test ./...").Style(s.Width(s.Fill))
 					})
 					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
 						ui.Column().Style(s.Width(160), s.Gap(3)).Children(func() {
 							ui.Text(t("执行机器", "Machine")).Style(s.FontSize(11), s.TextColor(p.Muted))
-							ui.TextInput(bindUI(&st.verModalRemote)).Placeholder(t("留空=本机", "empty = local")).Style(s.Width(s.Fill))
+							panelTextInput(p, bindUI(&st.verModalRemote)).Placeholder(t("留空=本机", "empty = local")).Style(s.Width(s.Fill))
 						})
 						ui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(3)).Children(func() {
 							ui.Text(t("执行目录", "Directory")).Style(s.FontSize(11), s.TextColor(p.Muted))
-							ui.TextInput(bindUI(&st.verModalDir)).Placeholder(t("例如：/path/to/project", "e.g. /path/to/project")).Style(s.Width(s.Fill))
+							panelTextInput(p, bindUI(&st.verModalDir)).Placeholder(t("例如：/path/to/project", "e.g. /path/to/project")).Style(s.Width(s.Fill))
 						})
 					})
 				})
@@ -528,11 +528,11 @@ func (a *App) channelPolicyModalsView() {
 					}
 				})
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						st.verModalOpen = false
 						open.Set(false)
 					})
-					panelPrimaryButton(t("保存", "Save")).OnClick(func() {
+					dialogPrimaryButton(t("保存", "Save")).OnClick(func() {
 						if a.commitVerifyModal() {
 							st.verModalOpen = false
 							open.Set(false)

@@ -288,10 +288,11 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 				if count == 0 {
 					menu.Item(t("暂无可复用成员", "No members to reuse")).Disabled(true)
 				}
-			})
+			}).Style(panelFieldStyle(p), s.Height(30), s.FontSize(12))
 		}
 	}
-	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(10), s.Padding(14, 20, 8, 20)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(10), s.Padding(20, 20, 8, 20)).Children(func() {
+		a.desktopDialogHeader(title, t("关闭", "Close"), closeModal)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			type headerKey struct {
 				display, handle, agent, avatar string
@@ -324,9 +325,6 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 			}, func() {
 				ch, m, editing := a.memberModalEditing(st)
 				parts := []string{}
-				if name := strings.TrimSpace(st.memModalDisplay); name != "" {
-					parts = append(parts, name)
-				}
 				if handle := channels.NormalizeHandle(st.memModalHandle); handle != "" {
 					parts = append(parts, "@"+handle)
 				}
@@ -340,7 +338,11 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 				a.memberAvatarPicker(st)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text(title).Style(panelTitle(p.Ink), s.SingleLine(true))
+						name := strings.TrimSpace(st.memModalDisplay)
+						if name == "" {
+							name = t("选择头像与设置", "Choose avatar and settings")
+						}
+						ui.Text(name).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.Ink), s.SingleLine(true), s.MinWidth(0), s.Ellipsis("…"))
 						if editing && ch.LeadMemberID == m.ID {
 							ui.Row().Style(s.Height(22), s.Padding(0, 6), s.Radius(panelBadgeRadius), s.Background(hexaAlpha(p.Brand, 0.11)), s.Align(s.Center)).Children(func() {
 								ui.Text(t("主理", "Lead")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(p.Brand))
@@ -367,7 +369,6 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 			if !compact {
 				actions()
 			}
-			a.iconButton("x", t("关闭", "Close"), closeModal)
 		})
 		if compact {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Children(actions)
@@ -377,6 +378,7 @@ func (a *App) memberModalHeader(st *channelsState, closeModal func(), compact bo
 
 func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m channels.Member, closeModal func()) {
 	c := ui.Current()
+	p := a.palette
 	ui.PopoverMenuButton(t("复制到…", "Copy…"), func(menu *ui.Menu) {
 		menu.MaxWidth(300)
 		menu.Item(t("当前群聊副本", "Duplicate in this group")).ID("mem-copy:same").OnClick(func() {
@@ -403,7 +405,7 @@ func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m chann
 				})
 			})
 		}
-	})
+	}).Style(panelFieldStyle(p), s.Height(30), s.FontSize(12))
 	ui.MenuButton(t("更多操作", "More"), func(menu *ui.Menu) {
 		menu.MaxWidth(260)
 		if st.memModalProfileID == "" && a.channelStoreReady() {
@@ -435,7 +437,7 @@ func (a *App) memberModalActions(st *channelsState, ch channels.Channel, m chann
 			a.deleteChannelMember(ch.ID, m.ID)
 			closeModal()
 		})
-	})
+	}).Style(panelFieldStyle(p), s.Height(30), s.FontSize(12))
 }
 
 func (a *App) profileDMChannel(profileID string) (channels.Channel, channels.Member, bool) {
@@ -790,6 +792,7 @@ func (a *App) restoreMemberToProfile(st *channelsState) error {
 
 func (a *App) profileModalActions(st *channelsState, closeModal func()) {
 	c := ui.Current()
+	p := a.palette
 	profileID := st.memModalProfileID
 	ui.PopoverMenuButton(t("复制到…", "Copy…"), func(menu *ui.Menu) {
 		menu.MaxWidth(300)
@@ -834,7 +837,7 @@ func (a *App) profileModalActions(st *channelsState, closeModal func()) {
 				})
 			})
 		}
-	})
+	}).Style(panelFieldStyle(p), s.Height(30), s.FontSize(12))
 	ui.MenuButton(t("更多操作", "More"), func(menu *ui.Menu) {
 		menu.MaxWidth(260)
 		if dmCh, dmMem, ok := a.profileDMChannel(profileID); ok {
@@ -849,7 +852,7 @@ func (a *App) profileModalActions(st *channelsState, closeModal func()) {
 			a.botDirDeleteProfile(profileID)
 			closeModal()
 		})
-	})
+	}).Style(panelFieldStyle(p), s.Height(30), s.FontSize(12))
 }
 
 func (a *App) memberModalWorkspace(st *channelsState) {
@@ -942,7 +945,7 @@ func (a *App) memberModalEnvCard(st *channelsState) {
 			host.Children(func() {
 				a.memberFieldLabel(st, t("SSH 主机", "SSH host"), "remote")
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.TextInput(bindUI(&st.memModalRemote)).
+					panelTextInput(p, bindUI(&st.memModalRemote)).
 						Label(t("SSH 主机", "SSH host")).
 						Placeholder(t("本地", "Local")).
 						Style(s.Grow(1), s.MinWidth(0))
@@ -963,7 +966,7 @@ func (a *App) memberModalEnvCard(st *channelsState) {
 			}
 			dir.Children(func() {
 				a.memberFieldLabel(st, t("项目目录", "Project directory"), "work_dir")
-				ui.TextInput(bindUI(&st.memModalWorkDir)).
+				panelTextInput(p, bindUI(&st.memModalWorkDir)).
 					Label(t("项目目录", "Project directory")).
 					Placeholder(t("输入项目的绝对路径", "Absolute project path")).
 					Style(s.Width(s.Fill)).Tooltip(st.memModalWorkDir)
@@ -1317,7 +1320,7 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
 				a.memberFieldLabel(st, t("显示名", "Display name · shown first"), "display_name")
-				ui.TextInput(bindUI(&st.memModalDisplay)).
+				panelTextInput(p, bindUI(&st.memModalDisplay)).
 					Label(t("显示名", "Display name")).
 					Placeholder(t("如 Dev / Mac", "e.g. Dev / Mac")).AutoFocus().Style(s.Width(s.Fill))
 			})
@@ -1377,7 +1380,7 @@ func (a *App) memberModalIdentityCard(st *channelsState) {
 						st.memModalRoleCustom = ""
 					}
 				}
-				ui.TextInput(bindUI(&st.memModalRoleCustom)).
+				panelTextInput(p, bindUI(&st.memModalRoleCustom)).
 					Placeholder(t("自定义工种，如 编译验证 / 数据核对 / 埋点", "Custom trade, e.g. build-verify")).OnSubmit(func() {
 					add()
 				}).Style(s.Grow(1)).
@@ -1617,7 +1620,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 			ui.Text(t("描述负责的工作和范围，其他成员会据此分工。", "Describe the scope of this member’s work to guide assignments.")).
 				Style(s.FontSize(11), s.TextColor(p.Muted))
 			a.memberFieldLabel(st, t("职责描述", "Role description"), "role")
-			ui.TextArea(bindUI(&st.memModalRole)).
+			panelTextArea(p, bindUI(&st.memModalRole)).
 				Placeholder(t("例如：负责编写与重构代码 / 负责本机编译验证与查测试库",
 					"e.g. Implement code / Local build verification & DB queries")).Style(s.Height(62), s.FontSize(12), s.Width(s.Fill))
 
@@ -1709,7 +1712,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 						return
 					}
 					if len(options) > 8 {
-						ui.TextInput(bindUI(&st.memSkillSearch)).Placeholder(t("搜索技能名称或说明", "Search skill names or descriptions")).Style(s.Width(s.Fill))
+						panelTextInput(p, bindUI(&st.memSkillSearch)).Placeholder(t("搜索技能名称或说明", "Search skill names or descriptions")).Style(s.Width(s.Fill))
 					}
 				}
 				if manual {
@@ -1836,7 +1839,7 @@ func (a *App) memberModalDutiesCard(st *channelsState) {
 			a.channelDisclosure("gear", t("高级设置", "Advanced settings"), summary, &st.memAdvancedOpen)
 			if open {
 				a.memberFieldLabel(st, t("补充指令 · 仅提供给本成员", "Additional instructions · this member only"), "persona")
-				ui.TextArea(bindUI(&st.memModalPersona)).Placeholder(t("例如：列出原始证据，注明还未验证的推测。", "Example: Cite evidence and mark unverified assumptions.")).Style(s.Width(s.Fill), s.Height(96), s.FontSize(12))
+				panelTextArea(p, bindUI(&st.memModalPersona)).Placeholder(t("例如：列出原始证据，注明还未验证的推测。", "Example: Cite evidence and mark unverified assumptions.")).Style(s.Width(s.Fill), s.Height(96), s.FontSize(12))
 				ui.Text(t("保留原有自定义内容。分派和接力遵循群聊规则，无需填写 @ 成员。", "Existing instructions are preserved. Group rules govern handoffs. No mentions needed.")).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted))
 			}
 		})
@@ -1925,10 +1928,10 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 		open.Set(false)
 	}
 	modalW := min(float32(708), c.Size().Peek().Width-dialogFrame)
-	compact := modalW < 610 && st.memModalIsEditing()
+	compact := modalW < 610
 
 	panel.Children(func() {
-		ui.Column().Style(s.Width(dialogWidth(708, dialogFrame)), s.Height(dialogHeight(640, dialogFrame)), s.Gap(0), s.Background(p.Surface)).Children(func() {
+		ui.Column().Style(s.Width(dialogWidth(708, dialogFrame)), s.Height(dialogHeight(640, dialogFrame)), s.Gap(0), s.Background(p.Drawer)).Children(func() {
 			a.memberModalHeader(st, closeModal, compact)
 			watchUI(func() int { return st.memModalTab }, func(activeTab int) {
 				a.memberModalTabs(st)
@@ -1957,14 +1960,14 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 								"These fields are locally overridden on some linked members and will not follow profile changes: %s. Use “Overwrite linked” to clear overrides and force sync."),
 								strings.Join(overrideLabels, "、"))
 						}
-						ui.Column().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(6), s.Background(hexaAlpha(p.Brand, 0.06))).Children(func() {
+						ui.Column().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(8, 20), s.Gap(6)).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 								ui.Text(summary).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Brand), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(status)
 								if len(linked) > 0 {
-									ui.Button(t("覆盖关联成员", "Overwrite linked")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("把全局档案写入所有关联成员，并清除它们的本地覆写", "Write the global profile to every linked member and clear their local overrides")).OnClick(func() {
+									dialogSecondaryButton(p, t("覆盖关联成员", "Overwrite linked")).Style(s.Height(24), s.Padding(0, 8), s.FontSize(11.5)).Tooltip(t("把全局档案写入所有关联成员，并清除它们的本地覆写", "Write the global profile to every linked member and clear their local overrides")).OnClick(func() {
 										a.openSyncConfirm(st, syncConfirmOverwriteLinked)
 									})
-									ui.Button(t("解除全部关联", "Unlink all")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("断开所有关联成员；成员保留当前配置", "Unlink every member; they keep their current settings")).OnClick(func() {
+									dialogSecondaryButton(p, t("解除全部关联", "Unlink all")).Style(s.Height(24), s.Padding(0, 8), s.FontSize(11.5)).Tooltip(t("断开所有关联成员；成员保留当前配置", "Unlink every member; they keep their current settings")).OnClick(func() {
 										count, err := a.unlinkAllProfileMembers(st)
 										if err != nil {
 											st.memModalErr = err.Error()
@@ -1979,7 +1982,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 										})
 									})
 								} else {
-									ui.Button(t("发起私聊", "Start DM")).Style(s.Height(24), s.FontSize(11.5)).OnClick(func() {
+									dialogSecondaryButton(p, t("发起私聊", "Start DM")).Style(s.Height(24), s.Padding(0, 8), s.FontSize(11.5)).OnClick(func() {
 										prof, err := a.channelGW().GetMemberProfile(st.memModalProfileID)
 										if err != nil {
 											st.memModalErr = err.Error()
@@ -2004,18 +2007,18 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 								"Locally overridden and will not follow the global profile: %s. Other fields follow the profile; fields edited and saved here also become local overrides."),
 								strings.Join(overrideLabels, "、"))
 						}
-						ui.Column().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(7, 16), s.Gap(6), s.Background(hexaAlpha(p.Brand, 0.06))).Children(func() {
+						ui.Column().Key("mem-profile-bar").Style(s.Width(s.Fill), s.Padding(8, 20), s.Gap(6)).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 								ui.Text(syncedLabel).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Brand), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 								if len(st.memModalOverrides) > 0 {
-									ui.Button(t("恢复跟随档案", "Follow profile")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("清除本成员的所有本地覆写，全部字段重新跟随全局档案", "Clear this member's local overrides and follow the global profile again")).OnClick(func() {
+									dialogSecondaryButton(p, t("恢复跟随档案", "Follow profile")).Style(s.Height(24), s.Padding(0, 8), s.FontSize(11.5)).Tooltip(t("清除本成员的所有本地覆写，全部字段重新跟随全局档案", "Clear this member's local overrides and follow the global profile again")).OnClick(func() {
 										a.openSyncConfirm(st, syncConfirmFollowProfile)
 									})
 								}
-								ui.Button(t("写回全局档案", "Save to profile")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("用当前配置覆盖全局档案；其他关联成员会一起更新（有本地覆写的字段除外）", "Overwrite the global profile with these settings; other linked members update (except fields with local overrides)")).OnClick(func() {
+								dialogSecondaryButton(p, t("写回全局档案", "Save to profile")).Style(s.Height(24), s.Padding(0, 8), s.FontSize(11.5)).Tooltip(t("用当前配置覆盖全局档案；其他关联成员会一起更新（有本地覆写的字段除外）", "Overwrite the global profile with these settings; other linked members update (except fields with local overrides)")).OnClick(func() {
 									a.openSyncConfirm(st, syncConfirmPushProfile)
 								})
-								ui.Button(t("断开关联", "Unlink")).Style(s.Height(24), s.FontSize(11.5)).Tooltip(t("保存后断开与全局档案的关联；成员保留当前配置并停止跟随档案更新", "Unlink on save; this member keeps its current settings and stops following the profile")).OnClick(func() {
+								dialogSecondaryButton(p, t("断开关联", "Unlink")).Style(s.Height(24), s.Padding(0, 8), s.FontSize(11.5)).Tooltip(t("保存后断开与全局档案的关联；成员保留当前配置并停止跟随档案更新", "Unlink on save; this member keeps its current settings and stops following the profile")).OnClick(func() {
 									st.memModalProfileID = ""
 									st.memModalOverrides = nil
 								})
@@ -2052,7 +2055,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 									memberSectionTitle(p, nameTitle, func() {
 										ui.Text(nameHint).Style(s.FontSize(11), s.TextColor(p.Muted))
 									})
-									ui.TextInput(bindUI(&st.memModalDisplay)).Placeholder(t("例如：BUG排查 / 开发主力 / Mac", "e.g. Investigator / Dev / Mac")).AutoFocus().Style(s.Width(s.Fill))
+									panelTextInput(p, bindUI(&st.memModalDisplay)).Placeholder(t("例如：BUG排查 / 开发主力 / Mac", "e.g. Investigator / Dev / Mac")).AutoFocus().Style(s.Width(s.Fill))
 								})
 								a.channelDockDivider()
 							}
@@ -2110,7 +2113,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 									memberSectionTitle(p, t("成员职责", "Member responsibilities"), func() {
 										ui.Text(t("技能默认自动发现", "Skills auto-discovered")).Style(s.FontSize(11), s.TextColor(p.Muted))
 									})
-									ui.TextArea(bindUI(&st.memModalRole)).
+									panelTextArea(p, bindUI(&st.memModalRole)).
 										Placeholder(t("例如：负责缺陷排查、线上日志查询、数据核验与原因分析", "e.g. Bug triage, production log queries, data verification")).Style(s.Height(58), s.FontSize(12), s.Width(s.Fill))
 
 								})
@@ -2139,7 +2142,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 					})
 				}
 				ui.Row().Style(s.Grow(1), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
-					ui.Button(t("重置", "Reset")).Style(s.Height(panelControlHeight), s.FontSize(12)).Tooltip(t("恢复为已保存的成员配置", "Restore the saved member settings")).OnClick(func() {
+					dialogSecondaryButton(p, t("重置", "Reset")).Tooltip(t("恢复为已保存的成员配置", "Restore the saved member settings")).OnClick(func() {
 						if st.memModalProfileOnly {
 							if st.memModalProfileID != "" {
 								if prof, ok := a.channelGW().RenderProfile(st.memModalProfileID); ok {
@@ -2158,7 +2161,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 						}
 						a.openAddMemberModal(st.memModalChannelID)
 					})
-					ui.Button(t("取消", "Cancel")).Style(s.Height(panelControlHeight), s.FontSize(12)).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						closeModal()
 					})
 					watchUI(func() bool { return st.avatarLoading }, func(loading bool) {
@@ -2175,7 +2178,7 @@ func (a *App) channelMemberModal(open *ui.Signal[bool], panel ui.Element) {
 						if loading {
 							saveLabel = t("处理头像中…", "Loading photo…")
 						}
-						panelPrimaryButton(saveLabel).Disabled(loading).Style(s.Height(panelControlHeight), s.FontSize(12)).OnClick(func() {
+						dialogPrimaryButton(saveLabel).Disabled(loading).OnClick(func() {
 							if a.commitMemberModal() {
 								closeModal()
 							}

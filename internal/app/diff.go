@@ -631,12 +631,49 @@ func (a *App) diffViewCore(previewMode bool) {
 func (a *App) diffViewBody(previewMode bool) {
 	p := a.palette
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		if previewMode && a.diffStage != nil {
+			stage := a.diffStage
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 16, 2, 16), s.Gap(3)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(stage.project.Name).Style(s.FontSize(11), s.TextColor(p.Muted))
+					if repo := a.wbActiveRepo(); repo != nil && repo.branchLabel() != "" {
+						a.wbBranchesCapsule()
+					}
+					ui.Spacer()
+				})
+				ui.Text(stage.change.Path).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(stage.change.Path)
+			})
+		}
 		ui.Row().Style(s.Height(tabStripHeight), s.Padding(0, 10), s.Gap(6), s.Align(s.Center)).Children(func() {
 			title := a.diffTitle
 			if title == "" {
 				title = t("差异预览", "Diff Preview")
 			}
-			ui.Text(title).Style(s.FontSize(workspaceTitleFont), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…")).Tooltip(title)
+			if previewMode && a.diffStage != nil {
+				stage := a.diffStage
+				label := t("未暂存", "Unstaged")
+				action := t("暂存", "Stage")
+				if stage.change.Area == protocol.GitAreaStaged {
+					label = t("已暂存", "Staged")
+					action = t("取消暂存", "Unstage")
+				}
+				if stage.change.Area == protocol.GitAreaUntracked {
+					label = t("未跟踪", "Untracked")
+				}
+				ui.Text(label).Style(s.FontSize(11), s.TextColor(p.Ink), s.Background(p.Chip), s.Radius(5), s.Padding(5, 8))
+				if repo := a.wbActiveRepo(); repo != nil && filepath.Clean(repo.project.Path) == filepath.Clean(stage.project.Path) && stage.change.Area != protocol.GitAreaConflicted {
+					ui.Button(action).Style(s.FontSize(12), s.Height(26)).OnClick(func() {
+						if stage.change.Area == protocol.GitAreaStaged {
+							a.wbUnstage(repo, stage.change)
+						} else {
+							a.wbStage(repo, stage.change)
+						}
+					})
+				}
+				ui.Spacer()
+			} else {
+				ui.Text(title).Style(s.FontSize(workspaceTitleFont), s.FontWeight(600), s.TextColor(p.Ink), s.Grow(1), s.MaxLines(1), s.Ellipsis("…")).Tooltip(title)
+			}
 			showBody := a.diff != nil && !a.diff.Binary && !a.diff.HasNoTextualChanges()
 			if a.diff != nil {
 				ui.Textf("+%d −%d", a.diff.AddedLines(), a.diff.RemovedLines()).
@@ -689,12 +726,14 @@ func (a *App) diffViewBody(previewMode bool) {
 				a.toggleButton(layoutIcon, layoutHint, a.diffLayout == 0, func() {
 					a.diffLayout = (a.diffLayout + 1) % 2
 				})
-				a.toggleButton("wrap", t("换行", "Wrap lines"), a.diffWrap, func() { a.diffWrap = !a.diffWrap })
-				ignoreWS := a.wbIgnoreWhitespace()
-				a.diffToggle(t("忽略空白", "Ignore WS"), ignoreWS, func() {
-					a.persistGitSettings(map[string]any{"ignoreWhitespace": !ignoreWS})
-					a.reloadDiff()
-				})
+				if !previewMode {
+					a.toggleButton("wrap", t("换行", "Wrap lines"), a.diffWrap, func() { a.diffWrap = !a.diffWrap })
+					ignoreWS := a.wbIgnoreWhitespace()
+					a.diffToggle(t("忽略空白", "Ignore WS"), ignoreWS, func() {
+						a.persistGitSettings(map[string]any{"ignoreWhitespace": !ignoreWS})
+						a.reloadDiff()
+					})
+				}
 				if a.diffStage != nil {
 					a.chromeButton("code", toolButtonSize, t("跳转源文件", "Jump to source"), false, func() {
 						a.openPreviewAt(a.diffStage.project.ID, a.projectRelPath(a.diffStage.project, a.diffStage.change.Path), 0)
@@ -725,16 +764,39 @@ func (a *App) diffViewBody(previewMode bool) {
 				}
 			}
 			if previewMode {
-				if a.diffStage != nil {
-					ui.Button(t("全屏标签 ↗", "Full Tab ↗")).Style(s.FontSize(actionFont), s.Height(toolButtonSize)).OnClick(func() {
-						a.openDiffWithChain(a.diffStage.project, a.diffStage.change)
-					})
-				}
-				ui.Button(t("返回 Log", "Back to Log")).Style(s.FontSize(actionFont), s.Height(toolButtonSize)).OnClick(func() {
-					if a.workbench != nil {
-						a.workbench.mainView = wbViewLog
+				menu := a.headerButton("ellipsis", t("差异选项", "Diff options"), false, nil)
+				a.desktopActionSheet(menu, t("更多变更操作", "More diff actions"), func() []desktopAction {
+					ignore := a.wbIgnoreWhitespace()
+					actions := []desktopAction{
+						{icon: "wrap", label: t("换行", "Wrap lines"), checked: a.diffWrap, run: func() { a.diffWrap = !a.diffWrap }},
+						{icon: "settings-2", label: t("忽略空白", "Ignore WS"), checked: ignore, run: func() { a.persistGitSettings(map[string]any{"ignoreWhitespace": !ignore}); a.reloadDiff() }},
 					}
+					if info := a.diffStage; info != nil {
+						actions = append(actions, desktopAction{icon: "expand", label: t("全屏标签 ↗", "Full Tab ↗"), run: func() { a.openDiffWithChain(info.project, info.change) }})
+						if a.workbench != nil {
+							for _, repo := range a.workbench.allRepos {
+								if repo.project.ID != info.project.ID || filepath.Clean(repo.project.Path) != filepath.Clean(info.project.Path) || repo.project.Remote != info.project.Remote {
+									continue
+								}
+								repo := repo
+								if info.change.Area == protocol.GitAreaConflicted {
+									actions = append(actions, desktopAction{icon: "git-branch", label: t("三方合并", "Three-way merge"), run: func() { a.openWBConflictModal(repo, info.change) }})
+								} else {
+									actions = append(actions, desktopAction{icon: "rotate-back", label: t("回滚文件…", "Rollback file…"), danger: true, run: func() { a.openWBRollbackModal(repo, info.change.Path) }})
+								}
+								break
+							}
+						}
+					}
+					actions = append(actions, desktopAction{icon: "workflow", label: t("工作树管理", "Worktree management"), run: func() { a.studioWorktreesOpen = true }}, desktopAction{icon: "clock", label: t("返回提交历史", "Back to Log"), run: func() {
+						if a.workbench != nil {
+							a.workbench.mainView = wbViewLog
+							a.refreshModel()
+						}
+					}})
+					return actions
 				})
+
 			} else {
 				a.chromeButton("x", toolButtonSize, t("关闭", "Close"), false, func() {
 					diffNoteEditor.open = false
@@ -762,6 +824,19 @@ func (a *App) diffViewBody(previewMode bool) {
 		case a.diff.HasNoTextualChanges():
 			ui.Text(t("没有文本差异。", "No textual changes.")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Padding(16))
 		default:
+			if previewMode && a.diffLayout == 0 && a.diffStage != nil {
+				left, right := t("暂存区", "Index"), t("工作区", "Working tree")
+				if a.diffStage.change.Area == protocol.GitAreaStaged {
+					left, right = "HEAD", t("暂存区", "Index")
+				} else if a.diffStage.change.Area == protocol.GitAreaUntracked {
+					left = t("新文件", "New file")
+				}
+				ui.Row().Style(s.Height(28), s.Background(p.Drawer), s.Align(s.Center)).Children(func() {
+					for _, label := range []string{left, right} {
+						ui.Text(label).Style(s.Grow(1), s.Padding(0, 12), s.FontSize(11), s.TextColor(p.Muted))
+					}
+				})
+			}
 			view := editor.DiffView(a.diffViewer()).Style(s.Grow(1))
 			if a.diffFocus {
 				a.diffFocus = false
@@ -951,21 +1026,21 @@ func (a *App) diffNoteDialog() {
 	p := a.palette
 	modalUI(&diffNoteEditor.open, func() {
 		panelForm(480).Children(func() {
-			ui.Text(t("添加批注", "Add note")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("添加批注", "Add note"), t("关闭", "Close"), func() { diffNoteEditor.open = false })
 			ui.Textf(t("%s 第 %d 行", "%s line %d"), diffNoteEditor.path, diffNoteEditor.line+1).
 				Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(1), s.Ellipsis("…"))
 			draft := bindUI(&diffNoteEditor.draft)
-			ui.TextArea(draft).Placeholder(t("写下这条代码的说明…", "Write a note for this line…")).Style(s.FontSize(12), s.Height(90), s.Width(s.Fill)).AutoFocus()
+			panelTextArea(p, draft).Placeholder(t("写下这条代码的说明…", "Write a note for this line…")).Style(s.FontSize(12), s.Height(90), s.Width(s.Fill)).AutoFocus()
 			watchUI(func() string { return diffNoteEditor.err }, func(err string) {
 				if err != "" {
 					ui.Text(err).Style(s.FontSize(11), s.TextColor(p.Red), s.MaxLines(2))
 				}
 			})
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					diffNoteEditor.open = false
 				})
-				panelPrimaryButton(t("保存", "Save")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(func() {
+				dialogPrimaryButton(t("保存", "Save")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" }).OnClick(func() {
 					a.saveDiffNote()
 				})
 			})

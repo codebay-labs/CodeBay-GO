@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"image/png"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/channelmcp"
 	"github.com/codebay-labs/codebay-go/internal/channels"
@@ -79,16 +81,30 @@ func TestPhase5MergedInstructionsUnifiedPermissionAndKnowledge(tst *testing.T) {
 	a.dockWidth = dockMinWidth
 	a.dockSt().widthRestored = true
 	top := updatedCh.Topics[0]
-	if _, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), Text: "接口采用幂等键", Status: channels.MessageDone}); err != nil {
+	msg, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderMember, SenderID: vm.ID, SenderName: vm.Label(), Text: "接口采用幂等键", Status: channels.MessageDone})
+	if err != nil {
 		tst.Fatal(err)
 	}
 	h.selectTopic(ch.ID, top.ID)
 	view := ui.NewTester(a.View, 1400, 1120)
 	view.Frame()
-	if err := view.Click("保存到群聊知识库"); err != nil {
+	// Sage moved the action from the permanent footer to the message
+	// action sheet. Exercise the actual new entry, not the old footer.
+	if err := view.Hover(msg.Text); err != nil {
+		tst.Fatal(err)
+	}
+	view.Frame()
+	if err := view.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), msg.ID)); err != nil {
 		tst.Fatal(err, view.Texts())
 	}
 	view.Frame()
+	if err := view.Click("保存到群聊知识库"); err != nil {
+		tst.Fatal(err, view.Texts())
+	}
+	waitForCondition(tst, view, func() bool {
+		items, err := h.store.ListChannelKnowledge(ch.ID, true)
+		return err == nil && len(items) == 1
+	}, "knowledge persisted via Sage action sheet")
 	items, err := h.store.ListChannelKnowledge(ch.ID, true)
 	if err != nil || len(items) != 1 || items[0].Content != "接口采用幂等键" {
 		tst.Fatalf("knowledge not persisted: %+v %v", items, err)
@@ -183,7 +199,7 @@ func TestChannelAutomaticKnowledgeCrossTopicDemo(tst *testing.T) {
 	if demo.Artifact == nil || demo.Artifact.TopicID != source.ID || !demo.Artifact.LocalAvailable || demo.Artifact.Version != 2 {
 		tst.Fatalf("wrong artifact reference: %+v", demo)
 	}
-	for _, want := range []string{t("可复用成果 · 自动沉淀", "Reusable results · automatic"), "prototype.html", "v2", t("本机可预览", "Readable here")} {
+	for _, want := range []string{t("可复用成果 · 自动沉淀", "Reusable results · automatic"), "prototype.html", "v2", t("预览 Demo", "Preview demo")} {
 		if !tt.HasText(want) {
 			tst.Fatal(want, tt.Texts())
 		}
@@ -227,7 +243,13 @@ func TestChannelAutomaticKnowledgeCrossTopicDemo(tst *testing.T) {
 			break
 		}
 	}
+	// Closing the independent preview remounts the conversation dock. Let its
+	// restored scroll viewport settle before interacting with the header.
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
 	tt.Scroll(ui.Point{X: 1200, Y: 600}, 0, -2000)
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 	if err = tt.Click(t("历史版本", "Older versions")); err != nil {
 		tst.Fatal(err, tt.Texts())

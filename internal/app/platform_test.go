@@ -66,7 +66,7 @@ func TestAppMenuTemplate(t *testing.T) {
 	}
 	closeWindow.Click(closeWindow, nil)
 
-	palette := itemWithLabel(menu[3].Submenu, "会话与文件")
+	palette := itemWithLabel(menu[3].Submenu, "快速切换／搜索")
 	if palette == nil || palette.Accelerator != "Cmd+K" {
 		t.Fatalf("palette item = %#v, want Cmd+K", palette)
 	}

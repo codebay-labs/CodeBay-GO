@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
+	"github.com/codebay-labs/codebay-go/internal/rpc"
 	"github.com/codebay-labs/codebay-go/internal/skillsapi"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
@@ -288,7 +290,7 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	}
 	tt.Frame()
 	joined = strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"跨端联调群", "新增报表导出", "修复登录超时", "Dev", "@Dev", "@Mac", "vm121", "允许一次 ⌘↵", "等待权限审批 (2)"} {
+	for _, want := range []string{"跨端联调群", "新增报表导出", "修复登录超时", "Dev", "@Dev", "@Mac", "vm121", "允许一次", "等待权限审批", "待审批 | 2"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Channels view missing %q; texts = %v", want, tt.Texts())
 		}
@@ -308,13 +310,31 @@ func TestChannelsModeRenderAndIsolation(t *testing.T) {
 	}
 	tt.Frame()
 
+	// The channels daemon stub does not mount Agent RPCs. Supply the exact
+	// acknowledged approval endpoint rather than relying on optimistic UI clearing.
+	h.register(protocol.MethodAgentApprove, rpc.LocalOnlyMeta(true, false), func(_ context.Context, raw json.RawMessage) (any, error) {
+		var params struct {
+			ID        string `json:"id"`
+			RequestID int64  `json:"request_id"`
+			OptionID  string `json:"option_id"`
+		}
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, err
+		}
+		if params.ID != localKey || params.RequestID != 42 || params.OptionID != "allow_once" {
+			return nil, fmt.Errorf("unexpected approval %+v", params)
+		}
+		return map[string]any{"ok": true}, nil
+	})
 	// Verify Cmd+Enter quick approval answers the pending permission.
 	if !state.channelQuickApproveActive("allow_once") {
 		t.Fatal("expected channelQuickApproveActive(allow_once) to handle pending request")
 	}
-	if n := len(state.channelApprovalsForTopic(ch.ID, featTopic.ID)); n != 0 {
-		t.Fatalf("expected active approval cleared after quick approve, got %d", n)
-	}
+	// Approval RPC runs asynchronously: keep the card until its acknowledged request clears.
+	waitUntil(t, tt, func() bool {
+		h.settle()
+		return len(state.channelApprovalsForTopic(ch.ID, featTopic.ID)) == 0
+	}, "quick approval acknowledgement")
 
 	// Verify live AutoApprove toggle persists to store.
 	state.channelSetMemberAutoApprove(ch.ID, localM, true)
@@ -544,6 +564,7 @@ func TestChannelsSmartNewTopicByAgent(t *testing.T) {
 	state.addChannelDraftMention(curTop.ID, macM.ID)
 	*state.channels.draftPtr(curTop.ID) += "帮我排查一下测试库订单为什么超时"
 	state.sendChannelDraft(ch.ID, curTop.ID)
+	waitUntil(t, tt, func() bool { return len(drv.Turns()) == 1 && state.channels.sendPending[curTop.ID] == nil }, "automatic topic and turn confirmed")
 	h.settle()
 	tt.Frame()
 
@@ -1557,7 +1578,12 @@ func TestToolbarLeadSwitcher(tst *testing.T) {
 		tst.Fatalf("lead = %q, want %q", saved.LeadMemberID, m.ID)
 	}
 
-	tt.Frame()
+	// The update emits channel metadata asynchronously. Drain that event and
+	// wait for the single-flight cache refresh before opening a new popover.
+	h.settle()
+	waitForCondition(tst, tt, func() bool {
+		return !state.channels.refreshIO.running && state.channels.refreshIO.pending.empty()
+	}, "lead metadata refresh")
 	if err := tt.Click(t("切换主理人", "Change lead")); err != nil {
 		tst.Fatalf("switcher does not show the pick: %v", err)
 	}
@@ -1606,9 +1632,9 @@ func TestChannelUserBubbleWrapsLongUnbrokenText(t *testing.T) {
 	if !ok {
 		t.Fatalf("user message not rendered; texts = %v", tt.Texts())
 	}
-	// The bubble caps at 580 including its 14 padding + 1 border per side.
-	if r.W > 550 || r.H < 30 {
-		t.Fatalf("long URL text box = %v, want wrapped within 550 DIPs", r)
+	// Soft9 outgoing bubbles cap at 600 DIPs, including 14 DIPs of padding per side.
+	if r.W > 572 || r.H < 30 {
+		t.Fatalf("long URL text box = %v, want wrapped within 572 DIPs", r)
 	}
 	tt.Resize(760, 860)
 	tt.Frame()
@@ -1838,17 +1864,25 @@ func TestChannelCompactPresentation(t *testing.T) {
 	if len(state.channels.expandedCodeBlocks) != 1 {
 		t.Fatalf("expanded code state not recorded: %v", state.channels.expandedCodeBlocks)
 	}
-	// In IM layout, "# <group>" appears in the left sidebar open topic row, the
-	// center header, and the right dock header.
+	// Soft9 removes repeated visible group headers. Keep the topic title and
+	// combined contextual subtitle, as well as the dock's accessible group label.
 	count := 0
-	for _, s := range tt.Texts() {
-		if s == "# "+ch.Name {
+	for _, text := range tt.Texts() {
+		if text == "# "+ch.Name {
 			count++
 		}
 	}
-	if count != 3 {
-		t.Fatalf("channel name appeared %d times; expected sidebar topic + center + dock headers (3)", count)
+	if count != 1 || !strings.Contains(strings.Join(tt.Texts(), " "), "# "+ch.Name+"  ·") || !tt.HasText(top.Title) {
+		t.Fatalf("wrong compact header hierarchy: %v", tt.Texts())
 	}
+	// Quick mentions no longer occupy space by default, but choosing the setting
+	// exposes the same lead/responded state and actionable mention controls.
+	if tt.HasText("快捷提及") {
+		t.Fatal("idle quick mentions should be hidden by default")
+	}
+	state.settingsValues = map[string]any{"ui": map[string]any{"quickMentions": true}}
+	state.notifyChannelsUI()
+	tt.Frame()
 	if !tt.HasText("主理") || !tt.HasText("已响应") {
 		t.Fatalf("quick @ chips must show lead/responded state; texts = %v", tt.Texts())
 	}
@@ -1883,7 +1917,7 @@ func TestChannelDockControls(tst *testing.T) {
 		}
 		tt.Frame()
 	}
-	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("群聊设置") || !strings.Contains(strings.Join(tt.Texts(), " "), "自动分工") || tt.HasText("群聊协作") || !tt.HasText("飞书与规则") {
+	if tt.HasText("自动接力上限") || tt.HasText("外部机器人通道") || !tt.HasText("群聊设置") || tt.HasText("自动分工") || tt.HasText("群聊协作") || tt.HasText("飞书与规则") || !tt.HasText("本群定时任务") {
 		tst.Fatalf("unexpected default dock: %v", tt.Texts())
 	}
 	click("话题分类")
@@ -1892,7 +1926,7 @@ func TestChannelDockControls(tst *testing.T) {
 	if err != nil || topic.Kind != channels.TopicBug {
 		tst.Fatalf("category not saved: %v, %v", topic.Kind, err)
 	}
-	click("基础与协作")
+	click("群聊设置")
 	if !state.channels.chModalOpen || state.channels.chModalTab != 0 {
 		tst.Fatalf("channel settings modal did not open on tab 0")
 	}
@@ -1903,8 +1937,18 @@ func TestChannelDockControls(tst *testing.T) {
 	}
 	click("减少一轮")
 	state.channels.chModalOpen = false
+	h.settle()
 	tt.Frame()
-	click("切换主理人")
+	tt.Frame()
+	// A daemon cache update can remount the dock and dismiss an anchored
+	// menu. Wait for a real rendered menu option, then choose it.
+	for attempt := 0; attempt < 5 && !slices.Contains(tt.Texts(), "@Mac"); attempt++ {
+		click("切换主理人")
+		if !slices.Contains(tt.Texts(), "@Mac") {
+			time.Sleep(10 * time.Millisecond)
+			tt.Frame()
+		}
+	}
 	choose("@Mac")
 	saved, err = h.store.GetChannel(ch.ID)
 	if err != nil || saved.EffectiveMaxAutoHops() != 6 || saved.LeadMemberID != mac.ID {
@@ -2029,7 +2073,7 @@ func TestChannelReadingAndControlScale(tst *testing.T) {
 		}
 	}
 	theme := a.channelMarkdownOptions(ch, ch.Topics[0], 1).Theme
-	if theme.FontSize != agentBodyFont || theme.Headings[0].Size*theme.FontSize > 17.1 {
+	if theme.FontSize != channelReadingFont || channelReadingFont-channelSenderFont != 1 || theme.Headings[0].Size*theme.FontSize > 16.1 || theme.StrongWeight <= channelReadingWeight {
 		tst.Errorf("channel typography: body %.1f, h1 %.1f", theme.FontSize, theme.Headings[0].Size*theme.FontSize)
 	}
 	for _, status := range []channels.MessageStatus{channels.MessageCancelled, channels.MessageError, channels.MessageStreaming} {
@@ -2079,6 +2123,7 @@ func TestChannelRosterMenuSurvivesUnrelatedNotify(tst *testing.T) {
 
 func TestChannelQuickMentionsFitNarrowComposer(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
+	a.settingsValues = map[string]any{"ui": map[string]any{"quickMentions": true}}
 	for _, name := range []string{"文档编写", "中台开发", "BUG 排查"} {
 		ch.Members = append(ch.Members, channels.Member{ID: name, Handle: name, Enabled: true})
 	}
@@ -2102,6 +2147,7 @@ func TestChannelQuickMentionsFitNarrowComposer(tst *testing.T) {
 func TestChannelMemberToggleDisablesAndHidesMentions(tst *testing.T) {
 	root, project := dockTestRepo(tst)
 	state := dockTestApp(tst, project, root)
+	state.settingsValues = map[string]any{"ui": map[string]any{"quickMentions": true}}
 	h := mountChannelsDaemon(tst, state, &stubChannelDriver{})
 	drv := h.driver
 
@@ -2212,14 +2258,33 @@ func TestChannelSavePlainMessageToKnowledge(tst *testing.T) {
 			if items, err := h.store.ListChannelKnowledge(ch.ID, true); err != nil || len(items) != 0 {
 				tst.Fatal("automatic knowledge write", err)
 			}
+			if err := tt.Hover(msg.Text); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if err := tt.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), msg.ID)); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
 			if err := tt.Click(t("保存到群聊知识库", "Save to group knowledge")); err != nil {
 				tst.Fatal(err, tt.Texts())
 			}
 			waitForCondition(tst, tt, func() bool {
 				items, err := h.store.ListChannelKnowledge(ch.ID, true)
-				_, saved := tt.Find(t("已保存到群聊知识库", "Saved to group knowledge"))
-				return err == nil && len(items) == 1 && items[0].SourceMsgID == msg.ID && items[0].Content == msg.Text && saved
+				return err == nil && len(items) == 1 && items[0].SourceMsgID == msg.ID && items[0].Content == msg.Text
 			}, "knowledge saved")
+			tt.Advance(250 * time.Millisecond)
+			if err := tt.Hover(msg.Text); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if err := tt.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), msg.ID)); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText(t("已保存到群聊知识库", "Saved to group knowledge")) {
+				tst.Fatal("saved action missing", tt.Texts())
+			}
 		})
 	}
 }

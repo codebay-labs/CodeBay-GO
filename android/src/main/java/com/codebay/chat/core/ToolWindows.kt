@@ -23,6 +23,18 @@ object ToolWindows {
                 toolNames = if (existingTools.isNotEmpty()) existingTools.map { it.name } else incoming.toolNames,
                 toolCount = total,
                 toolHistory = existing.toolHistory,
+                toolWindowLoaded = existing.toolWindowLoaded && existingTools.lastOrNull()?.seq == total - 1,
+            )
+        }
+        if (!incoming.toolWindowLoaded && existing.toolHistory) {
+            // Names-only refreshes (cached/legacy metadata) cannot overwrite
+            // actual history the reader explicitly fetched.
+            return incoming.copy(
+                tools = existingTools,
+                toolNames = existingTools.map { it.name },
+                toolCount = total,
+                toolHistory = true,
+                toolWindowLoaded = existing.toolWindowLoaded && existingTools.lastOrNull()?.seq == total - 1,
             )
         }
         // Fresh windows replace the default view so streaming refreshes stay
@@ -41,6 +53,34 @@ object ToolWindows {
             toolNames = merged.map { it.name },
             toolCount = maxOf(total, merged.size),
             toolHistory = existing.toolHistory,
+            toolWindowLoaded = incoming.toolWindowLoaded,
+        )
+    }
+
+    // Null: no further data; zero: ask for the newest full page; positive:
+    // fetch older calls before that absolute sequence (including any gaps).
+    fun nextLoadCursor(message: MessageDto): Int? {
+        val tools = normalize(message.tools)
+        val total = maxOf(message.toolCount, tools.size)
+        if (total <= 0) return null
+        if (!message.toolWindowLoaded || tools.lastOrNull()?.seq != total - 1) return 0
+        if (total <= tools.size) return null
+        return loadCursor(tools).takeIf { it > 0 }
+    }
+
+    fun applyPage(message: MessageDto, page: MessageToolPageDto, latest: Boolean): MessageDto {
+        // Do not let cache placeholders override the just-loaded full tools.
+        val existing = if (message.toolWindowLoaded || message.toolHistory) normalize(message.tools) else emptyList()
+        // mergeOlder prefers its first argument on duplicate sequence.
+        val tools = if (latest && !message.toolWindowLoaded) mergeOlder(page.tools, existing)
+            else mergeOlder(existing, page.tools)
+        val total = maxOf(message.toolCount, page.total, tools.size)
+        return message.copy(
+            tools = tools,
+            toolNames = tools.map { it.name },
+            toolCount = total,
+            toolHistory = true,
+            toolWindowLoaded = tools.lastOrNull()?.seq == total - 1,
         )
     }
 

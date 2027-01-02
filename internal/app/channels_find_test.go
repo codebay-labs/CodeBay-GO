@@ -49,7 +49,7 @@ func TestChannelFindOverlayShortcutSearchAndNavigation(tst *testing.T) {
 	tt := ui.NewTester(a.View, 1280, 860)
 	tt.Frame()
 
-	// Press Cmd+F to open the floating find box in the top-right corner of the message area.
+	// Press Cmd+F to open the centered search dialog.
 	tt.Key(ui.Cmd, ui.KeyF)
 	tt.Frame()
 	if !a.channels.findOpen {
@@ -59,8 +59,8 @@ func TestChannelFindOverlayShortcutSearchAndNavigation(tst *testing.T) {
 	if !ok {
 		tst.Fatalf("find input not rendered; texts = %v", tt.Texts())
 	}
-	if inRect.Y > 140 || inRect.X < 450 {
-		tst.Fatalf("expected find input at top-right of timeline, got rect=%+v", inRect)
+	if inRect.Y < 140 || inRect.Y > 430 || inRect.X < 360 || inRect.X > 550 {
+		tst.Fatalf("expected find input in centered dialog, got rect=%+v", inRect)
 	}
 
 	// Search for a keyword present in both mBody (text) and mTool (collapsed tool output).

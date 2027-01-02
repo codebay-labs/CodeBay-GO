@@ -13,6 +13,9 @@ import (
 )
 
 func TestSettingsGeneralNetworkProxySection(t *testing.T) {
+	previous := uiLanguage()
+	setUILanguage("zh-Hans")
+	t.Cleanup(func() { setUILanguage(previous) })
 	settingsTestHome(t)
 	state := New()
 	state.settingsPage = settingsPageIndex("general")

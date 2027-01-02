@@ -627,9 +627,18 @@ func (a *App) agentElicitAnswer(tab *Tab, action string, content map[string]any)
 	client := a.agentClientFor(tab)
 	id := tab.ID
 	go func() {
-		_ = client.callRPC(protocol.MethodAgentElicit, map[string]any{
+		err := client.callRPC(protocol.MethodAgentElicit, map[string]any{
 			"id": id, "request_id": elicit.ID, "action": action, "content": content,
 		}, nil)
+		receipt := acpservice.ElicitationInputClosed(id, "", elicit.ID, elicit.Request, acp.ElicitationAnswer{Action: action, Content: content})
+		a.post(func() {
+			if err != nil {
+				a.err = err.Error()
+			} else {
+				a.finishInputNotice(noticeTarget{kind: noticeInput, tab: id, request: elicit.ID, question: true}, receipt)
+			}
+			a.refreshModel()
+		})
 	}()
 }
 
@@ -1164,9 +1173,18 @@ func (a *App) agentApprove(tab *Tab, option string) {
 	}
 	client := a.agentClientFor(tab)
 	go func() {
-		_ = client.callRPC(protocol.MethodAgentApprove, map[string]any{
+		err := client.callRPC(protocol.MethodAgentApprove, map[string]any{
 			"id": tab.ID, "request_id": request.ID, "option_id": option,
 		}, nil)
+		receipt := acpservice.PermissionInputClosed(tab.ID, "", request.ID, request.Request, option)
+		a.post(func() {
+			if err != nil {
+				a.err = err.Error()
+			} else {
+				a.finishInputNotice(noticeTarget{kind: noticeInput, tab: tab.ID, request: request.ID}, receipt)
+			}
+			a.refreshModel()
+		})
 	}()
 }
 
@@ -1625,13 +1643,13 @@ func (a *App) imagePreviewDialogView() {
 		)
 		panel.Children(func() {
 			ui.Column().Style(style.Width(panelContentW), style.Gap(10)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(title).Style(panelTitle(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(title)
+				ui.Row().Style(style.Width(style.Fill), style.Height(30), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Text(title).Style(desktopDialogTitle(p), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(title)
 					if dims != "" {
 						ui.Text(dims).Style(style.Font(homeMonoFont), style.FontSize(10.5), style.TextColor(p.Muted), style.NoShrink(true))
 					}
-					a.iconButton("copy", copyLabel, copyImage)
-					a.iconButton("x", t("关闭", "Close"), closePreview)
+					a.desktopTopButton("copy", copyLabel, false, copyImage)
+					a.desktopTopButton("x", t("关闭", "Close"), false, closePreview)
 				})
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
 					ui.Box().ContextMenu(func(m *ui.Menu) { m.Item(copyLabel).OnClick(copyImage) }).Style(
@@ -2131,17 +2149,12 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 		}
 		// Fire system notifications when the user is not currently looking at
 		// this session (window blurred/hidden, another tab, or Code/Git mode).
-		if !tab.cover && !a.isTabVisibleToUser(tab) {
-			enabled, _, _ := a.notifications()
+		if !tab.cover {
 			if e.Status == acpservice.StatusReady && (prevStatus == acpservice.StatusRunning || prevStatus == acpservice.StatusNeedsInput) {
-				tab.agentUnreadDone = true
-				if enabled {
-					a.notifyAgentFinished(tab)
-				}
+				tab.agentUnreadDone = !a.isTabVisibleToUser(tab)
+				a.notifyAgentFinished(tab)
 			} else if e.Status == acpservice.StatusFailed && prevStatus != acpservice.StatusFailed && !tab.restore {
-				if enabled {
-					a.notifyAgentFailed(tab, e.Error)
-				}
+				a.notifyAgentFailed(tab, e.Error)
 			}
 		}
 	case protocol.EventAgentRequest:
@@ -2297,10 +2310,8 @@ func (a *App) applyAgentEvent(ev protocol.Event) {
 			prevStatus := tab.agentStatus
 			tab.agentStatus = acpservice.StatusFailed
 			tab.agentError = e.Error
-			if prevStatus != acpservice.StatusFailed && !tab.cover && !a.isTabVisibleToUser(tab) {
-				if enabled, _, _ := a.notifications(); enabled {
-					a.notifyAgentFailed(tab, e.Error)
-				}
+			if prevStatus != acpservice.StatusFailed && !tab.cover {
+				a.notifyAgentFailed(tab, e.Error)
 			}
 		}
 	default:
@@ -2405,40 +2416,30 @@ func (a *App) markNotifiedOnce(key string) bool {
 }
 
 func (a *App) notifyAgentApproval(tab *Tab, reqID int64, req acp.PermissionRequest) {
-	if tab == nil || tab.cover || a.isTabVisibleToUser(tab) {
-		return
-	}
-	if enabled, _, _ := a.notifications(); !enabled {
-		return
-	}
-	if reqID > 0 && !a.markNotifiedOnce(fmt.Sprintf("req:%s:%d", tab.ID, reqID)) {
+	if tab == nil || tab.cover {
 		return
 	}
 	title := t("需要审批：", "Approval needed: ") + agentSessionDisplayTitle(tab)
-	a.notifyDetailed(title, a.agentNotifySubtitle(tab), agentApprovalSummary(req), tab.ID, true)
+	a.rememberInputNotice(noticeTarget{kind: noticeInput, tab: tab.ID, request: reqID}, title, a.agentNotifySubtitle(tab), agentApprovalSummary(req), a.isTabVisibleToUser(tab))
 }
-
 func (a *App) notifyAgentElicit(tab *Tab, reqID int64, req acp.ElicitationRequest) {
-	if tab == nil || tab.cover || a.isTabVisibleToUser(tab) {
-		return
-	}
-	if enabled, _, _ := a.notifications(); !enabled {
-		return
-	}
-	if reqID > 0 && !a.markNotifiedOnce(fmt.Sprintf("elicit:%s:%d", tab.ID, reqID)) {
+	if tab == nil || tab.cover {
 		return
 	}
 	title := t("需要你回答：", "Input needed: ") + agentSessionDisplayTitle(tab)
-	a.notifyDetailed(title, a.agentNotifySubtitle(tab), agentElicitSummary(req), tab.ID, true)
+	a.rememberInputNotice(noticeTarget{kind: noticeInput, tab: tab.ID, request: reqID, question: true}, title, a.agentNotifySubtitle(tab), agentElicitSummary(req), a.isTabVisibleToUser(tab))
 }
-
 func (a *App) notifyAgentFinished(tab *Tab) {
 	if tab == nil || tab.cover {
 		return
 	}
 	title := t("已完成：", "Finished: ") + agentSessionDisplayTitle(tab)
 	body := t("本轮任务已结束，点击查看结果", "Turn finished — click to review")
-	a.notifyDetailed(title, a.agentNotifySubtitle(tab), body, tab.ID, false)
+	target := noticeTarget{kind: noticeDone, tab: tab.ID}
+	a.bgTaskState().pushNotice(target, title, body, false)
+	if !a.isTabVisibleToUser(tab) {
+		a.sendReminder(target, title, a.agentNotifySubtitle(tab), body, false)
+	}
 }
 
 func (a *App) notifyAgentFailed(tab *Tab, errMsg string) {
@@ -2450,7 +2451,11 @@ func (a *App) notifyAgentFailed(tab *Tab, errMsg string) {
 	if body == "" {
 		body = t("会话意外中止，请查看日志", "Session failed — check logs")
 	}
-	a.notifyDetailed(title, a.agentNotifySubtitle(tab), truncateRunes(body, 110), tab.ID, true)
+	target := noticeTarget{kind: noticeFailure, tab: tab.ID}
+	a.bgTaskState().pushNotice(target, title, truncateRunes(body, 110), true)
+	if !a.isTabVisibleToUser(tab) {
+		a.sendReminder(target, title, a.agentNotifySubtitle(tab), truncateRunes(body, 110), true)
+	}
 }
 
 // pendingApprovalSummary returns all ACP tabs currently waiting on user

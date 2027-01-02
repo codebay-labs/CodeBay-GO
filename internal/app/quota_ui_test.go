@@ -1,6 +1,10 @@
 package app
 
 import (
+	"image/png"
+	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/codebay-labs/codebay-go/internal/paths"
 	"github.com/codebay-labs/codebay-go/internal/projects"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/quota"
@@ -65,10 +70,14 @@ func TestQuotaPopoverRendersBuiltinsCustomAndUnconfigured(t *testing.T) {
 	tt.Frame()
 
 	joined := strings.Join(tt.Texts(), "\n")
-	for _, want := range []string{"Claude", "Max 5x", "88%", "OpenCode", "$1.42", "公司 New-API", "$18.40", "devbox", "Codex"} {
+	for _, want := range []string{"Claude", "Max 5x", "88%", "OpenCode", "$1.42", "公司 New-API", "$18.40", "devbox"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("quota popover missing %q; texts = %q", want, joined)
 		}
+	}
+
+	if strings.Contains(joined, "Codex") {
+		t.Fatal("unconfigured provider must be hidden")
 	}
 
 	// Switch into the inline custom relay editor and verify form controls render.
@@ -122,7 +131,7 @@ func TestQuotaDaemonCacheHydratesRemoteHostAcrossRestarts(t *testing.T) {
 	}
 }
 
-func TestQuotaRailButtonOpensPopover(t *testing.T) {
+func TestQuotaRailButtonOpensSettings(t *testing.T) {
 	settingsTestHome(t)
 	a := New()
 	a.palette = Light()
@@ -138,7 +147,7 @@ func TestQuotaRailButtonOpensPopover(t *testing.T) {
 	}
 	tt := ui.NewTester(func() {
 		a.bindUIContext()
-		a.activityRail()
+		a.quotaRailButton()
 		a.quotaPopover()
 	}, 1280, 820)
 	tt.Frame()
@@ -146,8 +155,13 @@ func TestQuotaRailButtonOpensPopover(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !st.open || !strings.Contains(strings.Join(tt.Texts(), "\n"), "42%") {
-		t.Fatalf("quota popover did not open with cached quota; open=%t texts=%v", st.open, tt.Texts())
+	if st.open || !a.settingsOpen || a.settingsPage != settingsPageIndex("quota") {
+		t.Fatalf("quota rail did not open Settings page: legacy open=%t settings=%t page=%d", st.open, a.settingsOpen, a.settingsPage)
+	}
+	settings := ui.NewTester(a.settingsWindowView, 1060, 720)
+	settings.Frame()
+	if !settings.HasText("42%") {
+		t.Fatalf("Settings quota lacks cached data: %v", settings.Texts())
 	}
 }
 
@@ -225,7 +239,17 @@ func TestStatusPopoverBlocksBackground(t *testing.T) {
 				a.daemonPopover()
 			}, 800, 650)
 			tt.Frame()
-			inside := ui.Point{X: activityRailWidth + 16, Y: 600}
+			title := "后台服务"
+			if name == "quota" {
+				title = "订阅与额度"
+			}
+			rect, ok := tt.Find(title)
+			closeRect, closeOK := tt.Find("关闭")
+			center := (rect.X + closeRect.X + closeRect.W) / 2
+			if !ok || !closeOK || center < 390 || center > 410 || rect.X < 20 {
+				t.Fatalf("utility dialog not centered: %+v close=%+v, texts=%v", rect, closeRect, tt.Texts())
+			}
+			inside := ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2}
 			tt.MoveTo(inside)
 			tt.Frame()
 			if hovered {
@@ -236,12 +260,18 @@ func TestStatusPopoverBlocksBackground(t *testing.T) {
 			if clicked || (!d.open && !q.open) {
 				t.Error("click reached background or dismissed panel")
 			}
-			outside := ui.Point{X: 700, Y: 300}
+			outside := ui.Point{X: 8, Y: 300}
 			tt.MoveTo(outside)
 			tt.ClickAt(outside)
 			tt.Frame()
-			if !hovered || !clicked || q.open || d.open {
-				t.Error("outside interaction did not dismiss panel")
+			if clicked || q.open || d.open {
+				t.Error("outside click should dismiss modal without activating background")
+			}
+			tt.Advance(250 * time.Millisecond)
+			tt.ClickAt(outside)
+			tt.Frame()
+			if !clicked {
+				t.Error("background did not become interactive after dismissal")
 			}
 		})
 	}
@@ -388,12 +418,414 @@ func TestQuotaPopoverTilesAndUnusedGroup(tst *testing.T) {
 	tt := ui.NewTester(func() { a.quotaPopover() }, 800, 650)
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
-	for _, want := range []string{"98%", "46%", "18%", "Gemini", t("未使用", "Unused")} {
+	for _, want := range []string{"98%", "46%", "18%", "Gemini", t("展开全部 4 项", "Show all 4")} {
 		if !strings.Contains(joined, want) {
 			tst.Errorf("missing %q in texts:\n%s", want, joined)
 		}
 	}
 	if strings.Contains(joined, "Gemini Models") {
 		tst.Errorf("expected Gemini Models suffix stripped, got:\n%s", joined)
+	}
+	if err := tt.Click(t("展开全部 4 项", "Show all 4")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(t("未使用", "Unused")) || !tt.HasText("Claude and GPT") {
+		tst.Fatal("details must retain unused groups", tt.Texts())
+	}
+}
+
+func TestQuotaResponsiveLegacyDialog(tst *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		dark  bool
+		width int
+	}{{"light", false, 1280}, {"dark", true, 1280}, {"narrow", false, 580}} {
+		tst.Run(tc.name, func(tst *testing.T) {
+			settingsTestHome(tst)
+			a := New()
+			a.palette = Light()
+			if tc.dark {
+				a.palette = Dark()
+			}
+			a.projectList = []projects.Project{{ID: "demo", Name: "Demo", Path: tst.TempDir()}}
+			a.activeProject = "demo"
+			d := testDaemonForDataDir(paths.DataDir())
+			src := seedTestQuotaSource(tst, d, quota.CustomSource{Name: "Example Relay", Protocol: quota.KindNewAPI, BaseURL: "https://relay.example", UserID: "1", Currency: "$"}, "test-secret")
+			now := time.Now()
+			snap := quota.SnapshotResult{UpdatedAt: now.Unix(), Providers: []quota.ProviderSnapshot{
+				{ID: quota.KindClaude, Kind: quota.KindClaude, Name: "Claude", Plan: "Local", Status: quota.StatusOK, Tokens: map[string]quota.TokenSummary{"today": {TotalCostUSD: 2.45, Messages: 9, InputTokens: 25000, OutputTokens: 4000}}},
+				{ID: quota.KindCodex, Kind: quota.KindCodex, Name: "Codex", Plan: "Plus", Status: quota.StatusOK, Windows: []quota.QuotaWindow{{Label: "5h", UsedPercent: 88, ResetAt: now.Add(3 * time.Hour).Unix()}, {Label: "7d", UsedPercent: 34, ResetAt: now.Add(72 * time.Hour).Unix()}}},
+				{ID: quota.KindAgy, Kind: quota.KindAgy, Name: "Antigravity", Status: quota.StatusOK, Windows: []quota.QuotaWindow{{Label: "Gemini Models · 5h", UsedPercent: 18, ResetAt: now.Add(2 * time.Hour).Unix()}, {Label: "Gemini Models · 7d", UsedPercent: 76, ResetAt: now.Add(48 * time.Hour).Unix()}, {Label: "Claude and GPT models · 5h", UsedPercent: 30, ResetAt: now.Add(2 * time.Hour).Unix()}, {Label: "Claude and GPT models · 7d", UsedPercent: 55, ResetAt: now.Add(48 * time.Hour).Unix()}, {Label: "Flash models · 5h", UsedPercent: 0}}},
+				{ID: quota.KindOpenCode, Kind: quota.KindOpenCode, Name: "OpenCode", Plan: "Local", Status: quota.StatusOK, Tokens: map[string]quota.TokenSummary{"today": {TotalCostUSD: 1.42, InputTokens: 12000, OutputTokens: 3000, Messages: 6, TopModels: []quota.ModelUsage{{Model: "example-model", Tokens: 5000}}}}},
+				{ID: src.ID, CustomID: src.ID, Kind: quota.KindNewAPI, Name: src.Name, Status: quota.StatusOK, Balance: &quota.BalanceInfo{Remaining: 18.40, Used: 11.60, Total: 30, Currency: "$"}},
+			}}
+			d.setTestQuotaSnapshot("", snap)
+			a.showQuotaForHost("")
+			tt := ui.NewTester(func() { a.bindUIContext(); a.quotaPopover() }, float32(tc.width), 820)
+			tt.SetDark(tc.dark)
+			tt.Frame()
+			waitUntil(tst, tt, func() bool { return !a.quotaState().loading[""] && len(a.quotaState().snapshots[""].Providers) == 5 }, "quota rail snapshot")
+			c1, ok1 := tt.Find("Claude")
+			c2, ok2 := tt.Find("Codex")
+			if !ok1 || !ok2 {
+				tst.Fatalf("missing providers: %v", tt.Texts())
+			}
+			if tc.width >= 1000 {
+				if c2.X <= c1.X+250 || c1.Y != c2.Y {
+					tst.Fatalf("expected side-by-side providers, got %+v %+v", c1, c2)
+				}
+			} else {
+				if c2.Y <= c1.Y+60 || c1.X != c2.X {
+					tst.Fatalf("expected stacked providers, got %+v %+v", c1, c2)
+				}
+			}
+			var cardHeight, cardWidth float32
+			for i, name := range []string{"Claude", "Codex", "Antigravity", "OpenCode"} {
+				box, ok := tt.Find(t("额度卡片 ", "Quota card ") + name)
+				if !ok || box.H < 190 {
+					tst.Fatalf("provider card bounds missing: %s %+v", name, box)
+				}
+				if i == 0 {
+					cardHeight, cardWidth = box.H, box.W
+				} else if math.Abs(float64(box.H-cardHeight)) > 1 || math.Abs(float64(box.W-cardWidth)) > 1 {
+					tst.Fatalf("unequal default cards: %s %+v want %.1fx%.1f", name, box, cardWidth, cardHeight)
+				}
+			}
+			capture := func(suffix string) {
+				if dir := os.Getenv("CODEBAY_QUOTA_CAPTURE"); dir != "" {
+					f, err := os.Create(filepath.Join(dir, tc.name+"-"+suffix+".png"))
+					if err != nil {
+						tst.Fatal(err)
+					}
+					defer f.Close()
+					if err := png.Encode(f, tt.Image()); err != nil {
+						tst.Fatal(err)
+					}
+				}
+			}
+			capture("overview")
+			if tc.width >= 1000 {
+				tt.Resize(580, 820)
+				tt.Frame()
+				tt.Frame()
+				first, ok1 := tt.Find("Claude")
+				second, ok2 := tt.Find("Codex")
+				if !ok1 || !ok2 || second.Y <= first.Y+60 {
+					tst.Fatalf("grid did not respond to live resize: %+v %+v", first, second)
+				}
+				tt.Resize(float32(tc.width), 820)
+				tt.Frame()
+				tt.Frame()
+				first, ok1 = tt.Find("Claude")
+				second, ok2 = tt.Find("Codex")
+				if !ok1 || !ok2 || second.X <= first.X+250 || first.Y != second.Y {
+					tst.Fatalf("grid did not restore wide layout: %+v %+v", first, second)
+				}
+			}
+			if err := tt.Click(t("添加自定义额度", "Add custom quota")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			tt.Frame()
+			if !tt.HasText("Base URL") || !tt.HasText(t("测试连接", "Test")) || !tt.HasText(t("保存", "Save")) {
+				tst.Fatal(tt.Texts())
+			}
+			capture("editor")
+			if err := tt.Click(t("API Key 余额", "API Key Balance")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText("API Key") || tt.HasText("User ID (New-Api-User)") {
+				tst.Fatalf("protocol switch lost: %v", tt.Texts())
+			}
+			if err := tt.Click(t("取消", "Cancel")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if a.quotaState().editing || !a.quotaState().open {
+				tst.Fatal("cancel should return to overview")
+			}
+			if err := tt.Click(t("关闭", "Close")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if a.quotaState().open {
+				tst.Fatal("close did not dismiss")
+			}
+		})
+	}
+}
+
+func TestQuotaUnavailableProvidersAndFixedHostGeometry(tst *testing.T) {
+	settingsTestHome(tst)
+	a := New()
+	a.palette = Light()
+	a.projectList = []projects.Project{{ID: "demo", Name: "Demo", Path: tst.TempDir()}, {ID: "edge", Name: "Edge", Path: "/srv/demo", Remote: "edge-one"}}
+	a.activeProject = "demo"
+	d := testDaemonForDataDir(paths.DataDir())
+	src := seedTestQuotaSource(tst, d, quota.CustomSource{Name: "Unavailable Relay", Protocol: quota.KindNewAPI, BaseURL: "https://relay.example", UserID: "1", Currency: "$"}, "test-secret")
+	now := time.Now()
+	failed := []quota.ProviderSnapshot{
+		{ID: quota.KindClaude, Kind: quota.KindClaude, Name: "Claude", Status: quota.StatusError, Error: "HTTP 401"},
+		{ID: quota.KindAgy, Kind: quota.KindAgy, Name: "Antigravity", Status: quota.StatusError, Error: "Sign in again"},
+		{ID: quota.KindOpenCode, Kind: quota.KindOpenCode, Name: "OpenCode", Status: quota.StatusNotConfigured, LoginHint: "opencode login"},
+		{ID: "expired", Name: "Expired", Status: quota.StatusOK, Windows: []quota.QuotaWindow{{Label: "5h", UsedPercent: 80, ResetAt: now.Add(-time.Hour).Unix()}}},
+		{ID: src.ID, CustomID: src.ID, Kind: quota.KindNewAPI, Name: src.Name, Status: quota.StatusError, Error: "Failed"},
+		{ID: "no-metrics", Name: "Empty provider", Status: quota.StatusOK},
+	}
+	valid := quota.ProviderSnapshot{ID: quota.KindCodex, Kind: quota.KindCodex, Name: "Codex", Status: quota.StatusOK, Windows: []quota.QuotaWindow{{Label: "5h", UsedPercent: 0}}}
+	d.setTestQuotaSnapshot("", quota.SnapshotResult{UpdatedAt: now.Unix(), Providers: append(append([]quota.ProviderSnapshot{}, failed...), valid)})
+	d.setTestQuotaSnapshot("edge-one", quota.SnapshotResult{UpdatedAt: now.Unix(), Providers: failed[:4]})
+	d.setTestQuotaExtraHost("edge-one")
+	st := a.quotaState()
+	st.open = true
+	a.refreshQuota("", false)
+	tt := ui.NewTester(func() { a.bindUIContext(); a.quotaPopover() }, 1280, 820)
+	tt.Frame()
+	waitUntil(tst, tt, func() bool { return !st.loading[""] && len(st.snapshots[""].Providers) == 7 }, "local fake quota data")
+	for _, name := range []string{"Claude", "Antigravity", "OpenCode", "Expired", "Empty provider", src.Name, "HTTP 401", "Sign in again", "未登录 / 未检测到的内置订阅"} {
+		if tt.HasText(name) {
+			tst.Fatalf("unavailable item %q leaked: %v", name, tt.Texts())
+		}
+	}
+	if !tt.HasText("Codex") || !tt.HasText("0%") || !tt.HasText(t("管理额度来源", "Manage sources")) {
+		tst.Fatal(tt.Texts())
+	}
+	title, ok := tt.Find(t("订阅与额度", "Subscriptions & Quota"))
+	if !ok {
+		tst.Fatal("title missing")
+	}
+	// Quiet source-management view still opens exact failed source and enables edit/delete.
+	if err := tt.Click(t("管理额度来源", "Manage sources")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(src.Name) || !tt.HasText(t("编辑", "Edit")) || !tt.HasText(t("删除", "Delete")) {
+		tst.Fatal("failed source cannot be managed", tt.Texts())
+	}
+	if err := tt.Click(t("编辑", "Edit")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if st.editID != src.ID || !st.editHasSecret || st.draftSecret != "" {
+		tst.Fatal("wrong source editor or exposed secret")
+	}
+	if err := tt.Click(t("取消", "Cancel")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(t("返回", "Back")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	// Changing host must leave the overview in its exact centered geometry.
+	if err := tt.Click("edge-one"); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	loadingTitle, ok := tt.Find(t("订阅与额度", "Subscriptions & Quota"))
+	if !ok || math.Abs(float64(loadingTitle.Y-title.Y)) > 1 {
+		tst.Fatalf("loading jumped: title=%+v baseline=%+v", loadingTitle, title)
+	}
+	waitUntil(tst, tt, func() bool { return !st.loading["edge-one"] && len(st.snapshots["edge-one"].Providers) == 4 }, "remote fake quota data")
+	emptyTitle, ok := tt.Find(t("订阅与额度", "Subscriptions & Quota"))
+	if !ok || math.Abs(float64(emptyTitle.Y-title.Y)) > 1 || emptyTitle.X != title.X {
+		tst.Fatalf("empty host shifted panel: %+v baseline %+v", emptyTitle, title)
+	}
+	if !tt.HasText(t("暂无可显示的额度", "No quota available")) || tt.HasText("HTTP 401") || tt.HasText("0%") || tt.HasText("Codex") {
+		tst.Fatal(tt.Texts())
+	}
+	if dir := os.Getenv("CODEBAY_QUOTA_CAPTURE"); dir != "" {
+		f, err := os.Create(filepath.Join(dir, "empty-host.png"))
+		if err != nil {
+			tst.Fatal(err)
+		}
+		if err := png.Encode(f, tt.Image()); err != nil {
+			f.Close()
+			tst.Fatal(err)
+		}
+		f.Close()
+	}
+	if err := tt.Click(t("本机", "Local")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	waitUntil(tst, tt, func() bool { return !st.loading[""] && st.scopeHost == "" && tt.HasText("Codex") }, "return to valid quota")
+	returned, ok := tt.Find(t("订阅与额度", "Subscriptions & Quota"))
+	if !ok || returned.Y != title.Y || returned.X != title.X {
+		tst.Fatalf("return host shifted panel: %+v baseline %+v", returned, title)
+	}
+}
+
+func TestQuotaCombinedMetricsExpandWithoutBreakingDefaultGrid(tst *testing.T) {
+	settingsTestHome(tst)
+	a := New()
+	a.palette = Dark()
+	st := a.quotaState()
+	st.open = true
+	now := time.Now()
+	windows := []quota.QuotaWindow{{Label: "5h", UsedPercent: 21, ResetAt: now.Add(time.Hour).Unix()}, {Label: "7d", UsedPercent: 65, ResetAt: now.Add(48 * time.Hour).Unix()}}
+	st.snapshots[""] = quota.SnapshotResult{UpdatedAt: now.Unix(), Providers: []quota.ProviderSnapshot{
+		{ID: quota.KindClaude, Kind: quota.KindClaude, Name: "Claude", Plan: "Setup Token", Status: quota.StatusOK, Windows: windows, Tokens: map[string]quota.TokenSummary{"today": {Messages: 7, TotalCostUSD: 3.45}}},
+		{ID: quota.KindCodex, Kind: quota.KindCodex, Name: "Codex", Status: quota.StatusOK, Windows: windows, Balance: &quota.BalanceInfo{Group: "Credits", Remaining: 25.80, Currency: "$"}},
+	}}
+	tt := ui.NewTester(a.quotaPopover, 1280, 820)
+	tt.SetDark(true)
+	tt.Frame()
+	beforeClaude, ok1 := tt.Find(t("额度卡片 ", "Quota card ") + "Claude")
+	beforeCodex, ok2 := tt.Find(t("额度卡片 ", "Quota card ") + "Codex")
+	if !ok1 || !ok2 || beforeClaude.H != 196 || beforeCodex.H != 196 {
+		tst.Fatalf("combined default cards unequal: %+v %+v", beforeClaude, beforeCodex)
+	}
+	if tt.HasText("$3.45") || tt.HasText("$25.80") {
+		tst.Fatal("secondary values must stay folded at default height")
+	}
+	if err := tt.Click(t("查看用量明细", "View usage details")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("$3.45") {
+		tst.Fatal("expanded local token summary missing", tt.Texts())
+	}
+	grown, _ := tt.Find(t("额度卡片 ", "Quota card ") + "Claude")
+	if grown.H <= beforeClaude.H {
+		tst.Fatal("expanded combined details clipped")
+	}
+	if err := tt.Click(t("收起", "Show less")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("$3.45") {
+		tst.Fatal("collapse failed")
+	}
+	if err := tt.Click(t("查看余额", "View balance")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("$25.80") || !tt.HasText("Credits") {
+		tst.Fatal("expanded balance missing", tt.Texts())
+	}
+}
+
+func TestSettingsQuotaSourcesStayInSettings(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		if dark {
+			name = "dark"
+		}
+		tst.Run(name, func(tst *testing.T) {
+			settingsTestHome(tst)
+			a := New()
+			a.palette, a.appearance = Light(), "light"
+			if dark {
+				a.palette, a.appearance = Dark(), "dark"
+			}
+			a.setSettingsValues(map[string]any{})
+			d := testDaemonForDataDir(paths.DataDir())
+			src := seedTestQuotaSource(tst, d, quota.CustomSource{Name: "Fixture relay", Protocol: quota.KindNewAPI, BaseURL: "https://relay.example", UserID: "1", Currency: "$"}, "fixture-secret")
+			st := a.quotaState()
+			now := time.Now().Unix()
+			snap := quota.SnapshotResult{UpdatedAt: now, Providers: []quota.ProviderSnapshot{
+				{ID: quota.KindCodex, Kind: quota.KindCodex, Name: "Zero fixture", Status: quota.StatusOK, Windows: []quota.QuotaWindow{{Label: "5h", UsedPercent: 0}}},
+				{ID: quota.KindClaude, Kind: quota.KindClaude, Name: "Failed built-in", Status: quota.StatusNotConfigured},
+				{ID: src.ID, CustomID: src.ID, Kind: quota.KindNewAPI, Name: src.Name, Status: quota.StatusNotConfigured},
+			}}
+			d.setTestQuotaSnapshot("", snap)
+			st.snapshots[""] = snap
+			st.hosts = []string{"test-host"}
+			st.snapshots["test-host"] = quota.SnapshotResult{UpdatedAt: now, Providers: []quota.ProviderSnapshot{
+				{ID: quota.KindCodex, Kind: quota.KindCodex, Name: "Remote fixture", Status: quota.StatusOK, Windows: []quota.QuotaWindow{{Label: "5h", UsedPercent: 76}}},
+			}}
+			st.sources = []quotaSourceView{{ID: src.ID, Name: src.Name, Protocol: quota.KindNewAPI, BaseURL: "https://relay.example", UserID: "1", Currency: "$", HasSecret: true}}
+			a.settingsOpen = true
+			a.navigateSettingsPage(settingsPageIndex("quota"))
+			tt := ui.NewTester(a.settingsWindowView, 1060, 900)
+			tt.SetDark(dark)
+			settle := func() { tt.Frame(); tt.Advance(200 * time.Millisecond); tt.Frame() }
+			settle()
+			click := func(label string) {
+				tst.Helper()
+				if err := tt.Click(label); err != nil {
+					tst.Fatalf("%s: %v, texts=%v", label, err, tt.Texts())
+				}
+				settle()
+			}
+			assertSettings := func() {
+				tst.Helper()
+				if st.open || !a.settingsOpen || a.settingsPage != settingsPageIndex("quota") {
+					tst.Fatalf("escaped Settings: open=%t settings=%t page=%d", st.open, a.settingsOpen, a.settingsPage)
+				}
+			}
+			if !tt.HasText("0%") || tt.HasText("Failed built-in") || !tt.HasText("Fixture relay") {
+				tst.Fatal(tt.Texts())
+			}
+			click("test-host")
+			assertSettings()
+			if st.scopeHost != "test-host" || !tt.HasText("76%") || tt.HasText("Fixture relay") {
+				tst.Fatal("remote host data did not switch in Settings")
+			}
+			click(t("本机", "Local"))
+			if st.scopeHost != "" || !tt.HasText("0%") {
+				tst.Fatal("local quota did not restore")
+			}
+			click(t("编辑", "Edit"))
+			assertSettings()
+			if !st.editing || !st.editHasSecret || st.draftSecret != "" || !tt.HasText("Base URL") {
+				tst.Fatal("existing source editor not shown safely")
+			}
+			if dir := os.Getenv("CODEBAY_QUOTA_CAPTURE"); dir != "" {
+				f, err := os.Create(filepath.Join(dir, "settings-editor-"+name+".png"))
+				if err != nil {
+					tst.Fatal(err)
+				}
+				if err := png.Encode(f, tt.Image()); err != nil {
+					f.Close()
+					tst.Fatal(err)
+				}
+				f.Close()
+			}
+			click(t("取消", "Cancel"))
+			assertSettings()
+			if st.editing {
+				tst.Fatal("editor not dismissed")
+			}
+			click(t("编辑", "Edit"))
+			st.draftName = "Renamed fixture relay"
+			click(t("保存", "Save"))
+			waitUntil(tst, tt, func() bool { return !st.saving && !st.editing && !st.loading[""] }, "save existing source")
+			settle()
+			assertSettings()
+			if !tt.HasText("Renamed fixture relay") {
+				tst.Fatal(tt.Texts())
+			}
+			click(t("删除", "Delete"))
+			if len(st.sources) != 1 || !tt.HasText(t("确认删除", "Confirm delete")) {
+				tst.Fatal("delete lacked confirmation")
+			}
+			click(t("确认删除", "Confirm delete"))
+			waitUntil(tst, tt, func() bool { return len(st.sources) == 0 && !st.loading[""] }, "delete source")
+			settle()
+			assertSettings()
+			click(t("添加自定义额度", "Add custom quota"))
+			if !st.editing || st.editID != "" || st.draftHost != st.scopeHost || !tt.HasText("Base URL") {
+				tst.Fatal("add source editor not shown")
+			}
+			st.draftName, st.draftBaseURL, st.draftSecret = "New fixture relay", "https://relay.example", "synthetic-new-secret"
+			click(t("保存", "Save"))
+			waitUntil(tst, tt, func() bool { return !st.saving && !st.editing && !st.loading[""] && len(st.sources) == 1 }, "save new source")
+			settle()
+			assertSettings()
+			if st.draftSecret != "" || !tt.HasText("New fixture relay") {
+				tst.Fatal("added source missing or secret retained")
+			}
+			click(t("编辑", "Edit"))
+			a.navigateSettingsPage(settingsPageIndex("general"))
+			settle()
+			if st.editing || st.draftSecret != "" || tt.HasText("Base URL") {
+				tst.Fatal("source editor survived navigation")
+			}
+		})
 	}
 }

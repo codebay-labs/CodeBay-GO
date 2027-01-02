@@ -471,3 +471,46 @@ func TestUpdatesDefaultsAndPatch(t *testing.T) {
 		t.Fatalf("updates patch not persisted: %v", updates)
 	}
 }
+
+// Retired appearance variants are not part of fresh settings. The settings
+// store still round-trips old client extension keys on unrelated patches; the
+// current UI never consumes them and older clients can read their own data.
+func TestRetiredAppearanceVariantsNotDefaulted(t *testing.T) {
+	doc, err := openStore(t).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"channelIcon", "trayIcon", "channelFooterStyle"} {
+		if _, ok := doc.Values[key]; ok {
+			t.Fatalf("retired variant %q on fresh settings", key)
+		}
+	}
+	ui := doc.Values["ui"].(map[string]any)
+	if _, ok := ui["channelFooterStyle"]; ok {
+		t.Fatal("retired nested variant on fresh settings")
+	}
+	for _, key := range []string{"compactConversations", "chatFontSize", "openReading"} {
+		if _, ok := ui[key]; !ok {
+			t.Fatalf("active chat preference %q missing", key)
+		}
+	}
+	store := openStore(t)
+	_, err = store.Patch(map[string]any{
+		"channelIcon": "A5", "trayIcon": "wave", "channelFooterStyle": "minimal",
+		"ui": map[string]any{"channelFooterStyle": "minimal", "chatFontSize": 16},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err = store.Patch(map[string]any{"appearance": "dark"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Values["channelIcon"] != "A5" || doc.Values["trayIcon"] != "wave" ||
+		doc.Values["channelFooterStyle"] != "minimal" ||
+		doc.Values["ui"].(map[string]any)["channelFooterStyle"] != "minimal" ||
+		jsonText(t, doc.Values["ui"].(map[string]any)["chatFontSize"]) != "16" ||
+		doc.Values["appearance"] != "dark" {
+		t.Fatal("unrelated patch should preserve old extension data and active preferences")
+	}
+}

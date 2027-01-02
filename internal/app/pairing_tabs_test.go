@@ -29,9 +29,7 @@ func TestPairingPanelTabsSelectRoutesAndCopyLink(tst *testing.T) {
 	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) { return snap, nil }
 	st.stopFn = func(context.Context) error { return nil }
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing QR")
 	tt.Frame()
 	qr := st.qr
@@ -119,9 +117,7 @@ func TestPairingPanelShowsStandaloneRelayLANStatus(tst *testing.T) {
 	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) { return snap, nil }
 	st.stopFn = func(context.Context) error { return nil }
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "standalone QR")
 	tt.Frame()
 	if err := tt.Click(t("Tailscale", "Tailscale")); err != nil {

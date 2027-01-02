@@ -404,7 +404,21 @@ func TestDockFollowsFrontTab(t *testing.T) {
 
 	state.openPreview(project.ID, "README.md")
 	tt.Frame()
-	if !tt.HasText("历史会话") || tt.HasText("文件历史") {
+	tt.Advance(paneSlideDuration)
+	tt.Frame()
+	// The modern Studio focuses the first opened file and collapses the Agent
+	// split by default. Reveal it through the actual toolbar before checking
+	// that the correct Code dock (not the now-hidden Git history) is rendered.
+	if state.mode() != workspace.Code || state.readerActive == nil || state.readerActive.path != "README.md" || !state.editorCollapsed || tt.HasText("文件历史") {
+		t.Fatalf("reader did not open the focused Code workspace: %v", tt.Texts())
+	}
+	if err := tt.Click("切换 Agent 侧边栏"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(paneSlideDuration)
+	tt.Frame()
+	if state.editorCollapsed || !tt.HasText("历史会话") || tt.HasText("文件历史") {
 		t.Fatalf("reader tab in front did not get the code dock: %v", tt.Texts())
 	}
 	// History and expand controls share one row.

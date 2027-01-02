@@ -8,8 +8,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codebay-labs/codebay-go/internal/acp"
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
@@ -53,7 +55,7 @@ func TestChannelWorkspaceDock(tst *testing.T) {
 		tst.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("基础与协作"); err != nil {
+	if err := tt.Click("群聊设置"); err != nil {
 		tst.Fatal(err)
 	}
 	tt.Frame()
@@ -169,6 +171,7 @@ func TestChannelCustomRouteEditor(tst *testing.T) {
 		}
 		tt.Frame()
 	}
+	click("群聊设置")
 	click("任务分派")
 	if !a.channels.chModalOpen || a.channels.chModalTab != 1 {
 		tst.Fatal("expected channel settings modal on routing tab")
@@ -229,7 +232,7 @@ func TestChannelDockTopicCard(tst *testing.T) {
 	if tt.HasText("自动接力上限") || !tt.HasText("阶段成果") || tt.HasText("共享文件") {
 		tst.Fatal("inline settings controls should not clutter the dock")
 	}
-	click("基础与协作")
+	click("群聊设置")
 	if !a.channels.chModalOpen || a.channels.chModalTab != 0 {
 		tst.Fatal("settings modal did not open on general tab")
 	}
@@ -254,6 +257,8 @@ func TestChannelDockTopicCard(tst *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
+	click("会话操作")
+	click("返回所属群聊")
 	click("新建话题")
 	if a.channels.draftTopicChannelID != ch.ID || tt.HasText("完成话题") {
 		tst.Fatal("draft state", tt.Texts())
@@ -412,7 +417,7 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 		tt.Frame()
 	}
 	// Channel-level collaboration settings must no longer expose auto-compaction.
-	click(t("基础与协作", "General"))
+	click(t("群聊设置", "Group settings"))
 	if tt.HasText(t("自动压缩上下文", "Auto-compact context")) {
 		tst.Fatalf("channel settings modal should not show auto-compact; texts = %v", tt.Texts())
 	}
@@ -446,7 +451,22 @@ func TestChannelContextUsageAndThreshold(tst *testing.T) {
 	if tt.HasText(t("上下文 82%", "Context 82%")) {
 		tst.Fatalf("old verbose context text should be gone; texts = %v", tt.Texts())
 	}
-	click(t("自动压缩上下文", "Auto-compact context"))
+	// Re-enter member details after the completed turn to verify the persisted
+	// threshold on the refreshed member snapshot, then disable it in the same UI.
+	click(t("返回群聊", "Back to group"))
+	click(t("查看成员 ", "View member ") + mac.Label())
+	if !tt.HasText(t("超过 80%", "Above 80%")) {
+		tst.Fatal("persisted threshold missing")
+	}
+	// If the refreshed member snapshot remounts the anchor, reopen the
+	// dismissed menu; require its actual option and test the persisted action.
+	for attempt := 0; attempt < 5 && !slices.Contains(tt.Texts(), t("关闭", "Off")); attempt++ {
+		click(t("自动压缩上下文", "Auto-compact context"))
+		if !slices.Contains(tt.Texts(), t("关闭", "Off")) {
+			time.Sleep(10 * time.Millisecond)
+			tt.Frame()
+		}
+	}
 	click(t("关闭", "Off"))
 	if saved, err = store.GetMember(mac.ID); err != nil || saved.CompactPercent != 0 {
 		tst.Fatalf("did not disable member threshold: %+v err=%v", saved, err)
@@ -569,8 +589,6 @@ func TestChannelTimelineCollabStatusRows(tst *testing.T) {
 		fmt.Sprintf(t("派发给 @%s · 等待验收", "Verify by @%s"), mac.Label()),
 		t("验收通过", "Verified pass"),
 		t("需要你处理", "Needs decision"),
-		"请编译并验证订单导出补丁",
-		"12 个测试全部通过",
 		"是否允许修改数据库索引？",
 	} {
 		found := false
@@ -581,8 +599,26 @@ func TestChannelTimelineCollabStatusRows(tst *testing.T) {
 			}
 		}
 		if !found {
-			tst.Fatalf("timeline missing inline status row text %q; texts=%v", want, tt.Texts())
+			tst.Fatalf("timeline missing compact status label %q; texts=%v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("请编译并验证订单导出补丁") || tt.HasText("12 个测试全部通过") {
+		tst.Fatalf("normal status details should not be in the main timeline: %v", tt.Texts())
+	}
+	for _, msg := range seeded[:2] {
+		_, badge, _, _ := channelStatusRowMeta(ch, msg, a.palette)
+		label := msg.SenderName + " · " + badge
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText(msg.Text) {
+			tst.Fatalf("record missing after expansion: %v", tt.Texts())
+		}
+		if err := tt.Click(t("关闭", "Close")); err != nil {
+			tst.Fatal(err)
+		}
+		tt.Frame()
 	}
 }
 
@@ -893,7 +929,7 @@ func TestChannelFoldedFilesPopoverAndPreview(tst *testing.T) {
 	}
 }
 
-func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
+func TestChannelFooterFixedDeliverablesIgnoresStalePreference(tst *testing.T) {
 	a, ch, vm, _ := policyTestApp(tst, nil)
 	h := daemonFor(tst, a)
 	store := h.store
@@ -954,26 +990,10 @@ func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
 			m.WorkAction = act
 		}
 	}
-	// Default style is Scheme C (minimal).
-	a.settingsValues = map[string]any{}
+	// A stale old preference must never bring back the alternate footer.
+	a.settingsValues = map[string]any{"ui": map[string]any{"channelFooterStyle": "minimal"}}
 	a.syncChannelTimeline()
 	tt := ui.NewTester(a.View, 1400, 900)
-	tt.Frame()
-	if !tt.HasText(t("3 个共享文件", "3 files")) {
-		tst.Fatalf("expected minimal footer summary text; texts=%v", tt.Texts())
-	}
-	if err := tt.Click(t("共享文件 3", "Shared files 3")); err != nil {
-		tst.Fatalf("click minimal files link: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText(t("本轮共享文件", "Shared files in this turn")) {
-		tst.Fatalf("expected files popover in minimal mode; texts=%v", tt.Texts())
-	}
-	a.channels.filePopMsgID = 0
-
-	// Switch to Scheme B (deliverables + hover bar).
-	a.settingsValues = map[string]any{"channelFooterStyle": channelFooterStyleDeliverables}
-	a.syncChannelTimeline()
 	tt.Frame()
 	if !tt.HasText("sample_preview.go") || !tt.HasText("+1") {
 		tst.Fatalf("expected inline deliverable chips and +1 pill; texts=%v", tt.Texts())
@@ -1004,7 +1024,13 @@ func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
 		}
 	}
 
-	// User card matches member card footer behavior in both modes.
+	// Close the shared-files popover before exercising the message rail.
+	if err := tt.Click(t("关闭", "Close")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	// User card uses the same hover-only action style as member cards.
 	editLabel := fmt.Sprintf(t("编辑消息 #%d", "Edit message #%d"), uMsg.ID)
 	if _, ok := tt.Find(editLabel); ok {
 		tst.Fatalf("expected user message edit button hidden before hover in deliverables mode; texts=%v", tt.Texts())
@@ -1015,15 +1041,24 @@ func TestChannelFooterStylesMinimalAndDeliverables(tst *testing.T) {
 		}
 	}
 	tt.Frame()
-	if _, ok := tt.Find(editLabel); !ok {
-		tst.Fatalf("expected floating user message edit button on hover in deliverables mode; texts=%v", tt.Texts())
+	if err := tt.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), uMsg.ID)); err != nil {
+		tst.Fatal(err)
 	}
+	tt.Frame()
+	if !tt.HasText(editLabel) {
+		tst.Fatal("missing edit in message actions", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
 	a.settingsValues = map[string]any{}
 	a.syncChannelTimeline()
 	tt.Frame()
-	editRect, ok := tt.Find(editLabel)
-	if !ok || editRect.H != 24 {
-		tst.Fatalf("expected user message edit button (24pt) inside minimal card footer; ok=%v rect=%+v texts=%v", ok, editRect, tt.Texts())
+	if !tt.HasText("sample_preview.go") || !tt.HasText("+1") {
+		tst.Fatal("default style lost artifact chips", tt.Texts())
+	}
+	if _, ok := tt.Find(editLabel); ok {
+		tst.Fatal("default style exposed inline edit action", tt.Texts())
 	}
 }
 
@@ -1218,7 +1253,7 @@ func TestChannelCodePreviewComplete(tst *testing.T) {
 	}
 }
 
-func TestChannelSettingsGridDirectTabs(tst *testing.T) {
+func TestChannelSettingsDialogTabs(tst *testing.T) {
 	for _, dark := range []bool{false, true} {
 		tst.Run(themeLabel(dark), func(tst *testing.T) {
 			a, ch, _, _ := policyTestApp(tst, nil)
@@ -1258,6 +1293,10 @@ func TestChannelSettingsGridDirectTabs(tst *testing.T) {
 				}
 				f.Close()
 			}
+			if err = tt.Click(t("群聊设置", "Group settings")); err != nil {
+				tst.Fatal(err, tt.Texts())
+			}
+			tt.Frame()
 			labels := []string{t("基础与协作", "General"), t("任务分派", "Task routing"), t("共享与行为", "Sharing & behavior"), t("飞书与规则", "Feishu & rules")}
 			for i, label := range labels {
 				if err = tt.Click(label); err != nil {
@@ -1267,9 +1306,13 @@ func TestChannelSettingsGridDirectTabs(tst *testing.T) {
 				if !a.channels.chModalOpen || a.channels.chModalTab != i {
 					tst.Fatal("wrong settings page", i, a.channels.chModalTab)
 				}
-				a.channels.chModalOpen = false
-				a.notifyChannelsUI()
-				tt.Frame()
+			}
+			if err = tt.Click(t("关闭", "Close")); err != nil {
+				tst.Fatal(err, tt.Texts())
+			}
+			tt.Frame()
+			if a.channels.chModalOpen {
+				tst.Fatal("settings dialog did not close")
 			}
 		})
 	}

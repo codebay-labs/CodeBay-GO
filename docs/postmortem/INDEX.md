@@ -42,3 +42,6 @@
 | [036](036-component-upload-failure-and-budget.md) | 远端组件校验失败被误判为需要重传 | `ssh-remote` | `internal/hostrouter`、`internal/app` | hash异常不上传、单次上传后验证、独立有界升级预算与准确进度 |
 | [037](037-cascader-fixture-home-lifecycle.md) | 模型选择器测试后台 RPC 与临时 HOME 清理竞态 | `mygo-ui`、`ci-flaky` | `internal/app/cascader_cover_test.go` | 渲染前显式绑定隔离测试 daemon，保留所有界面断言与重复回归 |
 | [038](038-mesh-replication-partition-and-authorization.md) | Mesh 分区复制冲突、双执行风险及授权撤销 | `channels`、`mesh`、`chatbridge`、`android` | `internal/channels`、`internal/mesh`、`internal/daemoncmd`、`android` | 原子事件与冲突分支、owner 隔离、签名目录、节点间故障恢复、手机防回退与安全离线队列 |
+| [039](039-desktop-operation-scope.md) | 新版操作入口与实际作用范围不一致 | `mygo-ui`、`channels-hub`、`git` | `internal/app` | 确认回调绑定显示对象，匹配批量操作与全部操作分开，所有提交入口统一核对真实暂存范围 |
+| [040](040-channel-send-ui-thread-block.md) | 发送消息同步等待 Daemon 导致窗口卡顿 | `mygo-ui`、`channels-hub`、`ipc` | `internal/app` | 发送与事件读取均离开窗口线程，单飞合并快照，失败保留草稿并防止重复发送 |
+| [041](041-ui-legacy-import-boundary.md) | 桌面 UI 拆分扩大旧领域包依赖，触发 CI 架构门禁 | `mygo-ui`、`architecture`、`ci` | `internal/app`、`internal/protocol` | 共享 DTO/模式、领域适配函数与纯 UI 分离，不提高预算 |

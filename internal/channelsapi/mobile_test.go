@@ -492,3 +492,50 @@ func TestMobileCompletedTurnKeepsSmallTimelineAndFullToolHistory(t *testing.T) {
 		t.Fatal("older tool history was lost")
 	}
 }
+
+func TestMobileProgressFromFullHistoryOutsideRecentToolWindow(t *testing.T) {
+	tools := []channels.ToolSummary{{Name: "first", PhaseIdx: 1, Phase: "旧阶段"}, {Name: "latest", PhaseIdx: 2, Phase: "最新执行说明"}}
+	for i := 0; i < mobileMaxTools+4; i++ {
+		tools = append(tools, channels.ToolSummary{Name: "silent", PhaseIdx: 3, Output: "private log"})
+	}
+	msg := channels.Message{ID: 1, SenderType: channels.SenderMember, Status: channels.MessageStreaming, Tools: tools}
+	fields := mobileMessageFields(msg)
+	if fields["progress_text"] != "最新执行说明" || fields["tool_count"] != len(tools) {
+		t.Fatal(fields)
+	}
+	if len(fields["tools"].([]map[string]any)) != mobileMaxTools {
+		t.Fatal("tool window changed")
+	}
+	msg.Text = "新输出"
+	if _, ok := mobileMessageFields(msg)["progress_text"]; ok {
+		t.Fatal("duplicated visible output")
+	}
+	msg.Text = "最终结果"
+	msg.Status = channels.MessageDone
+	if _, ok := mobileMessageFields(msg)["progress_text"]; ok {
+		t.Fatal("progress leaked into final")
+	}
+}
+
+func TestMobileCriticalReceiptsAndIssueCountOutsideWindow(t *testing.T) {
+	tools := []channels.ToolSummary{
+		{CallID: "channel-input:p1", Name: "权限请求", Kind: "channel_permission", Status: "allowed", Output: "已允许"},
+		{CallID: "channel-input:q1", Name: "选择方案", Kind: "channel_question", Status: "answered", Output: "已选择 B"},
+		{CallID: "fake", Name: "伪造审批", Kind: "channel_permission", Status: "allowed"},
+		{Name: "failed historical tool", Status: "failed"},
+	}
+	for i := 0; i < mobileMaxTools+4; i++ {
+		tools = append(tools, channels.ToolSummary{Name: "ordinary tool", Status: "completed"})
+	}
+	fields := mobileMessageFields(channels.Message{ID: 1, SenderType: channels.SenderMember, Status: channels.MessageDone, Tools: tools, Text: "结果"})
+	if fields["input_receipt_count"] != 2 || fields["tool_issue_count"] != 1 {
+		t.Fatal(fields)
+	}
+	receipts := fields["input_receipts"].([]map[string]any)
+	if len(receipts) != 2 || receipts[0]["output"] != "已允许" || receipts[1]["output"] != "已选择 B" {
+		t.Fatal(receipts)
+	}
+	if len(fields["tools"].([]map[string]any)) != mobileFinishedTools {
+		t.Fatal("normal tool window expanded")
+	}
+}

@@ -29,9 +29,7 @@ func TestPairingPopoverCopiesOnlyActiveLink(tst *testing.T) {
 		st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) { return snap, nil }
 		st.stopFn = func(context.Context) error { return nil }
 		tt := newPairingTester(a)
-		if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-			tst.Fatal(err)
-		}
+		a.openPairingPopover()
 		waitUntil(tst, tt, func() bool { return st.qr != nil }, "active QR")
 		if strings.Contains(strings.Join(tt.Texts(), " "), code) {
 			tst.Fatal("raw code exposed")
@@ -66,9 +64,7 @@ func TestPairingPopoverHidesCodeWhenNotActive(tst *testing.T) {
 	}
 	st.stopFn = func(context.Context) error { return nil }
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.snap.State == "paired" }, "paired snapshot")
 	if st.snap.Code != "" {
 		tst.Fatalf("inactive snapshot retained pairing code (len=%d)", len(st.snap.Code))

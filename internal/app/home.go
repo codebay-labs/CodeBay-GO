@@ -54,6 +54,10 @@ func (a *App) homeInkTarget() float32 {
 // takes no pointer events of its own; fading it means veiling it in the card's
 // ground, the terminal theme's, as the wash now fades to that ground.
 func (a *App) drawHomeInk(p *ui.Painter, r ui.Rect, fade float32) {
+	// Studio uses the same quiet surface as Crew; keep legacy Agent theme artwork for its separate view.
+	if a.mode() == workspace.Code {
+		return
+	}
 	art := homeArt(a.palette.Dark)
 	if art == nil {
 		return
@@ -146,6 +150,10 @@ func (a *App) homeProjectPicker(tk homeTokens) {
 			ui.Icon(svg).Style(s.Width(homePickerChevron), s.Height(homePickerChevron), s.TextColor(tk.Muted))
 		}
 	})
+	if a.mode() == workspace.Code {
+		switcher.OnClick(a.openProjectPicker)
+		return
+	}
 	switcher.PopoverMenuButton(func(m *ui.Menu) {
 		// Same grouping as the rail's switcher: local first, then one section
 		// per SSH host, each headed by its name.

@@ -6,6 +6,37 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/acp"
 )
 
+// LatestTurnNarration is the latest non-empty public agent narration preceding
+// a tool batch. Pick by phase order (not update time), retaining it across
+// silent batches. Never use a tool name, arguments, output, or private thought.
+func LatestTurnNarration(tools []ToolSummary) string {
+	bestPhase := -1
+	var latest string
+	for _, tool := range tools {
+		if IsChannelInputTool(tool) {
+			continue
+		}
+		narration, _ := splitCompression(tool.Phase)
+		narration, _, _, _ = ExtractTopicMetaTag(narration)
+		narration, _, _ = acp.ExtractNextHint(narration, true)
+		narration = strings.TrimSpace(narration)
+		if narration == "" || tool.PhaseIdx < bestPhase {
+			continue
+		}
+		bestPhase, latest = tool.PhaseIdx, narration
+	}
+	return latest
+}
+
+// TurnReadingText returns only one visible text region. The latest streaming
+// text wins, then the most recent public narration; terminal text is untouched.
+func TurnReadingText(msg Message) string {
+	if msg.Status == MessageStreaming && strings.TrimSpace(msg.Text) == "" {
+		return LatestTurnNarration(msg.Tools)
+	}
+	return msg.Text
+}
+
 // ExtractTurnText returns the conclusion text shown below a turn's process
 // phases. Only agent text emitted after the last tool call belongs there;
 // earlier agent text stays attached to the tool phase that followed it.

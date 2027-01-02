@@ -496,10 +496,10 @@ func TestThreadComposerCmdEnterSends(t *testing.T) {
 	}, 800, 360)
 	tt.Frame()
 
-	placeholder := tr("在话题中回复…", "Reply in thread…")
+	placeholder := tr("回复此话题串…", "Reply in thread…")
 	assertSent := func(want string) {
 		t.Helper()
-		tt.Frame()
+		waitUntil(t, tt, func() bool { return st.sendPending[threadTop.ID] == nil }, "thread keyboard send confirmed")
 		if *draft != "" {
 			t.Fatalf("draft not cleared after %q: %q", want, *draft)
 		}
@@ -985,8 +985,8 @@ func TestGitWorkbenchFolderGroupFilterAndTooltips(tst *testing.T) {
 		repo string
 		want string
 	}{
-		{"second-level folder", filepath.Join(ws, "keban", "keban-admin"), "keban"},
-		{"deep nested", filepath.Join(ws, "reminder", "sub", "api"), "reminder"},
+		{"second-level folder", filepath.Join(ws, "backend", "backend-admin"), "backend"},
+		{"deep nested", filepath.Join(ws, "frontend", "sub", "api"), "frontend"},
 		{"direct child repo", filepath.Join(ws, "solo-repo"), ""},
 		{"workspace root", ws, ""},
 		{"outside workspace", filepath.Join(filepath.Dir(ws), "other", "repo"), ""},
@@ -1007,34 +1007,34 @@ func TestGitWorkbenchFolderGroupFilterAndTooltips(tst *testing.T) {
 			changes: []protocol.GitFileChange{{Path: "a.go", Kind: protocol.GitChangeModified, Area: protocol.GitAreaUnstaged}},
 		}
 	}
-	kebanAdmin := makeRepo("keban/keban-admin")
-	kebanSvc := makeRepo("keban/svc/api")
-	reminderAPI := makeRepo("reminder/api")
+	backendAdmin := makeRepo("backend/backend-admin")
+	backendSvc := makeRepo("backend/svc/api")
+	frontendAPI := makeRepo("frontend/api")
 	solo := makeRepo("solo")
-	allRepos := []*wbRepo{kebanAdmin, kebanSvc, reminderAPI, solo}
+	allRepos := []*wbRepo{backendAdmin, backendSvc, frontendAPI, solo}
 
 	a := &App{palette: Light(), projectList: []projects.Project{workspaceProject}, activeProject: workspaceProject.ID}
 	a.workbench = &workbench{
-		loaded:          true,
+		loaded:          false,
 		allRepos:        allRepos,
 		repos:           allRepos,
-		active:          reminderAPI.project.Path,
+		active:          frontendAPI.project.Path,
 		stashFiles:      map[string][]string{},
 		collapsedGroups: map[string]bool{},
 		collapsedRepos:  map[string]bool{},
 		collapsedDirs:   map[string]bool{},
 	}
 
-	a.wbSetFolderGroup("keban")
-	if a.workbench.folderGroup != "keban" {
-		tst.Fatalf("folderGroup = %q, want keban", a.workbench.folderGroup)
+	a.wbSetFolderGroup("backend")
+	if a.workbench.folderGroup != "backend" {
+		tst.Fatalf("folderGroup = %q, want backend", a.workbench.folderGroup)
 	}
 	if len(a.workbench.repos) != 2 {
-		tst.Fatalf("keban repos = %d, want 2", len(a.workbench.repos))
+		tst.Fatalf("backend repos = %d, want 2", len(a.workbench.repos))
 	}
 	for _, repo := range a.workbench.repos {
-		if got := wbRepoFolderGroup(ws, repo.project.Path); got != "keban" {
-			tst.Fatalf("filtered repo %q belongs to %q, want keban", repo.project.Path, got)
+		if got := wbRepoFolderGroup(ws, repo.project.Path); got != "backend" {
+			tst.Fatalf("filtered repo %q belongs to %q, want backend", repo.project.Path, got)
 		}
 	}
 	activeInGroup := false
@@ -1082,12 +1082,12 @@ func TestGitWorkbenchFolderGroupFilterAndTooltips(tst *testing.T) {
 	// Scope header toolbar buttons expose labels and tooltips.
 	scopeApp := &App{palette: Light(), projectList: []projects.Project{workspaceProject}, activeProject: workspaceProject.ID}
 	scopeApp.workbench = &workbench{
-		loaded:          true,
+		loaded:          false,
 		treeMode:        true,
 		treeScroll:      *ui.NewScrollState(),
 		allRepos:        allRepos,
 		repos:           allRepos,
-		active:          kebanAdmin.project.Path,
+		active:          backendAdmin.project.Path,
 		stashFiles:      map[string][]string{},
 		collapsedGroups: map[string]bool{},
 		collapsedRepos:  map[string]bool{},
@@ -1096,41 +1096,43 @@ func TestGitWorkbenchFolderGroupFilterAndTooltips(tst *testing.T) {
 	scopeTT := ui.NewTester(func() {
 		scopeApp.bindUIContext()
 		scopeApp.wbScopeHeader()
-	}, 340, 420)
+	}, 390, 740)
 	scopeTT.Frame()
 	scopeTT.Frame()
-	if !scopeTT.HasText("全部仓库 (4)") {
-		tst.Fatalf("scope header missing all-repos capsule; texts = %v", scopeTT.Texts())
-	}
-	wantTips := []string{
-		t("切换为扁平列表", "Switch to flat list"),
-		t("全部折叠 / 展开", "Collapse / Expand all"),
-		t("回滚改动…", "Rollback changes…"),
-		t("贮藏改动…", "Stash changes…"),
-		t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"),
-	}
-	// mygo beta.17 no longer duplicates a tooltip into the accessible
-	// description when it repeats the element's label, so verify the labels
-	// here and check one tooltip through an actual hover.
-	tipsFound := map[string]bool{}
-	for _, info := range scopeTT.AccessAll() {
-		for _, tip := range wantTips {
-			if info.Name == tip {
-				tipsFound[tip] = true
-			}
+	click := func(label string) {
+		tst.Helper()
+		if err := scopeTT.Click(label); err != nil {
+			tst.Fatalf("click %s: %v, texts=%v", label, err, scopeTT.Texts())
 		}
+		scopeTT.Frame()
+		scopeTT.Advance(220 * time.Millisecond)
+		scopeTT.Frame()
 	}
-	for _, tip := range wantTips {
-		if !tipsFound[tip] {
-			tst.Errorf("header button %q missing accessible label; access = %+v", tip, scopeTT.AccessAll())
-		}
-	}
-	if err := scopeTT.Hover(wantTips[0]); err != nil {
+	if err := scopeTT.Hover("Git 选项"); err != nil {
 		tst.Fatal(err)
 	}
 	scopeTT.Advance(600 * time.Millisecond)
-	if !scopeTT.HasText(wantTips[0]) {
-		tst.Fatalf("header button tooltip did not show on hover; texts = %v", scopeTT.Texts())
+	if !scopeTT.HasText("Git 选项") {
+		tst.Fatalf("missing Git options tooltip: %v", scopeTT.Texts())
+	}
+	click("Git 选项")
+	for _, label := range []string{"目录组", "单仓库", "仅有变更", "文件布局", "全部折叠 / 展开", "回滚改动…", "贮藏改动…", "刷新全部仓库 (⌘R)"} {
+		if !scopeTT.HasText(label) {
+			tst.Errorf("missing %q in Git options: %v", label, scopeTT.Texts())
+		}
+	}
+	click("目录组: 全部目录")
+	click("backend")
+	if scopeApp.workbench.folderGroup != "backend" || len(scopeApp.workbench.repos) != 2 || !scopeTT.HasText("backend (2)") {
+		tst.Fatalf("wrong folder scope: %v", scopeTT.Texts())
+	}
+	if !scopeTT.HasText("单仓库") {
+		click("Git 选项")
+	}
+	click("单仓库: 全部仓库")
+	click("backend/svc/api")
+	if len(scopeApp.workbench.repos) != 1 || scopeApp.workbench.repos[0] != backendSvc {
+		tst.Fatalf("wrong single repository: %v", scopeTT.Texts())
 	}
 }
 

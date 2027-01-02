@@ -45,12 +45,16 @@ func (a *App) channelArchiveModals() {
 		channelID string
 		topicID   string
 		title     string
+		busy      bool
+		failure   string
 	}
-	channelRegion(a, func() confirmKey {
+	stableChannelRegion(a, func() confirmKey {
 		return confirmKey{
 			channelID: st.confirmClearChannelID,
 			topicID:   st.confirmClearTopicID,
 			title:     st.confirmClearTopicTitle,
+			busy:      st.clearBusy,
+			failure:   st.confirmClearError,
 		}
 	}, a.confirmArchiveClearModal)
 
@@ -74,44 +78,59 @@ func (a *App) confirmArchiveClearModal() {
 		return
 	}
 	p := a.palette
+	channelID, topicID := st.confirmClearChannelID, st.confirmClearTopicID
+	current := func() bool { return st.confirmClearChannelID == channelID && st.confirmClearTopicID == topicID }
 	open := ui.NewSignal(true)
-	closeConfirm := func() {
-		st.confirmClearTopicID = ""
-		st.confirmClearChannelID = ""
-		st.confirmClearTopicTitle = ""
-		st.confirmClearBackupTitle = ""
-		open.Set(false)
-		a.notifyChannelsUI()
-	}
+	closeConfirm := func() { open.Set(false) }
 	panelDialog(open, func(panel ui.Element) {
-		panelForm(420).Children(func() {
-			ui.Text(t("备份并清空消息", "Backup & Clear Messages")).Style(panelTitle(p.Ink))
-			if title := strings.TrimSpace(st.confirmClearTopicTitle); title != "" {
-				ui.Textf(t("当前话题：%s", "Topic: %s"), title).Style(s.FontSize(12), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
+		panelForm(440).Children(func() {
+			if st.confirmClearDM {
+				a.desktopDialogHeader(t("清空聊天记录", "Clear chat"), t("关闭", "Close"), closeConfirm)
+				ui.Textf(t("私聊「%s」", "Direct message with %s"), st.confirmClearTopicTitle).Style(s.FontSize(13), s.TextColor(p.Ink))
+				ui.Text(t("将清除这条私聊的消息并重置会话上下文，保留机器人档案。直接清空不会备份，无法撤销。选择备份后可在「历史备份」中回看。", "This clears messages and resets session context while keeping the bot profile. Clearing without a backup cannot be undone. Backups are available in Archived backups.")).Style(s.FontSize(12), s.TextColor(p.Muted))
+			} else {
+				a.desktopDialogHeader(t("备份并清空消息", "Backup & Clear Messages"), t("关闭", "Close"), closeConfirm)
+				ui.Textf(t("当前话题：%s", "Topic: %s"), st.confirmClearTopicTitle).Style(s.FontSize(12), s.TextColor(p.Muted))
+				ui.Text(t("清空前会自动归档备份当前消息，并重置本话题成员会话；之后可随时在「历史备份」中回看或复制。", "Current messages will be archived before clearing and member sessions will be reset. You can review or copy backups anytime in Archived Backups.")).Style(s.FontSize(12), s.TextColor(p.Muted))
 			}
-			ui.Text(t("清空前会自动归档备份当前消息，并重置本话题成员会话；之后可随时在「历史备份」中回看或复制。", "Current messages will be archived before clearing and member sessions will be reset. You can review or copy backups anytime in Archived Backups.")).Style(s.FontSize(12), s.TextColor(p.Muted))
-			input := ui.TextInput(bindUI(&st.confirmClearBackupTitle)).Placeholder(t("备份名称（留空按时间自动命名）", "Backup title (auto-named if empty)"))
+			if st.clearBusy {
+				ui.Text(t("正在清空消息…", "Clearing messages…")).Style(s.TextColor(p.Muted))
+				return
+			}
+			if st.confirmClearError != "" {
+				ui.Text(st.confirmClearError).Style(s.TextColor(p.Red), s.FontSize(12))
+			}
+			input := panelTextInput(p, bindUI(&st.confirmClearBackupTitle)).Placeholder(t("备份名称（留空按时间自动命名）", "Backup title (auto-named if empty)"))
 			input.Style(s.Width(s.Fill))
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(closeConfirm)
-				panelPrimaryButton(t("备份并清空", "Backup & Clear")).OnClick(func() {
-					channelID := st.confirmClearChannelID
-					topicID := st.confirmClearTopicID
-					title := strings.TrimSpace(st.confirmClearBackupTitle)
-					closeConfirm()
-					a.channelArchiveAndClearTopic(channelID, topicID, title)
+				if st.confirmClearDM {
+					dialogPrimaryButton(t("取消", "Cancel")).OnClick(closeConfirm)
+					dialogSecondaryButton(p, t("备份并清空", "Backup & Clear")).OnClick(func() {
+						if current() {
+							a.submitChannelClear(true)
+						}
+					})
+					dangerButton(t("不备份清空", "Clear without backup")).OnClick(func() {
+						if current() {
+							a.submitChannelClear(false)
+						}
+					})
+					return
+				}
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(closeConfirm)
+				dialogPrimaryButton(t("备份并清空", "Backup & Clear")).OnClick(func() {
+					if current() {
+						a.submitChannelClear(true)
+					}
 				})
 			})
 		})
 	})
 	ui.Watch(open.Get, func(shown, _ bool) {
-		if shown {
-			return
+		if !shown && current() {
+			st.dismissClearConfirmation()
+			a.notifyChannelsUI()
 		}
-		st.confirmClearTopicID = ""
-		st.confirmClearChannelID = ""
-		st.confirmClearTopicTitle = ""
-		st.confirmClearBackupTitle = ""
 	})
 }
 
@@ -139,9 +158,9 @@ func (a *App) channelArchiveViewerModal() {
 	}
 	panelDialog(open, func(panel ui.Element) {
 		panel.Style(s.Padding(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip))
-		ui.Column().Style(s.Width(dialogWidth(860, dialogFrame)), s.Height(dialogHeight(620, dialogFrame)), s.Gap(0), s.Background(p.Surface)).Children(func() {
+		ui.Column().Style(s.Width(dialogWidth(860, dialogFrame)), s.Height(dialogHeight(620, dialogFrame)), s.Gap(0), s.Background(p.Drawer)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				ui.Text(t("历史备份", "Archived Backups")).Style(panelTitle(p.Ink), s.SingleLine(true))
+				ui.Text(t("历史备份", "Archived Backups")).Style(desktopDialogTitle(p), s.SingleLine(true))
 				if name := strings.TrimSpace(st.archiveModalChannelName); name != "" {
 					panelPill(p, "# "+name, p.Brand)
 				}

@@ -132,6 +132,9 @@ func (s *Store) ArchiveAndClearTopic(channelID, topicID, title string) (TopicArc
 	if _, err := tx.Exec(`UPDATE channel_topics SET next_hint='' WHERE id=?`, topicID); err != nil {
 		return TopicArchive{}, fmt.Errorf("channels: clear topic hint: %w", err)
 	}
+	if _, err := tx.Exec("DELETE FROM channel_topic_auto_title WHERE topic_id=? AND generation<>''", topicID); err != nil {
+		return TopicArchive{}, err
+	}
 	if _, err := tx.Exec(`DELETE FROM channel_topic_member_state WHERE topic_id=?`, topicID); err != nil {
 		return TopicArchive{}, fmt.Errorf("channels: clear topic member state: %w", err)
 	}

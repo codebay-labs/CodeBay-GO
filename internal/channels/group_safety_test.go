@@ -8,6 +8,7 @@ import (
 
 func TestWorktreeTracksEffectiveEndpoint(t *testing.T) {
 	h, d, c, top, a, _ := team(t)
+	c = workerChannel(t, h, c)
 	top.IsolationMode = IsolationWorktree
 	if _, err := h.store.UpdateTopic(top); err != nil {
 		t.Fatal(err)
@@ -16,7 +17,7 @@ func TestWorktreeTracksEffectiveEndpoint(t *testing.T) {
 	h.SetWorkspaceIsolator(iso)
 	run := func(dir string, calls int) {
 		t.Helper()
-		if _, err := h.SendUserMessage(context.Background(), c.ID, top.ID, "edit"); err != nil {
+		if _, err := h.SendUserMessageWithMentions(context.Background(), c.ID, top.ID, "edit", []string{a.ID}, nil); err != nil {
 			t.Fatal(err)
 		}
 		req, ok := d.pop()

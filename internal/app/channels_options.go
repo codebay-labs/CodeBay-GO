@@ -289,7 +289,7 @@ func (a *App) memberOptionsSection(st *channelsState, width float32) {
 			if o.id != "" {
 				label = t("加载中…", "Loading…")
 			}
-			button := ui.Button(label).Style(style.FontSize(10.5)).Disabled(o.id != "" || member.WorkDir == "").Tooltip(t("启动临时会话读取选项，不发送消息。", "Read settings from a temporary session without sending a message."))
+			button := dialogSecondaryButton(p, label).Style(style.Height(26), style.FontSize(11.5)).Disabled(o.id != "" || member.WorkDir == "").Tooltip(t("启动临时会话读取选项，不发送消息。", "Read settings from a temporary session without sending a message."))
 			button.OnClick(func() {
 				a.refreshMemberOptions(st, member)
 			})

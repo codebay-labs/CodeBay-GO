@@ -44,6 +44,7 @@ func TestEditorChatLayout(tst *testing.T) {
 	if !tt.HasText(title) || tt.HasText(t("展开 Agent 到全宽", "Expand Agent to full width")) {
 		tst.Fatal(tt.Texts())
 	}
+	click(t("资源管理器", "Explorer"))
 	id := a.activeTab
 	a.draft = "hello"
 	tt.Frame()
@@ -54,8 +55,12 @@ func TestEditorChatLayout(tst *testing.T) {
 	}
 	click("one.txt")
 	if a.readerActive == nil || !a.readerActive.transient || tt.HasText(title) {
-		tst.Fatal("single click should preview in split view")
+		tst.Fatal("single click should preview the file")
 	}
+	if !a.editorCollapsed {
+		tst.Fatal("first open should be focused")
+	}
+	click(t("切换 Agent 侧边栏", "Toggle Agent sidebar"))
 	click("two.txt")
 	if len(a.readerTabs) != 1 || a.readerActive.path != "two.txt" {
 		tst.Fatal("old preview not replaced")
@@ -109,6 +114,12 @@ func TestEditorChatPopup(tst *testing.T) {
 			tt.Frame()
 			tt.Advance(paneSlideDuration)
 			tt.Frame()
+			if err := tt.Click(t("切换 Agent 侧边栏", "Toggle Agent sidebar")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			tt.Advance(paneSlideDuration)
+			tt.Frame()
 		}
 		if err := tt.Click("OpenCode"); err != nil {
 			tst.Fatal(err)
@@ -153,6 +164,7 @@ func TestEditorChatPreservesTranscriptAndEdits(tst *testing.T) {
 	file := &readerTab{projectID: pr.ID, path: "notes.txt", loaded: true, transient: true}
 	a.readerTabs = []*readerTab{file}
 	a.activateReaderTab(file)
+	a.editorCollapsed = false
 	editor := a.previewEditor()
 	editor.Buffer.Set("unsaved")
 	tt := ui.NewTester(a.View, 1280, 820)

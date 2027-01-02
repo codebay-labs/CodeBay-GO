@@ -15,6 +15,7 @@ func managedLimitError() error {
 
 func TestAutoModeManagedLimitFallsBackToSharedWithoutQueue(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
+	ch = workerChannel(t, h, ch)
 	shared := t.TempDir()
 	a.WorkDir = shared
 	b.WorkDir = shared
@@ -56,6 +57,7 @@ func TestAutoModeManagedLimitFallsBackToSharedWithoutQueue(t *testing.T) {
 
 func TestForcedIsolationManagedLimitReturnsExplicitError(t *testing.T) {
 	h, _, ch, top, a, _ := team(t)
+	ch = workerChannel(t, h, ch)
 	shared := t.TempDir()
 	a.WorkDir = shared
 	if _, _, err := h.store.UpdateMember(a); err != nil {
@@ -94,6 +96,7 @@ func TestForcedIsolationManagedLimitReturnsExplicitError(t *testing.T) {
 
 func TestPersistedWorktreeReusedAfterManagedLimit(t *testing.T) {
 	h, d, ch, top, a, _ := team(t)
+	ch = workerChannel(t, h, ch)
 	shared := t.TempDir()
 	a.WorkDir = shared
 	if _, _, err := h.store.UpdateMember(a); err != nil {

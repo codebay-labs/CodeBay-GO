@@ -13,6 +13,7 @@ import (
 
 func TestChannelMCPSharedFilesAndJournal(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
+	ch = workerChannel(t, h, ch)
 	h.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "并行核查", []string{a.ID, b.ID}, nil)
 	d.pop()
 	d.pop()
@@ -79,8 +80,9 @@ func TestChannelMCPSharedFilesAndJournal(t *testing.T) {
 
 func TestChannelMCPVerifyPinnedVersion(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
-	h.SendUserMessage(ctx, ch.ID, top.ID, "交付并验收")
+	h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "交付并验收", []string{a.ID}, nil)
 	d.pop()
 	call := func(m Member, name string, args channelmcp.Args, patch string) string {
 		t.Helper()
@@ -973,6 +975,7 @@ func TestMemberManageRejectsStaleTicket(t *testing.T) {
 
 func TestChannelMCPTopicManage(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
 	strPtr := func(s string) *string { return &s }
 	targetsPtr := func(s []string) *[]string { return &s }
@@ -1471,7 +1474,7 @@ func TestChannelMCPFollowupReview(t *testing.T) {
 	}
 	h.OnTurnDone(ctx, ch.ID, top.ID, b.ID, "已汇总")
 	req, ok := d.pop()
-	if !ok || req.Member.ID != a.ID || !strings.Contains(req.Prompt, "Review assignment") {
+	if !ok || req.Member.ID != a.ID || !strings.Contains(req.Prompt, "Summarize confirmed progress") {
 		t.Fatalf("missing review: %s", req.Prompt)
 	}
 	h.OnTurnDone(ctx, ch.ID, top.ID, a.ID, "验收通过")

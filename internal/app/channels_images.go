@@ -211,10 +211,12 @@ func (a *App) channelMessageImages(msg channels.Message, alignEnd bool) {
 	}
 	p := a.palette
 	tileW, tileH := float32(168), float32(105)
-	if len(msg.Images) > 1 {
+	if msg.SenderType == channels.SenderMember {
+		tileW, tileH = 300, 135
+	} else if len(msg.Images) > 1 {
 		tileW, tileH = 112, 80
 	}
-	row := ui.Row().Style(s.Wrap(true), s.Gap(6))
+	row := ui.Row().Style(s.Wrap(true), s.Gap(10))
 	if alignEnd {
 		row.Style(s.AlignSelf(s.End), s.MaxWidth(s.Percent(100)), s.Justify(s.End))
 	}
@@ -227,8 +229,8 @@ func (a *App) channelMessageImages(msg channels.Message, alignEnd bool) {
 			}
 			label := fmt.Sprintf("%s %d", t("图片", "Image"), i+1)
 			tile := ui.Row().Key(key).Label(label).Style(
-				s.Width(tileW), s.Height(tileH), s.Radius(8), s.NoShrink(true),
-				s.Padding(3), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Hairline),
+				s.Width(tileW), s.Height(tileH), s.MaxWidth(s.Percent(100)), s.Radius(12), s.NoShrink(true),
+				s.Background(p.Surface), s.BorderWidth(0),
 				s.Overflow(s.Clip),
 			).Children(func() {
 				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))

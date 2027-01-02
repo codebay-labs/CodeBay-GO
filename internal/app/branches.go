@@ -575,10 +575,10 @@ func (a *App) newBranchDialog() {
 	p := a.palette
 	modalUI(&st.branchOpen, func() {
 		panelForm(360).Children(func() {
-			ui.Text(t("新建分支", "New Branch")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("新建分支", "New Branch"), t("关闭", "Close"), func() { st.branchOpen = false })
 			ui.Text(t("从当前 HEAD 创建，不切换检出。", "Created at the current HEAD, without checking it out.")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 			draft := bindUI(&st.branchName)
-			input := ui.TextInput(draft).Placeholder("feat/login")
+			input := panelTextInput(p, draft).Placeholder("feat/login")
 			input.AutoFocus()
 			input.Style(s.Width(s.Fill))
 			currentName := func() string { return strings.TrimSpace(draft.Get()) }
@@ -591,10 +591,10 @@ func (a *App) newBranchDialog() {
 			}
 			input.OnSubmit(submit)
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					st.branchOpen = false
 				})
-				create := panelPrimaryButton(t("创建", "Create")).Disabled(func() bool { return currentName() == "" || root == "" })
+				create := dialogPrimaryButton(t("创建", "Create")).Disabled(func() bool { return currentName() == "" || root == "" })
 				create.OnClick(submit)
 			})
 		})
@@ -632,19 +632,19 @@ func (a *App) renameBranchDialog() {
 	p := a.palette
 	modalUI(&st.renameOpen, func() {
 		panelForm(380).Children(func() {
-			ui.Text(t("重命名分支", "Rename Branch")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("重命名分支", "Rename Branch"), t("关闭", "Close"), func() { st.renameOpen = false })
 			ui.Text("「"+st.renameFrom+"」").Style(s.FontSize(11), s.TextColor(p.Muted), s.Ellipsis("…"))
 			draft := bindUI(&st.renameDraft)
-			input := ui.TextInput(draft).Placeholder(t("例如：feat/login", "e.g. feat/login"))
+			input := panelTextInput(p, draft).Placeholder(t("例如：feat/login", "e.g. feat/login"))
 			input.AutoFocus()
 			input.Style(s.Width(s.Fill))
 
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					st.renameOpen = false
 				})
 				currentName := func() string { return strings.TrimSpace(draft.Get()) }
-				rename := panelPrimaryButton(t("重命名", "Rename")).
+				rename := dialogPrimaryButton(t("重命名", "Rename")).
 					Disabled(func() bool { return currentName() == "" || currentName() == st.renameFrom || root == "" })
 				submit := func() {
 
@@ -793,8 +793,9 @@ func (a *App) branchesDialog() {
 			panel := a.ensureBranches(project, data.root)
 			locals := localBranches(panel.branches)
 			ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(t("分支", "Branches")).Style(panelTitle(p.Ink), s.Grow(1))
+				ui.Text(t("分支", "Branches")).Style(desktopDialogTitle(p), s.Grow(1))
 				ui.Textf(t("%d 个", "%d"), len(locals)).Style(s.FontSize(11), s.TextColor(p.Faint))
+				a.desktopTopButton("x", t("关闭", "Close"), false, func() { st.branchesOpen = false })
 			})
 			ui.ScrollView().TrackScroll(a.scrollState("branches-dialog:"+project.ID)).Style(s.Grow(1), s.Gap(1)).Children(func() {
 				switch {
@@ -825,7 +826,7 @@ func (a *App) branchesDialog() {
 				a.tintButton("refresh", "Fetch", p.Cyan, disabled, func() {
 					a.fetchBranches(project)
 				}).Style(s.Grow(1))
-				ui.Button(t("关闭", "Close")).Style(s.FontSize(actionFont)).OnClick(func() {
+				dialogSecondaryButton(p, t("关闭", "Close")).OnClick(func() {
 					st.branchesOpen = false
 				})
 			})

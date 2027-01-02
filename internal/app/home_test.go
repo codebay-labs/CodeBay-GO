@@ -183,7 +183,7 @@ func TestHomeBlankPageShowsTheCover(t *testing.T) {
 	}
 	// The unified neutral canvas shows in the gap between the floating
 	// drawer and the middle card, visibly darker than the white surface card.
-	deskX := int(activityRailWidth + railWidth + homeColumnGap/2)
+	deskX := int(railWidth + homeColumnGap/2)
 	if got := homePixel(tt.Image(), deskX, 400); luminance(got) >= luminance(state.palette.Surface)-10 {
 		t.Fatalf("light backdrop in gap = %v, expected neutral desk darker than card surface", got)
 	}
@@ -269,7 +269,7 @@ func TestHomeInkOnlyOnTheBlankPageAndFadesWithTheDraft(t *testing.T) {
 
 	// A patch of art clear of every control: the card's left margin, below the
 	// top bar and left of the column the controls sit in.
-	x0 := int(activityRailWidth+railWidth+homeColumnGap) + 30
+	x0 := int(railWidth+homeColumnGap) + 30
 	y0 := int(cardInset) + 192
 	ground := state.terminalGround()
 	if min := homeMinIn(tt.Image(), x0, y0, x0+120, y0+120); min+20 >= ground.R {
@@ -325,7 +325,7 @@ func TestMiddleCardKeepsTheTerminalThemesGround(t *testing.T) {
 	tt.Frame()
 
 	// A patch of the card's status bar, clear of its texts.
-	x := int(activityRailWidth+railWidth+homeColumnGap) + 8
+	x := int(railWidth+homeColumnGap) + 8
 	y := 820 - int(cardInset) - int(statusBarHeight)/2
 	if got := homePixel(tt.Image(), x, y); !homeNear(got, hex(0xFDF6E3)) {
 		t.Fatalf("card ground = %v, want the terminal theme's #FDF6E3", got)

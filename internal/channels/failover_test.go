@@ -25,8 +25,9 @@ func quotaTeam(t *testing.T) (*Hub, *fakeDriver, Channel, Topic, Member, Member)
 
 func TestQuotaWarningFailoverContinuesOriginalTask(t *testing.T) {
 	h, d, ch, top, a, b := quotaTeam(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
-	root, err := h.SendUserMessage(ctx, ch.ID, top.ID, "实现任务，保留现有改动")
+	root, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "实现任务，保留现有改动", []string{a.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,8 +90,9 @@ func TestQuotaFailoverHonorsDirectMode(t *testing.T) {
 
 func TestQuotaFailoverAvoidsRedeliveryAcrossTopics(t *testing.T) {
 	h, d, ch, top, a, b := quotaTeam(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
-	_, _ = h.SendUserMessage(ctx, ch.ID, top.ID, "任务一")
+	_, _ = h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "任务一", []string{a.ID}, nil)
 	first, _ := d.pop()
 	h.FailAttempt(ch.ID, top.ID, a.ID, first.Attempt, "insufficient_quota")
 	next, ok := d.pop()
@@ -102,7 +104,7 @@ func TestQuotaFailoverAvoidsRedeliveryAcrossTopics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = h.SendUserMessage(ctx, ch.ID, other.ID, "任务二")
+	_, err = h.SendUserMessageWithMentions(ctx, ch.ID, other.ID, "任务二", []string{a.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,10 +116,11 @@ func TestQuotaFailoverAvoidsRedeliveryAcrossTopics(t *testing.T) {
 
 func TestQuotaFailoverQueueAndCompletion(t *testing.T) {
 	h, d, ch, top, a, b := quotaTeam(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
-	root, _ := h.SendUserMessage(ctx, ch.ID, top.ID, "修复第一处")
+	root, _ := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "修复第一处", []string{a.ID}, nil)
 	first, _ := d.pop()
-	follow, _ := h.SendUserMessage(ctx, ch.ID, top.ID, "修复第二处")
+	follow, _ := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "修复第二处", []string{a.ID}, nil)
 	h.FailAttempt(ch.ID, top.ID, a.ID, first.Attempt, "insufficient_quota")
 	next, ok := d.pop()
 	if !ok || next.Member.ID != b.ID || h.MemberStatus(ch.ID, top.ID, b.ID).Queued != 1 {
@@ -164,11 +167,12 @@ func TestQuotaFailoverNoUnsafeWorktreeTakeover(t *testing.T) {
 
 func TestQuotaFailoverPreservesReadOnly(t *testing.T) {
 	h, d, ch, top, a, _ := quotaTeam(t)
+	ch = workerChannel(t, h, ch)
 	top.ExecMode = "read_only"
 	if _, err := h.store.UpdateTopic(top); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = h.SendUserMessage(context.Background(), ch.ID, top.ID, "检查日志")
+	_, _ = h.SendUserMessageWithMentions(context.Background(), ch.ID, top.ID, "检查日志", []string{a.ID}, nil)
 	first, _ := d.pop()
 	if !first.ReadOnly {
 		t.Fatal("original read-only task not recognized")

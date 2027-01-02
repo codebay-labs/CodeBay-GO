@@ -113,15 +113,19 @@ func (a *App) agentMachineSelector(writeErr *string) bool {
 		a.selectAgentMachine(host)
 	}
 	a.settingsCard(func() {
-		ui.Column().Style(s.Gap(6), s.Padding(12, 14)).Children(func() {
-			const machineWidth = 270
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(12, 14), s.Wrap(true)).Children(func() {
+			ui.Icon(Chrome(icon)).Style(s.Width(22), s.Height(22), s.TextColor(p.Muted), s.NoShrink(true))
+			ui.Column().Style(s.Grow(1), s.MinWidth(150), s.Gap(4)).Children(func() {
+				ui.Text(t("机器", "Machine")).Style(s.FontSize(13), s.FontWeight(550), s.TextColor(p.Ink))
+				ui.Text(t("此处的设置适用于这台机器上的所有项目。", "These settings apply to all projects on this machine.")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Wrap(true))
+			})
+			const machineWidth = 170
 			row := ui.Row().Label(label).Tooltip(label+" · "+value).Style(
 				s.Height(panelControlHeight), s.Width(machineWidth), s.Gap(7), s.Padding(0, 10), s.Align(s.Center),
 				panelFieldStyle(p),
 				s.Hover(s.BorderColor(p.Ring)),
 			)
 			row.Children(func() {
-				ui.Icon(Chrome(icon)).Style(s.Width(14), s.Height(14), s.TextColor(p.Brand), s.NoShrink(true))
 				ui.Text(value).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 				ui.Icon(Chrome("chevron-down")).Style(s.Width(10), s.Height(10), s.TextColor(p.Muted), s.NoShrink(true))
 			})
@@ -142,7 +146,6 @@ func (a *App) agentMachineSelector(writeErr *string) bool {
 					m.Item(e.host).Checked(true).OnClick(func() {})
 				}
 			}, ui.PopoverMenuButtonOptions{Panel: s.Of(s.Width(machineWidth), s.Background(p.PopoverGround), s.Radius(8))})
-			ui.Text(t("此处的设置适用于这台机器上的所有项目。", "These settings apply to all projects on this machine.")).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.MaxLines(2))
 		})
 	})
 	if e.loading {

@@ -42,7 +42,10 @@ func panelCardStyle(p Palette) s.Attr {
 }
 
 func (p Palette) outgoingBubble() (s.Color, s.Color) {
-	return mixColor(p.Surface, p.Brand, 0.09), hexaAlpha(p.Brand, 0.16)
+	if p.Dark {
+		return hex(0x30312F), s.Transparent
+	}
+	return hex(0xECEEEA), s.Transparent
 }
 
 func panelRowState(p Palette, selected bool) s.Attr {
@@ -61,10 +64,16 @@ func styleDrawerRow(row ui.Element, p Palette, selected bool) {
 	row.Style(s.BorderWidth(1), s.BorderColor(s.Transparent), panelRowState(p, selected))
 }
 
+// All desktop dialogs share the same Sage surface as the direct-message picker.
+func desktopDialogSurface(p Palette) s.Attr {
+	return s.Of(s.Padding(20), s.Gap(12), s.Radius(16), s.Background(p.Drawer), s.BorderWidth(0), s.Shadow(s.BoxShadow{Y: 12, Blur: 40, Color: s.RGBA(0, 0, 0, .20)}))
+}
+
 // Standard MyGo layers own focus, escape, backdrop and dismissal.
 func panelDialog(open *ui.Signal[bool], body func(ui.Element)) {
-	ui.Dialog(open, func(panel ui.Element) {
-		panel.Style(s.Radius(panelCardRadius), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Background))
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		desktopModalBackdrop(back)
+		panel.Style(s.MinWidth(dialogWidth(280, 48)), s.MaxWidth(560), desktopDialogSurface(PaletteFor("", ui.Current().Theme().Dark)))
 		body(panel)
 	})
 }
@@ -76,7 +85,7 @@ func panelForm(width float32) ui.Element {
 }
 
 func panelActions() ui.Element {
-	return ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.End), s.Wrap(true), s.NoShrink(true))
+	return ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.End), s.Wrap(true), s.NoShrink(true))
 }
 
 func panelTitle(ink s.Color) s.Attr {
@@ -89,6 +98,30 @@ func panelSection(ink s.Color) s.Attr {
 
 func panelFieldStyle(p Palette) s.Attr {
 	return s.Of(s.Radius(panelControlRadius), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.DrawerWellEdge), s.TextColor(p.Ink))
+}
+
+// modalFieldStyle is shared by every editable field in the desktop modal
+// forms. The focus border is the same one-pixel outline as the resting
+// border, with the Sage brand colour instead of native white emphasis.
+func modalFieldStyle(p Palette) s.Attr {
+	return s.Of(s.MinHeight(panelControlHeight), s.Padding(5, 10), s.Radius(panelControlRadius+1),
+		s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.Hairline),
+		s.TextColor(p.Ink), s.FontSize(13), s.FontWeight(s.Regular),
+		s.PlaceholderColor(p.DrawerFaint),
+		s.Hover(s.BorderColor(p.Edge)), s.Focused(s.BorderColor(p.Brand)),
+		s.Invalid(s.BorderColor(p.Red)))
+}
+
+func panelTextInput(p Palette, value *ui.Signal[string]) *ui.TextInputElement {
+	field := ui.TextInput(value)
+	field.Style(modalFieldStyle(p)).FocusRing(false)
+	return field
+}
+
+func panelTextArea(p Palette, value *ui.Signal[string]) *ui.TextAreaElement {
+	field := ui.TextArea(value)
+	field.Style(modalFieldStyle(p)).FocusRing(false)
+	return field
 }
 
 func panelSearchStyle(p Palette) s.Attr {
@@ -151,12 +184,15 @@ func panelTintedChoice(p Palette, label string, selected bool, tint s.Color) ui.
 
 func (p Palette) primaryFill() s.Color {
 	if p.Dark {
-		return hex(0x256FE5)
+		return hex(0xA2CDB9)
 	}
-	return hex(0x1E6AE8)
+	return hex(0x397364)
 }
 
 func (p Palette) primaryInk() s.Color {
+	if p.Dark {
+		return hex(0x14251E)
+	}
 	return hex(0xFFFFFF)
 }
 
@@ -222,19 +258,29 @@ func floatingPanel(p Palette) s.Attr {
 	return s.Of(panelCardStyle(p), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: shadow}))
 }
 
-// panelDialogHeader renders a dialog title row with optional badge and trailing
-// actions; the title takes the remaining width and ellipsizes.
-func panelDialogHeader(p Palette, title string, badge func(), trailing func()) ui.Element {
-	return ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(title).Style(panelTitle(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
-		if badge != nil {
-			badge()
-		}
-		ui.Spacer().Style(s.Grow(1))
-		if trailing != nil {
-			trailing()
-		}
+// The dialog heading and the close affordance are identical for forms,
+// selectors and command sheets, rather than inheriting inspector headings.
+func desktopDialogTitle(p Palette) s.Attr {
+	return s.Of(s.FontSize(17), s.FontWeight(550), s.TextColor(p.Ink))
+}
+
+func (a *App) desktopDialogHeader(title, closeLabel string, close func()) {
+	p := a.palette
+	ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+		ui.Text(title).Style(desktopDialogTitle(p), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+		a.desktopTopButton("x", closeLabel, false, close)
 	})
+}
+
+// Low-contrast secondary actions and a single brand-filled primary anchor.
+func dialogSecondaryButton(p Palette, label string) ui.Element {
+	return ui.Button(label).Style(s.Height(30), s.Padding(0, 14), s.Radius(7), s.FontSize(12), s.FontWeight(400),
+		s.Background(s.Transparent), s.BorderWidth(0), s.TextColor(p.Muted),
+		s.Hover(s.Background(p.DrawerHover)), s.Pressed(s.Background(p.SelectedRow)))
+}
+
+func dialogPrimaryButton(label string) ui.Element {
+	return panelPrimaryButton(label).Style(s.Height(30), s.Padding(0, 14), s.Radius(7), s.FontSize(12), s.FontWeight(500))
 }
 
 // panelField renders a labeled form field with an optional hint below it.

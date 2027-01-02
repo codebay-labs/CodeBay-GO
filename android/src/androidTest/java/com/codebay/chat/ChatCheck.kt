@@ -901,6 +901,8 @@ class ChatCheck {
         waitTag("mention-dev")
         waitTag("mention-local-02")
         waitText("@Mac1")
+        // Message timeline is collapsed by default, even with real phase records.
+        rule.onAllNodesWithTag("tool-box").assertCountEquals(0)
         rule.onNodeWithTag("tool-toggle").performClick()
         waitTag("tool-box")
         waitText("检查文件")

@@ -486,3 +486,25 @@ func TestIPCBackendPageMessageTools(t *testing.T) {
 		t.Fatalf("before should be omitted at start: %#v", last.Params)
 	}
 }
+
+func TestMobileProgressProjectionOnlyForActiveMember(t *testing.T) {
+	for _, tc := range []struct{ status, kind, body, progress, want string }{
+		{"streaming", "member", "", "下一步执行说明", "下一步执行说明"},
+		{"streaming", "member", "更新输出", "旧说明", ""},
+		{"done", "member", "结果", "旧说明", ""},
+		{"streaming", "user", "", "伪造说明", ""},
+	} {
+		got := sanitizeMessage(wireMessage{Status: tc.status, SenderType: tc.kind, Text: tc.body, ProgressText: tc.progress})
+		if got.ProgressText != tc.want || got.Text != tc.body {
+			t.Fatalf("%+v", got)
+		}
+	}
+}
+
+func TestMobileReceiptsProjectionFiltersAndBoundsCriticalRows(t *testing.T) {
+	raw := []json.RawMessage{json.RawMessage(`{"name":"approval","kind":"channel_permission","status":"allowed","output":"已允许"}`), json.RawMessage(`{"name":"not a receipt","kind":"execute","output":"raw log"}`)}
+	got := sanitizeMessage(wireMessage{SenderType: "member", Status: "done", Text: "final", InputReceipts: raw, InputReceiptCount: 3, ToolIssueCount: 2})
+	if len(got.InputReceipts) != 1 || got.InputReceipts[0].Output != "已允许" || got.InputReceiptCount != 3 || got.ToolIssueCount != 2 || got.Text != "final" {
+		t.Fatalf("%+v", got)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -15,15 +14,15 @@ import (
 // Settings window in DIPs, following the settings design: a 220px sidebar
 // beside a 1060×720 window.
 const (
-	settingsWindowWidth             = 1060
+	settingsWindowWidth             = 980
 	settingsWindowHeight            = 720
-	settingsWindowMinWidth          = 900
-	settingsWindowMinHeight         = 620
-	settingsNavWidth        float32 = 220
+	settingsWindowMinWidth          = 780
+	settingsWindowMinHeight         = 560
+	settingsNavWidth        float32 = 210
 	settingsLSPListWidth    float32 = 220
-	settingsPagePadding     float32 = 32
-	settingsTopInset        float32 = 24
-	settingsPageMaxWidth    float32 = 680
+	settingsPagePadding     float32 = 22
+	settingsTopInset        float32 = 53
+	settingsPageMaxWidth    float32 = 930
 )
 
 // settingsOverlay answers ⌘, in the main window and keeps the settings window
@@ -35,7 +34,7 @@ func (a *App) settingsOverlay() {
 	if !a.platformReady {
 		ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
 			if a.settingsOpen {
-				a.settingsOpen = false
+				a.closeSettings()
 			} else {
 				a.openSettings()
 			}
@@ -63,10 +62,7 @@ func (a *App) setupSettings() {
 		// flashes through a theme switch for a frame.
 		BackgroundColor: a.settingsBackground(),
 	})
-	closeToHide(win, func() {
-		a.settingsOpen = false
-		a.syncSettingsWindow()
-	})
+	closeToHide(win, a.closeSettings)
 	a.settingsWin = win
 }
 
@@ -118,11 +114,80 @@ func (a *App) applyWindowBackground() {
 func (a *App) openSettings() {
 	if !a.settingsOpen {
 		a.selectAgentMachine("")
+		if a.settingsPage == settingsPageIndex("inbox") {
+			*settingsLocal(a, "workspace-inbox-approvals", func() bool { return false }) = false
+		}
 	}
 	a.showSettings()
 }
 
+// Public management shortcuts share the Settings window. Operation-specific
+// editors/confirmations stay owned by that window and are dismissed on exit.
+func (a *App) openSettingsPage(key string) {
+	page := settingsPageIndex(key)
+	if a.pairingUI != nil && a.pairingUI.open && !a.pairingUI.settingsOwner {
+		a.closePairingPopover()
+	}
+	if a.daemonUI != nil && a.daemonUI.open {
+		a.daemonUI.open = false
+		a.daemonUI.confirmRestart = false
+	}
+	if a.quota != nil && a.quota.open {
+		a.quota.open = false
+		a.quota.editing = false
+		a.quota.managing = false
+	}
+	if m := a.bgTaskState(); m.open {
+		a.closeDesktopCenter()
+	}
+	a.navigateSettingsPage(page)
+	a.showSettings()
+	a.refreshModel()
+}
+
+func (a *App) openQuotaSettings() {
+	host := ""
+	if p, ok := a.project(a.activeProject); ok {
+		host = strings.TrimSpace(p.Remote)
+	}
+	a.showQuotaSettingsForHost(host)
+}
+
+func (a *App) showQuotaSettingsForHost(host string) {
+	st := a.quotaState()
+	if st.scopeHost != host {
+		a.closeSettingsQuotaEditor()
+	}
+	st.scopeHost = host
+	a.openSettingsPage("quota")
+	// A navigation shortcut hydrates daemon-owned cache/configuration; use the
+	// explicit refresh control for new provider queries.
+	if st.snapshots[host].UpdatedAt == 0 && !st.loading[host] {
+		a.refreshQuotaCached(host)
+	}
+}
+
+func (a *App) openBackgroundSettings(tab bgPanelTab) {
+	t := settingsLocal(a, "workspace-task-tab", func() string { return "tasks" })
+	*t = "tasks"
+	if tab == bgTabLogs {
+		*t = "logs"
+		a.bgTaskState().unreadErrors = 0
+	}
+	a.openSettingsPage("tasks")
+}
+
 func (a *App) navigateSettingsPage(page int) {
+	if a.settingsPage != page {
+		if page == settingsPageIndex("inbox") {
+			*settingsLocal(a, "workspace-inbox-approvals", func() bool { return false }) = false
+		}
+		a.closeSettingsPairingPopover()
+		a.closeSettingsQuotaEditor()
+		if a.daemonUI != nil && !a.daemonUI.open {
+			a.daemonUI.confirmRestart = false
+		}
+	}
 	a.settingsPage = page
 	a.settingsSearch = ""
 	a.agentDetail = ""
@@ -174,6 +239,11 @@ func (a *App) SettingsWindowSize() (int, int) {
 }
 
 func (a *App) closeSettings() {
+	a.closeSettingsPairingPopover()
+	a.closeSettingsQuotaEditor()
+	if a.daemonUI != nil && !a.daemonUI.open {
+		a.daemonUI.confirmRestart = false
+	}
 	a.settingsOpen = false
 	a.syncSettingsWindow()
 }
@@ -196,8 +266,7 @@ func (a *App) settingsWindowView() {
 		case a.settingsSearch != "":
 			a.settingsSearch = ""
 		default:
-			a.settingsOpen = false
-			a.syncSettingsWindow()
+			a.closeSettings()
 			return
 		}
 	})
@@ -224,6 +293,8 @@ func (a *App) settingsWindowView() {
 	ui.OnCleanup(func() { *refresh = nil })
 	ui.OnFrame(func(ui.Frame) bool { state.Set(read()); return true })
 	ui.DynamicOn(state.Get, func(_ layout) { a.settingsContent(writeErr) })
+	a.settingsPairingPopover()
+	a.settingsQuotaEditorDialog()
 }
 
 func (a *App) settingsContent(writeErr *string) {
@@ -240,19 +311,19 @@ func (a *App) settingsContent(writeErr *string) {
 			a.settingsNav(writeErr, search)
 			ui.Box().Style(s.Width(1), s.NoShrink(true), s.Background(p.Hairline))
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Children(func() {
-				ui.Box().Style(s.Width(s.Fill), s.Height(settingsTopInset), s.NoShrink(true)).DragWindow()
+				a.settingsContentHeader()
 				if settingsPages[a.settingsPage].key == "lsp" {
 					// The language servers page is a master-detail view: the list and
 					// the detail pane scroll on their own, so the page itself must not
 					// sit inside the page-wide scroll.
-					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding), s.Gap(panelBlockGap)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(20, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding), s.Gap(panelBlockGap)).Children(func() {
 						a.settingsLSPPage(writeErr)
 					})
 					return
 				}
 				scroll := settingsLocal(a, "settings-scroll:"+settingsPages[a.settingsPage].key, ui.NewScrollState)
-				ui.ScrollView().TrackScroll(*scroll).Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(0, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding)).Children(func() {
-					ui.Column().Style(s.MaxWidth(settingsPageMaxWidth), s.Gap(panelBlockGap)).Children(func() {
+				ui.ScrollView().TrackScroll(*scroll).Style(s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(20, 0, 22, 0), s.PaddingStart(settingsPagePadding), s.PaddingEnd(settingsPagePadding)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.MaxWidth(settingsPageMaxWidth), s.Gap(19)).Children(func() {
 						a.settingsPageBody(writeErr)
 					})
 				})
@@ -262,9 +333,21 @@ func (a *App) settingsContent(writeErr *string) {
 			ui.Text(*writeErr).Style(s.FontSize(11), s.TextColor(p.Red), s.PaddingStart(settingsNavWidth+settingsPagePadding), s.PaddingY(8), s.SingleLine(true))
 		}
 	})
-	ui.DynamicOn(search.Get, a.settingsSearchOverlay)
 	a.settingsJSONDialog()
 	a.errorToasts()
+}
+
+func (a *App) settingsContentHeader() {
+	p := a.settingsPalette()
+	page := settingsPages[a.settingsPage]
+	ui.Row().Style(s.Width(s.Fill), s.Height(settingsTopInset), s.NoShrink(true), s.Padding(0, 16, 0, 20), s.Gap(9), s.Align(s.Center)).DragWindow().Children(func() {
+		if svg := Chrome(settingsPageIcon(page.key)); svg != nil {
+			ui.Icon(svg).Style(s.Width(18), s.Height(18), s.TextColor(p.Muted))
+		}
+		ui.Text(settingsDisplayTitle(page)).Style(s.FontSize(16), s.FontWeight(550), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+		a.desktopTopButton("x", t("关闭设置", "Close settings"), false, a.closeSettings)
+	})
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
 }
 
 // settingsSkin is what a rendered frame depends on besides the page: when it
@@ -363,7 +446,7 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	if _, touched := patch["editor"]; touched {
 		a.retryReaderLSP()
 	}
-	if _, touched := patch["channelFooterStyle"]; touched {
+	if _, touched := patch["ui"]; touched {
 		a.syncChannelTimeline()
 		a.notifyChannelsUI()
 	}
@@ -376,7 +459,6 @@ func (a *App) persistSettings(patch map[string]any, writeErr *string) {
 	a.applyWindowBackground()
 	a.applySettingsBackground()
 	a.applyTerminalTheme()
-	a.applyTrayIcon()
 	*writeErr = ""
 	if a.settingsWin != nil {
 		a.settingsWin.Invalidate()
@@ -395,50 +477,73 @@ func (a *App) invalidateMainWindow() {
 	}
 }
 
-// settingsNav is the design's 220px sidebar: brand, search, page list and the
-// theme / JSON footer.
+// settingsNav groups real workspace tools, preferences and activity exactly
+// as the Soft9 settings shell, with filtering in the list itself.
 func (a *App) settingsNav(writeErr *string, query *ui.Signal[string]) {
 	p := a.settingsPalette()
 	ui.Column().Style(s.Width(settingsNavWidth), s.NoShrink(true), s.Background(p.SettingsSide)).Children(func() {
-		ui.Row().Style(s.Height(40), s.PaddingStart(80), s.PaddingEnd(12), s.PaddingBottom(8), s.Align(s.Center)).DragWindow().Children(func() {
-			ui.Text("CodeBay Go").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(p.Muted))
+		ui.Row().Style(s.Height(settingsTopInset), s.PaddingStart(80), s.PaddingEnd(10), s.Align(s.Center)).DragWindow().Children(func() {
+			ui.Text(t("设置", "Settings")).Label("CodeBay Go").Style(s.FontSize(18), s.FontWeight(600), s.TextColor(p.Ink))
 		})
-		ui.Column().Style(s.Padding(0, 12, 0, 12)).Children(func() {
+		ui.Column().Style(s.Padding(0, 12, 8, 12)).Children(func() {
 			panelSearchRow(p, func() {
-				ui.TextInputBase(query).Placeholder(t("搜索设置...", "Search settings...")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0))
+				ui.TextInputBase(query).Placeholder(t("搜索设置", "Search settings")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0))
 			})
 		})
-		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(10, 10, 0, 10), s.Gap(2)).Children(func() {
-			enabled := len(enabledKindsIn(a.editAgentValues()))
-			for i, page := range settingsPages {
-				row := ui.Row().Style(s.Height(32), s.PaddingStart(9), s.PaddingEnd(10), s.Radius(8), s.Gap(8), s.Align(s.Center))
-				ink := p.Muted
-				switch {
-				case i == a.settingsPage:
-					row.Style(s.Background(p.Selection))
-					ink = p.Brand
-				default:
-					row.Style(s.Hover(s.Background(p.Hover)))
+		ui.ScrollView().TrackScroll(a.scrollState("settings-navigation")).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 10, 8, 10)).Children(func() {
+			ui.DynamicOn(query.Get, func(q string) {
+				needle := strings.TrimSpace(q)
+				matched := map[int]bool{}
+				for _, hit := range settingsSearchResults(needle) {
+					matched[hit.page] = true
 				}
-				row.Children(func() {
-					if svg := Chrome(settingsPageIcon(page.key)); svg != nil {
-						ui.Icon(svg).Style(s.Width(15), s.Height(15), s.TextColor(ink))
+				shown := 0
+				for _, group := range settingsNavigationGroups() {
+					has := false
+					for _, key := range group.keys {
+						idx := settingsPageIndex(key)
+						if needle == "" || matched[idx] || strings.Contains(strings.ToLower(settingsDisplayTitle(settingsPages[idx])), strings.ToLower(needle)) {
+							has = true
+							break
+						}
 					}
-					ui.Text(page.title()).Style(s.FontSize(13), s.TextColor(ink), s.Grow(1))
-					if page.key == "agents" {
-						a.settingsPill(strconv.Itoa(enabled), "neutral")
+					if !has {
+						continue
 					}
-				})
-				row.OnClick(func() {
-					a.navigateSettingsPage(i)
-				})
-			}
+					ui.Text(group.title).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(p.Muted), s.Padding(8, 8, 3, 8))
+					for _, key := range group.keys {
+						idx := settingsPageIndex(key)
+						page := settingsPages[idx]
+						if needle != "" && !matched[idx] && !strings.Contains(strings.ToLower(settingsDisplayTitle(page)), strings.ToLower(needle)) {
+							continue
+						}
+						shown++
+						ink, weight := p.Ink, s.FontWeight(400)
+						row := ui.Row().Key("settings-nav:"+key).Label(page.title()).Style(s.Height(29), s.Padding(0, 8), s.Gap(8), s.Radius(6), s.Align(s.Center), s.NoShrink(true))
+						if idx == a.settingsPage {
+							row.Style(s.Background(p.Selection))
+							weight = s.FontWeight(500)
+						} else {
+							row.Style(s.Hover(s.Background(p.Hover)))
+						}
+						row.Children(func() {
+							if svg := Chrome(settingsPageIcon(key)); svg != nil {
+								ui.Icon(svg).Style(s.Width(15), s.Height(15), s.TextColor(p.Muted), s.NoShrink(true))
+							}
+							ui.Text(settingsDisplayTitle(page)).Style(s.FontSize(13), weight, s.TextColor(ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+						})
+						row.OnClick(func() { a.navigateSettingsPage(idx) })
+					}
+				}
+				if shown == 0 {
+					ui.Text(t("没有匹配项", "No matching settings")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Padding(12, 8))
+				}
+			})
 		})
-		ui.Column().Style(s.Padding(0, 10, 12, 10), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Padding(0, 10, 10, 10), s.Gap(8), s.NoShrink(true)).Children(func() {
 			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				themeIcon := "moon"
-				themeLabel := t("深色", "Dark")
+				themeIcon, themeLabel := "moon", t("深色", "Dark")
 				if p.Dark {
 					themeIcon, themeLabel = "sun", t("浅色", "Light")
 				}
@@ -449,9 +554,7 @@ func (a *App) settingsNav(writeErr *string, query *ui.Signal[string]) {
 					}
 					a.settingsWrite(settingsPatch([]string{"appearance"}, target), writeErr)
 				})
-				a.settingsButtonImpl("code", "JSON", "ghost", true).OnClick(func() {
-					a.settingsJSONOpen = !a.settingsJSONOpen
-				})
+				a.settingsButtonImpl("code", "JSON", "ghost", true).OnClick(func() { a.settingsJSONOpen = !a.settingsJSONOpen })
 			})
 		})
 	})
@@ -463,6 +566,18 @@ func settingsPageIcon(key string) string {
 	switch key {
 	case "general":
 		return "gear"
+	case "daemon":
+		return "power"
+	case "mesh":
+		return "workflow"
+	case "pairing":
+		return "smartphone"
+	case "quota":
+		return "gauge"
+	case "tasks":
+		return "file-clock"
+	case "inbox":
+		return "bell"
 	case "agents":
 		return "cpu"
 	case "terminal":
@@ -475,6 +590,8 @@ func settingsPageIcon(key string) string {
 		return "bell"
 	case "im":
 		return "channels"
+	case "chat":
+		return "message-circle"
 	case "ai":
 		return "sparkles"
 	case "projects":
@@ -490,8 +607,7 @@ func settingsPageIcon(key string) string {
 func (a *App) settingsValueMenu(current string, choices []settingsChoice, pick func(value string)) {
 	p := a.settingsPalette()
 	labels := settingsChoiceLabels(choices)
-	row := ui.Row().Style(s.Height(panelControlHeight), s.PaddingStart(9), s.PaddingEnd(9), panelFieldStyle(p), s.Gap(6), s.Align(s.Center))
-	row.Style(s.Hover(s.BorderWidth(1), s.BorderColor(p.Ring)))
+	row := ui.Row().Style(s.Height(panelControlHeight), s.PaddingStart(9), s.PaddingEnd(9), modalFieldStyle(p), s.Gap(6), s.Align(s.Center))
 	row.Children(func() {
 		ui.Text(settingsChoiceLabel(choices, current)).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.SingleLine(true))
 		if svg := Chrome("chevrons-up-down"); svg != nil {
@@ -528,6 +644,8 @@ func (a *App) settingsPageBody(writeErr *string) {
 		a.settingsNotificationsPage(writeErr)
 	case "im":
 		a.settingsIMPage()
+	case "chat":
+		a.settingsChatPage(writeErr)
 	case "ai":
 		a.settingsAIPage(writeErr)
 	case "agents":
@@ -536,6 +654,8 @@ func (a *App) settingsPageBody(writeErr *string) {
 		a.settingsProjectsPage(writeErr)
 	case "advanced":
 		a.settingsAdvancedPage(writeErr)
+	case "daemon", "mesh", "pairing", "quota", "tasks", "inbox":
+		a.settingsWorkspacePage(settingsPages[a.settingsPage].key)
 	}
 }
 
@@ -544,18 +664,20 @@ func (a *App) settingsPageBody(writeErr *string) {
 func (a *App) settingsRow(label, detail string, control func()) ui.Element {
 	p := a.settingsPalette()
 	if a.settingsRows > 0 {
-		ui.Box().Style(s.Height(1), s.Background(p.Hairline))
+		ui.Box().Style(s.Height(1), s.Background(p.Hairline), s.Margin(0, 13))
 	}
 	a.settingsRows++
-	row := ui.Row().Style(s.Padding(9, 16), s.MinHeight(panelRowMinHeight), s.Gap(panelBlockGap), s.Align(s.Center))
+	row := ui.Row().Style(s.Padding(12, 13), s.MinHeight(46), s.Gap(9), s.Align(s.Center), s.Wrap(true))
 	row.Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(label).Style(s.FontSize(13), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(label)
+		ui.Column().Style(s.Grow(1), s.MinWidth(120), s.Gap(4)).Children(func() {
+			ui.Text(label).Style(s.FontSize(13), s.FontWeight(550), s.TextColor(p.Ink), s.MaxLines(2), s.Ellipsis("…")).Tooltip(label)
 			if detail != "" {
 				ui.Text(detail).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.MaxLines(2), s.Ellipsis("…"))
 			}
 		})
-		control()
+		if control != nil {
+			control()
+		}
 	})
 	return row
 }

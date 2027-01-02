@@ -566,10 +566,10 @@ func (a *App) closeConfirm() {
 			body = t("这会结束其他标签里正在运行的会话。", "This ends the sessions running in other tabs.")
 		}
 		panelForm(360).Children(func() {
-			ui.Text(title).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(title, t("关闭", "Close"), func() { open.Set(false) })
 			ui.Text(body).Style(s.FontSize(12), s.TextColor(p.Muted))
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					open.Set(false)
 				})
 				dangerButton(t("关闭并结束", "Close and End")).OnClick(func() {

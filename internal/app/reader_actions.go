@@ -495,9 +495,9 @@ func (a *App) renameSymbolDialogView() {
 	p := a.palette
 	modalUI(&a.renameOpen, func() {
 		panelForm(420).Children(func() {
-			ui.Text(t("重命名符号", "Rename symbol")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("重命名符号", "Rename symbol"), t("关闭", "Close"), func() { a.renameOpen = false })
 			ui.Text(t("输入新的名称。", "Enter the new name.")).Style(style.FontSize(11), style.TextColor(p.Muted))
-			ui.TextInput(bindUI(&a.renameDraft)).Placeholder(t("例如：newName", "e.g. newName")).OnSubmit(func() {
+			panelTextInput(p, bindUI(&a.renameDraft)).Placeholder(t("例如：newName", "e.g. newName")).OnSubmit(func() {
 				if !a.renameBusy {
 					a.commitSymbolRename()
 				}
@@ -515,10 +515,10 @@ func (a *App) renameSymbolDialogView() {
 					ui.Text(t("正在重命名…", "Renaming…")).Style(style.FontSize(11), style.TextColor(p.Muted))
 					return
 				}
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					a.renameOpen = false
 				})
-				panelPrimaryButton(t("重命名", "Rename")).OnClick(a.commitSymbolRename)
+				dialogPrimaryButton(t("重命名", "Rename")).OnClick(a.commitSymbolRename)
 			})
 		})
 	})

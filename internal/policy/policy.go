@@ -77,9 +77,11 @@ type Rule struct {
 	// matches one of these glob patterns (e.g. "*.md", "docs/**").
 	AllowPaths []string `json:"allow_paths,omitempty"`
 	DesignOnly bool     `json:"design_only,omitempty"`
-	Why        string   `json:"why,omitempty"`
-	Reroute    string   `json:"reroute,omitempty"`
-	CreatedAt  int64    `json:"created_at,omitempty"`
+	// CoordinatorOnly is generated for a lead turn; trusted channel MCP still works.
+	CoordinatorOnly bool   `json:"coordinator_only,omitempty"`
+	Why             string `json:"why,omitempty"`
+	Reroute         string `json:"reroute,omitempty"`
+	CreatedAt       int64  `json:"created_at,omitempty"`
 }
 
 // AppliesTo reports whether the rule governs work on host.

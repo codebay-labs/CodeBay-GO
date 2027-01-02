@@ -70,12 +70,17 @@ type channelWorkspaceBundle struct {
 // call is forwarded over the channels.* RPCs; the app never opens a local
 // channel store or hub.
 type channelGateway struct {
-	app *App
-	st  *channelsState
+	app       *App
+	st        *channelsState
+	transport *agentClient
 }
 
 func (a *App) channelGW() *channelGateway {
-	return &channelGateway{app: a, st: a.channels}
+	var transport *agentClient
+	if !a.daemonUnavailable {
+		transport = a.agentRPC
+	}
+	return &channelGateway{app: a, st: a.channels, transport: transport}
 }
 
 // channelStoreReady reports whether channel data can be read or written right
@@ -90,7 +95,7 @@ func (a *App) channelUnavailableError() error {
 }
 
 func (g *channelGateway) daemon() error {
-	if g == nil || g.app == nil || g.app.agentRPC == nil || g.app.daemonUnavailable {
+	if g == nil || g.transport == nil {
 		return errChannelDaemonUnavailable
 	}
 	return nil
@@ -100,14 +105,14 @@ func (g *channelGateway) rpc(method string, params any, out any) error {
 	if err := g.daemon(); err != nil {
 		return err
 	}
-	return g.app.agentRPC.callRPC(method, params, out)
+	return g.transport.callRPC(method, params, out)
 }
 
 func (g *channelGateway) rpcIdem(method string, params any, out any) error {
 	if err := g.daemon(); err != nil {
 		return err
 	}
-	return g.app.agentRPC.callRPCWithIdempotencyKey(method, params, client.NewIdempotencyKey(), out)
+	return g.transport.callRPCWithIdempotencyKey(method, params, client.NewIdempotencyKey(), out)
 }
 
 // ---- Channels -----------------------------------------------------------------

@@ -73,9 +73,21 @@ func TestDaemonPopoverRendersRunningVersionAndRemoteHosts(tst *testing.T) {
 	}, 1280, 820)
 	tt.Frame()
 
-	// Click the Activity Rail button to open the daemon popover.
-	tt.Click(t("后台服务", "Daemon"))
-	<-probed
+	// The rail now reveals the canonical Settings page, while this test
+	// directly exercises the still-available controller and its details.
+	if err := tt.Click(t("后台服务", "Daemon")); err != nil {
+		tst.Fatal(err)
+	}
+	if !a.settingsOpen || a.settingsPage != settingsPageIndex("daemon") || st.open {
+		tst.Fatal("daemon shortcut did not reveal settings")
+	}
+	a.closeSettings()
+	a.toggleDaemonPopover()
+	select {
+	case <-probed:
+	case <-time.After(3 * time.Second):
+		tst.Fatal("daemon probe did not complete")
+	}
 	waitUntil(tst, tt, func() bool { return !st.loading && st.snap.Probed }, "daemon probe completion")
 	tt.Frame()
 
@@ -411,5 +423,51 @@ func TestMergeWindowRemoteHostsFiltersDisabledAndIncludesConnected(tst *testing.
 	})
 	if len(got) != 1 || got[0].Host != "vm121" || !got[0].Connected {
 		tst.Fatalf("expected only connected vm121, got %+v", got)
+	}
+}
+
+// The management sheet uses the same title band and footer hierarchy as the
+// group form, even when a lengthy remote-host list must scroll.
+func TestDaemonPopoverResponsiveDialogFamily(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			settingsTestHome(tst)
+			a := New()
+			a.palette = PaletteFor("", dark)
+			st := a.daemonState()
+			st.open = true
+			st.snap = daemonSnapshot{Probed: true, Running: true, PID: 1234, StartedAt: time.Now().Add(-time.Hour).Unix(),
+				DaemonVersion: codebay.Version, AppVersion: codebay.Version, NeedsRestart: true, AgentSessions: 1,
+				StaleReason: t("检测到版本更新", "Version update detected"), UpdatedAt: time.Now().Unix(),
+				RemoteHosts: []daemonRemoteHostStatus{{Host: "dev-server", Connected: true}, {Host: "test-server", Connected: true}, {Host: "build-server", Reconnecting: true}, {Host: "review-server", Connected: true}}}
+			tt := ui.NewTester(func() { a.daemonPopoverView(st) }, 1120, 760)
+			tt.SetDark(dark)
+			check := func(width, height float32) {
+				tst.Helper()
+				tt.Frame()
+				tt.Advance(250 * time.Millisecond)
+				tt.Frame()
+				title, ok := tt.Find(t("后台服务", "Daemon"))
+				closeR, closeOK := tt.Find(t("关闭", "Close"))
+				footer, footerOK := tt.Find(t("重启 Daemon", "Restart daemon"))
+				if !ok || !closeOK || !footerOK || closeR.X <= title.X ||
+					closeR.Y > title.Y+30 || footer.Y+footer.H > height-12 ||
+					footer.X+footer.W > width-12 || footer.Y <= title.Y {
+					tst.Fatalf("dialog title or footer clipped: %v / %v / %v", title, closeR, footer)
+				}
+			}
+			check(1120, 760)
+			captureSoft9ReviewTest(tst, tt, "round17-daemon-"+themeLabel(dark))
+			tt.Resize(600, 520)
+			check(600, 520)
+			captureSoft9ReviewTest(tst, tt, "round17-daemon-narrow-"+themeLabel(dark))
+			if err := tt.Click(t("关闭", "Close")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if st.open {
+				tst.Fatal("close control did not dismiss daemon dialog")
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"image/png"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -166,12 +167,76 @@ func TestChannelDeliverablesHistoricalDMDemo(tst *testing.T) {
 		tst.Fatal("manual stage creation remains or upload missing", tt.Texts())
 	}
 	old := d.items[1].Artifacts[0]
-	a.openDeliverableHTML(topic, channels.Artifact{ID: old.ID, Version: old.Version, Name: old.Name, Mime: old.Mime, Digest: old.Digest, Size: old.Size, SourceOnly: old.SourceOnly, SourceNode: old.SourceNode})
+	files, err := h.store.Artifacts(topic, false)
+	if err != nil || len(files) != 2 {
+		tst.Fatal(files, err)
+	}
+	var oldFile channels.Artifact
+	for _, file := range files {
+		if file.Version == old.Version {
+			oldFile = file
+		}
+	}
+	if oldFile.Message == 0 {
+		tst.Fatal("missing exact publication")
+	}
+	a.previewChannelRecord(topic, oldFile.Message)
 	waitForCondition(tst, tt, func() bool { x := a.channels.dock.demo; return x != nil && !x.loading && x.preview != nil }, "isolated demo")
 	if !tt.HasText(t("隔离预览已准备就绪", "Isolated preview ready")) {
 		tst.Fatal(tt.Texts())
 	}
-	previewURL := a.channels.dock.demo.preview.URL
+	if !tt.HasText(t("话题成果", "Topic deliverables")) || !tt.HasText("demo.html") {
+		tst.Fatal("preview is not an independent workspace", tt.Texts())
+	}
+	demo := a.channels.dock.demo
+	if demo.file.Version != 1 {
+		tst.Fatal("opened latest instead of publication", demo.file.Version)
+	}
+	bodyAt := func(url string) string {
+		resp, e := http.Get(url + "asset/index.html")
+		if e != nil {
+			tst.Fatal(e)
+		}
+		defer resp.Body.Close()
+		raw, e := io.ReadAll(resp.Body)
+		if e != nil || resp.StatusCode != 200 {
+			tst.Fatal(resp.StatusCode, e)
+		}
+		return string(raw)
+	}
+	if !strings.Contains(bodyAt(demo.preview.URL), "Immutable v1") {
+		tst.Fatal("wrong historical content")
+	}
+	for _, name := range []string{"download", "monitor", "image"} {
+		if Chrome(name) == nil {
+			tst.Fatal("missing icon", name)
+		}
+	}
+	if err = tt.Click(t("手机预览", "Mobile preview")); err != nil {
+		tst.Fatal(err)
+	}
+	if !demo.mobile {
+		tst.Fatal("mobile viewport did not activate")
+	}
+	if err = tt.Click(t("桌面预览", "Desktop preview")); err != nil {
+		tst.Fatal(err)
+	}
+	if demo.mobile {
+		tst.Fatal("desktop viewport did not activate")
+	}
+	waitForCondition(tst, tt, func() bool { return len(demo.versions()) == 2 }, "version list")
+	if err = tt.Click(t("选择版本", "Select version")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if err = tt.Click("v2 " + t("最新", "Latest")); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	waitForCondition(tst, tt, func() bool { return !demo.loading && demo.preview != nil && demo.file.Version == 2 }, "switch immutable version")
+	if !strings.Contains(bodyAt(demo.preview.URL), "Immutable v2") {
+		tst.Fatal("wrong switched content")
+	}
+	previewURL := demo.preview.URL
 	resp, err := http.Get(previewURL)
 	if err != nil {
 		tst.Fatal(err)
@@ -507,6 +572,10 @@ func TestChannelStageConsolidatesPublishedFiles(tst *testing.T) {
 		}
 		f.Close()
 	}
+	beforeCount := map[string]int{}
+	for _, label := range tt.Texts() {
+		beforeCount[label]++
+	}
 	if err = tt.Click(t("查看阶段", "Open stage")); err != nil {
 		tst.Fatal(err)
 	}
@@ -518,8 +587,8 @@ func TestChannelStageConsolidatesPublishedFiles(tst *testing.T) {
 				count++
 			}
 		}
-		if count != 1 {
-			tst.Fatalf("%s rendered %d times", name, count)
+		if count != beforeCount[name] || count < 1 {
+			tst.Fatalf("%s rendered %d times after expansion, before %d", name, count, beforeCount[name])
 		}
 	}
 	if capture := os.Getenv("CODEBAY_CHANNEL_CAPTURE"); capture != "" {
@@ -535,6 +604,173 @@ func TestChannelStageConsolidatesPublishedFiles(tst *testing.T) {
 			tst.Fatal(e)
 		}
 		f.Close()
+	}
+
+}
+
+func TestDeliverablePlainExcerpt(t *testing.T) {
+	got := deliverablePlainExcerpt("已确认 **原因**，检索 `handler.go`。\n\n| 范围 | 结果 |\n| --- | --- |\n| 全部 | 正常 |")
+	if strings.Contains(got, "**") || strings.Contains(got, "| ---") || !strings.Contains(got, "原因") || !strings.Contains(got, "handler.go") {
+		t.Fatal(got)
+	}
+}
+
+// A user may open an old file while reading the middle of a long chat.
+// Both return affordances must restore the actual measured reading position,
+// not remount a new list that follows the latest message.
+func TestDesktopArtifactPreviewRestoresReadingPosition(tst *testing.T) {
+	a, ch, _, _ := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	top := ch.Topics[0]
+	appendChat := func(start, end int) {
+		tst.Helper()
+		for i := start; i < end; i++ {
+			_, err := h.store.AppendMessage(channels.Message{ChannelID: ch.ID, TopicID: top.ID, SenderType: channels.SenderUser, Text: fmt.Sprintf("历史消息 %02d：%s", i, strings.Repeat("这一段用于验证长会话的阅读位置。", 3)), Status: channels.MessageDone})
+			if err != nil {
+				tst.Fatal(err)
+			}
+		}
+	}
+	appendChat(0, 12)
+	if err := h.hub.PublishFile(top.ID, "prototype-v3.2.html", []byte("<h1>Old prototype</h1>")); err != nil {
+		tst.Fatal(err)
+	}
+	appendChat(12, 48)
+	if err := h.hub.PublishFile(top.ID, "prototype-v3.3.html", []byte("<h1>New prototype</h1>")); err != nil {
+		tst.Fatal(err)
+	}
+	appendChat(48, 61)
+	arts, err := h.store.Artifacts(top.ID, false)
+	if err != nil || len(arts) != 2 {
+		tst.Fatal(arts, err)
+	}
+	var old channels.Artifact
+	for _, art := range arts {
+		if art.Name == "prototype-v3.2.html" {
+			old = art
+		}
+	}
+	msg, err := a.channelGW().TopicMessage(top.ID, old.Message)
+	if err != nil {
+		tst.Fatal(err)
+	}
+	h.refreshChannelsCache(ch.ID, top.ID)
+	h.selectTopic(ch.ID, top.ID)
+	a.switchMode(workspace.Channels)
+	a.dockCollapsed = true
+	tt := ui.NewTester(a.View, 1400, 900)
+	tt.Frame()
+	if !a.jumpToChannelMessage(top.ID, old.Message) {
+		tst.Fatal("could not locate old publication")
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	a.channels.timelineViewport.list.ScrollBy(37)
+	tt.Frame()
+	for _, back := range []string{t("关闭", "Close"), t("返回原消息", "Back to conversation")} {
+		tst.Run(back, func(tst *testing.T) {
+			before := a.captureChannelTimeline()
+			if before == nil || a.channels.timelineViewport.list.AtEnd() {
+				tst.Fatal("fixture unexpectedly at live tail", before)
+			}
+			picture, ok := tt.Find(strings.TrimSpace(msg.Text))
+			if !ok || picture.H <= 0 || picture.Y < 0 || picture.Y+picture.H > 900 {
+				tst.Fatalf("old file %q not visible before click: %v; texts: %v", msg.Text, picture, tt.Texts())
+			}
+			if err := tt.Click(strings.TrimSpace(msg.Text)); err != nil {
+				tst.Fatal(err, tt.Texts())
+			}
+			waitForCondition(tst, tt, func() bool { d := a.activeDeliverablePreview(); return d != nil && !d.loading && d.preview != nil }, "open exact old file")
+			if d := a.activeDeliverablePreview(); d.file.ID != old.ID || d.returnAnchor == nil || d.returnAnchor.rowID != before.rowID {
+				tst.Fatal("preview did not capture reading anchor", d.file.ID, d.returnAnchor)
+			}
+			if err := tt.Click(back); err != nil {
+				tst.Fatal(err, tt.Texts())
+			}
+			waitForCondition(tst, tt, func() bool {
+				v := a.channels.timelineViewport
+				if a.activeDeliverablePreview() != nil || v == nil {
+					return false
+				}
+				el, ok := v.rows[before.rowID]
+				if !ok {
+					return false
+				}
+				delta := el.Bounds().Y - v.list.Bounds().Y - before.rowTop
+				return delta > -3 && delta < 3
+			}, "restore original reading row and offset")
+			after, ok := tt.Find(strings.TrimSpace(msg.Text))
+			if !ok || after.Y-picture.Y > 3 || after.Y-picture.Y < -3 {
+				tst.Fatal("old file moved after returning", picture, after)
+			}
+			if a.channels.timelineViewport.list.AtEnd() {
+				tst.Fatal("returned to live tail")
+			}
+		})
+	}
+	// Back and Locate are deliberately different. Even after selecting another
+	// file, Back keeps the original reading position; explicit Locate lands
+	// on the selected file's publication.
+	if err := tt.Click(strings.TrimSpace(msg.Text)); err != nil {
+		tst.Fatal(err)
+	}
+	waitForCondition(tst, tt, func() bool { d := a.activeDeliverablePreview(); return d != nil && !d.loading && d.preview != nil }, "reopen old artifact")
+	if err := tt.Click("prototype-v3.3.html"); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	waitForCondition(tst, tt, func() bool {
+		d := a.activeDeliverablePreview()
+		return d != nil && !d.loading && d.preview != nil && d.file.Name == "prototype-v3.3.html"
+	}, "select later file")
+	latest := a.activeDeliverablePreview().file
+	if err := tt.Click(t("定位原消息", "Locate original")); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	waitForCondition(tst, tt, func() bool {
+		return a.activeDeliverablePreview() == nil && a.channels.highlightMsgID == latest.Message
+	}, "explicit locate selected publication")
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	newMsg, err := a.channelGW().TopicMessage(top.ID, latest.Message)
+	if err != nil || !tt.HasText(strings.TrimSpace(newMsg.Text)) {
+		tst.Fatal("explicit locate did not display chosen publication", err, tt.Texts())
+	}
+
+	// If a busy chat evicts the displayed 200-message page while a demo
+	// is open, Back keeps the original page available as history.
+	if !a.jumpToChannelMessage(top.ID, old.Message) {
+		tst.Fatal("old publication lost")
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click(strings.TrimSpace(msg.Text)); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	waitForCondition(tst, tt, func() bool { d := a.activeDeliverablePreview(); return d != nil && !d.loading && d.preview != nil }, "open old publication before live churn")
+	anchor := a.activeDeliverablePreview().returnAnchor
+	appendChat(61, 285)
+	h.refreshChannelsCache(ch.ID, top.ID)
+	tt.Frame()
+	if channelRowIndexForMessage(buildChannelDisplayRows(a.channels.messages[top.ID]), old.Message) >= 0 {
+		tst.Fatal("fixture did not evict old file")
+	}
+	if err := tt.Click(t("关闭", "Close")); err != nil {
+		tst.Fatal(err)
+	}
+	waitForCondition(tst, tt, func() bool {
+		v := a.channels.timelineViewport
+		if v == nil || a.channels.history.topic != top.ID || !a.channels.history.newer {
+			return false
+		}
+		el, ok := v.rows[anchor.rowID]
+		if !ok {
+			return false
+		}
+		delta := el.Bounds().Y - v.list.Bounds().Y - anchor.rowTop
+		return delta > -3 && delta < 3
+	}, "retain evicted page and exact reading anchor")
+	if !tt.HasText(strings.TrimSpace(msg.Text)) {
+		tst.Fatal("evicted old file not restored", tt.Texts())
 	}
 
 }

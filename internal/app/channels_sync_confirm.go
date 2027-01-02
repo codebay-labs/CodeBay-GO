@@ -391,7 +391,7 @@ func (a *App) channelSyncConfirmModal() {
 					"Discard this member's local overrides and restore these fields from global profile %q:"), preview.profileName)
 				confirmLabel = t("恢复跟随", "Follow profile")
 			}
-			ui.Text(title).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(title, t("关闭", "Close"), func() { open.Set(false) })
 			if previewErr != nil {
 				ui.Text(previewErr.Error()).Style(s.FontSize(12), s.TextColor(p.dangerInk()))
 			} else {
@@ -441,12 +441,12 @@ func (a *App) channelSyncConfirmModal() {
 				})
 			}
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					st.syncConfirmAction = ""
 					open.Set(false)
 				})
 				if previewErr == nil {
-					panelPrimaryButton(confirmLabel).OnClick(func() {
+					dialogPrimaryButton(confirmLabel).OnClick(func() {
 						toastID := "channel-sync-confirm"
 						switch action {
 						case syncConfirmOverwriteLinked:

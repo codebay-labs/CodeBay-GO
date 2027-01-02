@@ -237,6 +237,7 @@ func TestDeliveryStageLegacyScopeAndSecretTitle(t *testing.T) {
 
 func TestDeliveryStageTwoHopQuotaFailover(t *testing.T) {
 	h, d, ch, top, a, b := quotaTeam(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
 	c, err := h.store.AddMember(Member{ChannelID: ch.ID, Handle: "second-backup", DisplayName: "Second backup", AgentKind: "opencode", WorkDir: a.WorkDir, Enabled: true})
 	if err != nil {
@@ -250,7 +251,7 @@ func TestDeliveryStageTwoHopQuotaFailover(t *testing.T) {
 	if _, err = h.store.UpdateChannel(ch); err != nil {
 		t.Fatal(err)
 	}
-	root, err := h.SendUserMessage(ctx, ch.ID, top.ID, "complete requirement across two quota takeovers")
+	root, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "complete requirement across two quota takeovers", []string{a.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

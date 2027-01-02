@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -55,10 +56,7 @@ func (t *Tab) processOpen(i int) *bool {
 		t.agentProcessCollapsed = map[int]bool{}
 	}
 	if t.agentProcessOpen[i] == nil {
-		// Open by default so a running turn can be watched; the conclusion
-		// auto-collapses it once.
 		t.agentProcessOpen[i] = new(bool)
-		*t.agentProcessOpen[i] = true
 	}
 	return t.agentProcessOpen[i]
 }
@@ -175,15 +173,17 @@ func agentTimelineItems(entries []acp.Entry) []agentTimelineItem {
 // agentTranscript draws the timeline as a virtual list: only the rows the
 // place shows are built each frame, so a thousand-message session scrolls
 // like a ten-message one. FollowEnd keeps the tail in view while the reader
-// sits at the bottom; the process block stays open while the turn runs and
-// auto-collapses once a conclusion follows.
+// sits at the bottom; the process block is closed by default and retains manual
+// choices, with only the latest public narration visible until the conclusion.
 func (a *App) agentTranscript(tab *Tab) {
 	if tab.agentList == nil {
 		tab.agentList = &listStateUI{FollowEnd: true, FollowAnimation: &ui.Smooth}
 	}
 	// ponytail: polls the transcript's summary fields every frame; replace
 	// with explicit signals when the transcript becomes append-only.
-	watchUI(func() string { return agentTranscriptKey(tab) }, func(string) {
+	watchUI(func() string {
+		return agentTranscriptKey(tab) + fmt.Sprint(settingsBool(a.settingsValues, false, "ui", "expandChatTools"))
+	}, func(string) {
 		items := agentTimelineItems(tab.agentEntries)
 		n := len(items)
 		live := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
@@ -315,14 +315,11 @@ func agentBuildProcessPhases(group []acp.Entry) ([]agentProcessPhase, bool) {
 // narrations exist) or the flat step list.
 func (a *App) agentProcessGroup(tab *Tab, start int, group []acp.Entry, concluded bool) {
 	p := a.palette
-	open := tab.processOpen(start)
-	hasFail := agentGroupHasFailure(group)
-	// Auto-collapse once when the conclusion lands, unless a tool step failed
-	// so errors are never hidden silently.
-	if concluded && !hasFail && !tab.agentProcessCollapsed[start] {
-		*open = false
-		tab.agentProcessCollapsed[start] = true
+	open := settingsBool(a.settingsValues, false, "ui", "expandChatTools")
+	if saved := tab.agentProcessOpen[start]; saved != nil {
+		open = *saved
 	}
+	hasFail := agentGroupHasFailure(group)
 	running := tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
 	phases, phased := agentBuildProcessPhases(group)
 	summary := agentGroupSummary(group, running && !concluded)
@@ -330,7 +327,7 @@ func (a *App) agentProcessGroup(tab *Tab, start int, group []acp.Entry, conclude
 		summary = fmt.Sprintf(t("%d 个阶段 · ", "%d phases · "), len(phases)) + summary
 	}
 	diffs := agentGroupDiffs(group)
-	openSig := ui.NewSignal(*open)
+	openSig := ui.NewSignal(open)
 	ui.Column().Style(style.Width(style.Fill)).Children(func() {
 		ui.DynamicOn(openSig.Get, func(isOpen bool) {
 			row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 6), style.Gap(6), style.Radius(6), style.Align(style.Center)).Label(summary)
@@ -371,10 +368,18 @@ func (a *App) agentProcessGroup(tab *Tab, start int, group []acp.Entry, conclude
 			})
 			row.OnClick(func() {
 				next := !isOpen
-				*open = next
+				*tab.processOpen(start) = next
 				openSig.Set(next)
 			})
 			if !isOpen {
+				if running && !concluded {
+					for i := len(phases) - 1; i >= 0; i-- {
+						if narration := strings.TrimSpace(phases[i].narration); narration != "" {
+							ui.Text(narration).Style(style.Width(style.Fill), style.Padding(2, 8), style.FontSize(13), style.TextColor(p.Muted), style.Wrap(true))
+							break
+						}
+					}
+				}
 				return
 			}
 			if !phased {
@@ -704,8 +709,24 @@ func (a *App) agentUserCard(tab *Tab, index int, entry acp.Entry) {
 }
 
 // Keep headings proportional to the short lines of a chat pane.
+// Slightly lighter native body text matches the optically lighter CSS regular
+// in Sage. Explicit Markdown emphasis keeps its own semibold weight.
+const conversationReadingWeight style.Weight = 350
+
+// conversationFontFamily names the native Chinese family on macOS. The
+// generic CoreText cascade can pick a heavy CJK fallback even when the
+// enclosing element requests Regular. On other desktop platforms we retain
+// the system family and its native script fallback.
+func conversationFontFamily() string {
+	if runtime.GOOS == "darwin" {
+		return "PingFang SC"
+	}
+	return ""
+}
+
 func conversationMarkdownTheme(p Palette) *markdown.Theme {
 	theme := markdown.DefaultTheme(p.Theme())
+	theme.Font = conversationFontFamily()
 	theme.Link = p.Brand
 	theme.FontSize = agentBodyFont
 	theme.LineHeight = conversationLineHeight
@@ -759,9 +780,9 @@ func (a *App) agentMessageView(tab *Tab, index int, entry acp.Entry) {
 	// parses incrementally and smoothly reveals incoming tokens.
 	ui.Column().Style(style.AlignSelf(style.Start), style.Width(style.Fill), style.Gap(4)).Children(func() {
 		if streaming {
-			markdown.Stream(displayText, false, opts)
+			markdown.Stream(displayText, false, opts).Style(style.FontWeight(conversationReadingWeight))
 		} else {
-			markdown.View(displayText, opts)
+			markdown.View(displayText, opts).Style(style.FontWeight(conversationReadingWeight))
 		}
 		a.agentImageRow(tab, index, 0, entry.Images, false)
 		if streaming {
@@ -1725,9 +1746,11 @@ func (a *App) agentLiveRow(tab *Tab) {
 	p := a.palette
 	ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
 		ui.Text(agentSpinnerFrame()).Style(style.Font(homeMonoFont), style.FontSize(12), style.TextColor(p.Brand))
-		// The phase names a whole command: let it take the room left over and
-		// cut it short, so the seconds beside it stay on one line.
-		ui.Text(agentLiveLabel(tab)).Style(style.FontSize(11.5), style.TextColor(p.Brand), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
+		label := t("正在处理…", "Working…")
+		if settingsBool(a.settingsValues, false, "ui", "expandChatTools") {
+			label = agentLiveLabel(tab)
+		}
+		ui.Text(label).Style(style.FontSize(11.5), style.TextColor(p.Brand), style.Grow(1), style.MinWidth(0), style.MaxLines(1), style.Ellipsis("…"))
 		secs := int64(0)
 		if tab.agentTurnMs > 0 {
 			secs = (time.Now().UnixMilli() - tab.agentTurnMs) / 1000

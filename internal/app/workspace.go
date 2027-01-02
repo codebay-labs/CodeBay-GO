@@ -40,11 +40,17 @@ func (a *App) switchMode(mode workspace.Mode) {
 	if !mode.Valid() || mode == a.mode() {
 		return
 	}
+	if a.mode() == workspace.Channels && mode != workspace.Channels {
+		a.closeDeliverablePreview()
+	}
 	a.returnTo = returnAnchor{}
 	a.captureWorkspace(a.activeProject)
 	a.modeFace[int(a.mode())] = a.dockFace
 	a.editorExpanded = false
 	a.activeMode = mode
+	if mode == workspace.Code || mode == workspace.Git {
+		a.studioLastMode = mode
+	}
 	defer a.refreshModel()
 	a.dockFace = a.modeFace[int(mode)]
 	a.ensureModeState()
@@ -156,6 +162,7 @@ func (a *App) switchProject(id string) {
 	a.captureWorkspace(old)
 	a.stashReaders(old)
 	a.activeProject = id
+	a.recordProjectOpened(id)
 	a.editorExpanded = false
 	// The cover's workspace pick (a worktree) belongs to the project it was
 	// made in; carrying it over would start the new project in a foreign dir.
@@ -401,28 +408,69 @@ const sideSectionHeight float32 = 28
 // project's file tree. The search field opens on a click, so the tree keeps
 // the room when it is idle.
 func (a *App) codeSidebar() {
+	if !a.explorerRestored {
+		a.explorerRestored = true
+		a.explorerExpanded = settingsBool(a.settingsValues, false, "ui", "explorerExpanded")
+	}
 	watchUI(func() string {
-		return fmt.Sprintf("%t", a.fileSearchOpen)
+		return fmt.Sprintf("%t|%t", a.fileSearchOpen, a.explorerExpanded)
 	}, func(string) { a.codeSidebarView() })
 }
 
 func (a *App) codeSidebarView() {
 	p := a.palette
 	project, ok := a.project(a.activeProject)
-	if a.fileSearchOpen {
-		a.fileSearchRow()
-	} else if ok {
-		a.railSearchWell(t("搜索文件", "Search files"), nil, func() { a.fileSearchOpen = true }, func() {
-			ui.Text("⌘P").Style(s.Font(homeMonoFont), s.FontSize(10), s.TextColor(p.DrawerFaint))
+	ui.Row().Style(s.Height(44), s.Padding(3, 12), s.Gap(5), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			if a.fileSearchOpen {
+				a.fileSearchRow()
+			} else if ok {
+				row := panelSearchRow(p, func() {
+					ui.Text(t("搜索文件", "Search files")).Style(s.FontSize(13), s.TextColor(p.Muted), s.Grow(1))
+				}).Style(s.Width(s.Fill), s.Height(32))
+				row.OnClick(func() { a.fileSearchOpen = true; a.explorerExpanded = true }).Label(t("搜索文件", "Search files"))
+			}
 		})
-	}
-	ui.ScrollView().TrackScroll(a.scrollState("code-sidebar:"+a.activeProject)).Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 10, 10, 10)).Children(func() {
+		a.studioFileOptions()
+	})
+	a.studioTabs()
+	a.modeActions()
+	ui.ScrollView().TrackScroll(a.scrollState("code-sidebar:"+a.activeProject)).Style(s.Grow(1), s.MinHeight(0), s.Padding(4, 8, 8, 8)).Children(func() {
 		if !ok {
 			ui.Text(t("先添加一个项目。", "Add a project first.")).Style(s.FontSize(11), s.TextColor(p.DrawerFaint), s.Padding(6))
 			return
 		}
-		a.ensurePanels(project)
-		a.fileRows(project, a.panelsFor(project.ID))
+		if a.explorerExpanded || a.fileSearchOpen {
+			a.ensurePanels(project)
+			a.fileRows(project, a.panelsFor(project.ID))
+			return
+		}
+		watchUI(func() string {
+			key := a.previewPath
+			for _, tab := range a.readerTabs {
+				key += "\x00" + tab.path
+			}
+			return key
+		}, func(string) {
+			ui.Text(t("已打开", "Open files")).Style(s.FontSize(11), s.TextColor(p.DrawerFaint), s.Padding(5, 8))
+			if len(a.readerTabs) == 0 {
+				ui.Text(t("展开资源管理器或搜索文件", "Expand Explorer or search for files")).Style(s.FontSize(11), s.TextColor(p.DrawerMuted), s.Padding(5, 8))
+				return
+			}
+			for _, tab := range a.readerTabs {
+				tab := tab
+				row := ui.ButtonBase().Style(s.Height(33), s.Width(s.Fill), s.Gap(6), s.Padding(0, 7), s.Radius(5), s.Align(s.Center), panelRowState(p, tab == a.readerActive)).Label(a.readerTabDisplayName(tab)).Tooltip(a.readerTabTooltip(tab))
+				row.Children(func() {
+					a.studioFileGlyph(tab.path, false, false, 14)
+					ui.Text(a.readerTabDisplayName(tab)).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+				})
+				row.OnClick(func() { a.activateReaderTab(tab) })
+				row.ContextMenu(func(m *ui.Menu) {
+					m.Item(t("关闭文件", "Close file")).OnClick(func() { a.closeReaderTab(tab) })
+					m.Item(t("复制路径", "Copy Path")).OnClick(func() { ui.Current().WriteClipboard(a.readerTabAbsPath(tab)) })
+				})
+			}
+		})
 	})
 }
 
@@ -453,7 +501,7 @@ func (a *App) gitSidebar() {
 			}, func(treeKey) { a.wbCommitTree() })
 		})
 		a.drawerDivider()
-		a.wbCommitForm()
+		a.studioCommitBar()
 	})
 }
 
@@ -513,6 +561,9 @@ func (a *App) workspacePage() {
 }
 
 func (a *App) workspacePageKey() string {
+	if demo := a.activeDeliverablePreview(); demo != nil {
+		return fmt.Sprintf("artifact-preview:%p", demo)
+	}
 	var b []byte
 	b = fmt.Appendf(b, "%d|%s|%s|%s|", a.mode(), a.activeProject, a.activeTab, a.frontKind())
 	if r := a.readerActive; r != nil {
@@ -543,10 +594,16 @@ func (a *App) workspacePageKey() string {
 }
 
 func (a *App) workspacePageView() {
+	if demo := a.activeDeliverablePreview(); demo != nil {
+		a.desktopArtifactPreviewWorkspace(demo)
+		return
+	}
 	front := a.frontKind()
 	if front == "workbench" || front == "commit" || front == "branch" {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-			a.globalTabStrip()
+			if front != "workbench" || len(a.diffTabs)+len(a.commitTabs)+len(a.branchTabs) > 0 {
+				a.globalTabStrip()
+			}
 			switch front {
 			case "commit":
 				a.commitTabView()
@@ -734,65 +791,71 @@ func (a *App) gitTopBar() {
 	st := a.workbench
 	p := a.palette
 	ahead, behind := a.wbTotalDrift()
-	stashes := a.wbTotalStashes()
-
-	ui.Row().Style(s.Height(wbTopBarHeight), s.Padding(0, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
-		a.wbBranchesCapsule()
-
-		ui.Box().Style(s.Width(1), s.Height(18), s.Background(p.Separator))
-
-		// Segmented view switcher
+	ui.Row().Style(s.Height(lightsRowHeight), s.Padding(0, 12), s.Gap(14), s.Align(s.Center)).DragWindow().Children(func() {
+		if len(a.diffTabs)+len(a.commitTabs)+len(a.branchTabs) == 0 {
+			a.desktopRevealControls()
+			watchUI(func() bool { return a.returnTo.active }, func(active bool) {
+				if active {
+					a.returnAnchorPill()
+				}
+			})
+		}
 		views := []struct {
 			id    int
 			label string
-		}{
-			{wbViewLog, t("日志", "Log")},
-			{wbViewPreviewDiff, t("差异", "Diff")},
-			{wbViewStash, fmt.Sprintf(t("贮藏 (%d)", "Stash (%d)"), stashes)},
-			{wbViewBranches, t("分支", "Branches")},
+		}{{wbViewPreviewDiff, t("变更", "Changes")}, {wbViewLog, t("提交历史", "Commit history")}, {wbViewBranches, t("分支", "Branches")}}
+		if st.mainView == wbViewStash {
+			views = append(views, struct {
+				id    int
+				label string
+			}{wbViewStash, t("贮藏", "Stash")})
 		}
-		panelSegmentGroup(p).Style(s.NoShrink(true)).Children(func() {
-			for _, v := range views {
-				v := v
-				on := st.mainView == v.id
-				btn := panelChoice(p, v.label, on, compactChoice).Style(s.NoShrink(true))
-				btn.OnClick(func() {
-					st.mainView = v.id
-					a.refreshModel()
-					if v.id == wbViewPreviewDiff && a.diff == nil && !a.diffPending {
-						if chain := a.wbWorkingDiffChain(); len(chain) > 0 {
-							a.openWBPreviewDiff(chain[0].project, chain[0].change)
-						}
+		for _, v := range views {
+			v := v
+			on := st.mainView == v.id
+			btn := ui.ButtonBase().Style(s.Height(lightsRowHeight), s.Padding(0, 5), s.Align(s.Center), s.Justify(s.Center)).Label(v.label)
+			btn.Children(func() {
+				ink := p.Muted
+				if on {
+					ink = p.Ink
+				}
+				ui.Text(v.label).Style(s.FontSize(12), s.TextColor(ink))
+				if on {
+					ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Height(2), s.Background(p.Brand))
+				}
+			})
+			btn.OnClick(func() {
+				st.mainView = v.id
+				a.refreshModel()
+				if v.id == wbViewPreviewDiff && a.diff == nil && !a.diffPending {
+					if chain := a.wbWorkingDiffChain(); len(chain) > 0 {
+						a.openWBPreviewDiff(chain[0].project, chain[0].change)
 					}
-				})
+				}
+			})
+		}
+		ui.Spacer()
+		if st.mainView != wbViewPreviewDiff {
+			a.wbBranchesCapsule()
+		}
+		if st.loading || st.busy {
+			ui.Text(t("处理中…", "Working…")).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+		}
+		if ahead > 0 || behind > 0 {
+			ui.Text(fmt.Sprintf("↑%d ↓%d", ahead, behind)).Style(s.FontSize(11), s.TextColor(p.Muted))
+		}
+		menu := a.headerButton("ellipsis", t("仓库操作", "Repository actions"), false, nil)
+		a.desktopActionSheet(menu, t("Git 操作", "Git actions"), func() []desktopAction {
+			return []desktopAction{
+				{icon: "arrow-down", label: t("抓取", "Fetch"), disabled: st.busy, run: a.wbFetchAllRepos},
+				{icon: "refresh", label: t("更新", "Update"), disabled: st.busy, run: a.openWBUpdateModal},
+				{icon: "arrow-up", label: t("推送", "Push"), disabled: st.busy, run: func() { a.openWBPushModal(nil) }},
+				{icon: "tray-outline", label: t("贮藏", "Stash"), run: func() { st.mainView = wbViewStash; a.refreshModel() }},
+				{icon: "refresh", label: t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"), run: a.refreshWorkbench},
 			}
 		})
 
-		ui.Spacer()
-
-		if st.loading || st.busy {
-			ui.Text(t("处理中…", "Working…")).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.NoShrink(true))
-		}
-
-		if len(st.repos) > 0 {
-			a.tintButton("refresh", t("抓取", "Fetch"), p.Cyan, st.busy, a.wbFetchAllRepos).Style(s.NoShrink(true))
-
-			pullLabel := t("更新", "Update")
-			if behind > 0 {
-				pullLabel = fmt.Sprintf("%s ↓%d", pullLabel, behind)
-			}
-			a.tintButton("arrow-down", pullLabel, p.Green, st.busy, a.openWBUpdateModal).Style(s.NoShrink(true))
-
-			pushLabel := t("推送", "Push")
-			if ahead > 0 {
-				pushLabel = fmt.Sprintf("%s ↑%d", pushLabel, ahead)
-			}
-			a.tintButton("arrow-up", pushLabel, p.Brand, st.busy, func() {
-				a.openWBPushModal(nil)
-			}).Style(s.NoShrink(true))
-		}
-
-		a.iconButton("refresh", t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"), a.refreshWorkbench).Tooltip(t("刷新全部仓库 (⌘R)", "Refresh all repositories (⌘R)"))
+		a.headerButton("channels", t("Agent 会话", "Agent sessions"), false, func() { a.navigate(workspace.Code); a.editorCollapsed = false; a.refreshModel() })
 	})
 }
 
@@ -805,7 +868,15 @@ func (a *App) remoteConnectionView(host, root string) {
 		a.kickRemoteConnect(host)
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Height(topBarHeight), s.NoShrink(true)).DragWindow()
+		ui.Row().Style(s.Width(s.Fill), s.Height(lightsRowHeight)).DragWindow().Children(func() {
+			watchUI(func() bool { return !a.railCollapsed }, func(open bool) {
+				if open {
+					ui.Column().Style(s.Width(railWidth)).Children(a.desktopModeHeader)
+				}
+			})
+			a.desktopRevealControls()
+			ui.Spacer()
+		})
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(0, 24, 0, 24)).Children(func() {
 			ui.Text(t("远程项目", "Remote project")).Style(s.FontSize(11), s.TextColor(p.Faint))
 			ui.Text(host).Style(panelTitle(p.Ink))
@@ -926,7 +997,8 @@ func (a *App) workspaceBody() {
 	})
 
 	body.Children(func() {
-		a.activityRail()
+		// The drawer is the only navigation pane. It slides to zero width; the
+		// main titlebar takes over the reveal affordance.
 
 		railSlot := ui.Box().Key("rail-drawer-slot").Style(s.Width(func() float32 { return railWidth.Get() * railOpen.Get() }), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
 		railSlot.Children(func() {
@@ -942,7 +1014,13 @@ func (a *App) workspaceBody() {
 			})
 		})
 
-		gapW := func() float32 { return railCardGap + (homeColumnGap-railCardGap)*railOpen.Get() }
+		flat := a.mode() != workspace.Agent
+		gapW := func() float32 {
+			if flat {
+				return 2 * railOpen.Get()
+			}
+			return homeColumnGap * railOpen.Get()
+		}
 		watchUI(func() bool { return !a.railCollapsed && railOpen.Get() >= 0.999 }, func(open bool) {
 			if !open {
 				ui.Box().Key("rail-gap").Style(s.Width(gapW), s.Height(s.Fill), s.NoShrink(true))
@@ -951,7 +1029,11 @@ func (a *App) workspaceBody() {
 			a.railResizeGap(gapW, func() bool { return true }, body.Bounds().W)
 		})
 
-		ui.Row().Key("workspace-main-card").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Align(s.Stretch), s.Padding(cardInset, 0, cardInset, 0), s.PaddingEnd(cardInset)).Children(func() {
+		main := ui.Row().Key("workspace-main-card").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Align(s.Stretch))
+		if !flat {
+			main.Style(s.Padding(cardInset, 0, cardInset, 0), s.PaddingEnd(cardInset))
+		}
+		main.Children(func() {
 			cardGround := ui.NewSignal(a.workspaceCardGround())
 			ui.OnFrame(func(ui.Frame) bool {
 				if next := a.workspaceCardGround(); next != cardGround.Peek() {
@@ -959,22 +1041,30 @@ func (a *App) workspaceBody() {
 				}
 				return true
 			})
-			card := a.card(ui.Column().Key("workspace-card-surface"), cardGround.Peek()).
-				Style(s.Background(cardGround.Get), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Align(s.Stretch))
+			card := ui.Column().Key("workspace-card-surface").Style(s.Background(cardGround.Get), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Align(s.Stretch), s.Overflow(s.Clip))
+			if !flat {
+				a.card(card, cardGround.Peek())
+			}
 			card.Children(func() {
 				bodyRow := ui.Row().Key("workspace-card-body").Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Align(s.Stretch))
 				switch a.mode() {
 				case workspace.Projects:
 					bodyRow.Children(func() {
 						a.projectHub(func() float32 {
-							return body.Bounds().W - activityRailWidth - railWidth.Get()*railOpen.Get() - gapW() - cardInset
+							return body.Bounds().W - railWidth.Get()*railOpen.Get() - gapW()
 						})
 					})
 				case workspace.Code:
-					bodyRow.Children(func() { a.codePanes(card) })
+					bodyRow.Children(func() {
+						if a.activeProject == "" {
+							a.studioWelcome()
+							return
+						}
+						a.codePanes(card)
+					})
 				default:
 					dockHiddenNow := func() bool {
-						hidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil
+						hidden := a.dockCollapsed || a.frontKind() == "workbench" || a.activeExpandedInspectorTab() != nil || a.activeDeliverablePreview() != nil
 						if a.mode() == workspace.Agent && a.editorExpanded && a.activeInspectorTab() == nil {
 							hidden = true
 						}
@@ -1027,7 +1117,18 @@ func (a *App) workspaceBody() {
 						a.saveSettledDockWidth()
 					}
 				}
-				a.workspaceFooterBar()
+				if a.mode() == workspace.Channels {
+					watchModel(a, func() bool {
+						r, f, _ := a.bgTaskSummary()
+						return a.activeDeliverablePreview() == nil && (r > 0 || f > 0)
+					}, func(show bool) {
+						if show {
+							a.workspaceFooterBar()
+						}
+					})
+				} else {
+					a.workspaceFooterBar()
+				}
 			})
 		})
 		if !a.railCollapsed {
@@ -1044,7 +1145,7 @@ func workspaceContentGround(p Palette) s.Color {
 	if p.Dark {
 		return p.Canvas
 	}
-	return mixColor(p.Canvas, p.Surface, 0.42)
+	return hex(0xF8F8F6)
 }
 
 // workspaceCardGround is the single source of truth for the main rounded
@@ -1056,6 +1157,9 @@ func workspaceContentGround(p Palette) s.Color {
 // 013).
 func (a *App) workspaceCardGround() s.Color {
 	if a.mode() == workspace.Code || a.mode() == workspace.Agent {
+		if a.mode() == workspace.Code && a.centerChat() {
+			return workspaceContentGround(a.palette)
+		}
 		switch a.frontKind() {
 		case "workbench", "commit", "branch":
 			return a.palette.SideFill
@@ -1077,7 +1181,7 @@ func (a *App) railResizeGap(gapW func() float32, active func() bool, bodyW float
 	gap.Focusable().Role(ui.RoleSplitter).Label(t("调整侧边栏宽度", "Resize sidebar")).Style(s.Cursor(s.CursorResizeEW))
 	maxW := railMaxWidth
 	if bodyW > 0 {
-		if avail := bodyW - activityRailWidth - homeColumnGap - 420; avail < maxW {
+		if avail := bodyW - homeColumnGap - 420; avail < maxW {
 			maxW = max(railMinWidth, avail)
 		}
 	}

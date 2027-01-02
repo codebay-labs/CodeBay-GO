@@ -13,7 +13,6 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/files"
 	"github.com/codebay-labs/codebay-go/internal/gitwrite"
 	"github.com/codebay-labs/codebay-go/internal/launch"
-	"github.com/codebay-labs/codebay-go/internal/policy"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/quota"
 	"github.com/codebay-labs/codebay-go/internal/snapshot"
@@ -234,10 +233,7 @@ func (r *Router) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 	if req.Member.BillionContext {
 		compactPercent = 0
 	}
-	var turnPolicies []policy.Rule
-	if req.ReadOnly {
-		turnPolicies = channels.ReadOnlyTurnPolicies(host)
-	}
+	turnPolicies := req.ExecutionPolicies()
 
 	if !resetSession {
 		promptParams := acpservice.PromptParams{
@@ -326,7 +322,7 @@ func (r *Router) SendTurn(ctx context.Context, req channels.TurnRequest) error {
 		AutoApprove:         req.Member.AutoApprove,
 		Model:               req.Member.Model,
 		ThoughtLevel:        req.Member.ThoughtLevel,
-		Policies:            channels.MemberEffectivePolicies(req.Channel, req.Member),
+		Policies:            channels.MemberConfiguredPolicies(req.Channel, req.Member),
 		TurnPolicies:        turnPolicies,
 		CompactPercent:      compactPercent,
 		BillionContext:      req.Member.BillionContext,

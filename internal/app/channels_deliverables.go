@@ -9,10 +9,10 @@ import (
 
 	"github.com/codebay-labs/codebay-go/internal/htmlbundle"
 	"github.com/codebay-labs/codebay-go/internal/protocol"
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 type deliverableChange = protocol.DeliverableChange
@@ -179,6 +179,41 @@ func deliverableStatus(p Palette, status string) (string, s.Color) {
 	}
 }
 
+// Compact inspector text uses plain prose, not raw markdown markup.
+func deliverablePlainExcerpt(raw string) string {
+	if len(raw) > 4096 {
+		raw = strings.ToValidUTF8(raw[:4096], "")
+	}
+	// Historical summary records sometimes collapsed a markdown table into
+	// prose. Keep the lead sentence rather than exposing pipe separators.
+	if strings.Contains(raw, "|---") || strings.Contains(raw, "| ---") {
+		if pipe := strings.Index(raw, "|"); pipe > 0 && strings.TrimSpace(raw[:pipe]) != "" {
+			raw = strings.TrimSpace(raw[:pipe])
+		}
+	}
+	doc := parser.Parse(raw)
+	var parts []string
+	for i := 1; i < doc.Len() && len(parts) < 4; i++ {
+		switch doc.Block(i).Kind {
+		case parser.Paragraph, parser.Heading, parser.TableCell:
+			if text := strings.TrimSpace(parser.PlainText(doc.Inlines(i))); text != "" {
+				parts = append(parts, strings.Join(strings.Fields(text), " "))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return strings.Join(strings.Fields(raw), " ")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func deliverableListStatus(label string, color s.Color) {
+	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(color))
+		ui.Text(label).Style(s.FontSize(10.5), s.TextColor(color))
+	})
+}
+
 func (a *App) channelDeliverablesPanel(ch channelScope, top channelTopic) {
 	d := a.channels.dock.deliverables
 	if d == nil {
@@ -281,7 +316,7 @@ func (a *App) channelDeliverableCard(ch channelScope, d *channelDeliverableState
 	p := a.palette
 	state, color := deliverableStatus(p, item.Status)
 	expanded := d.expanded[item.ID]
-	ui.Column().Key("deliverable:"+item.ID).Style(s.Width(s.Fill), s.Padding(11), s.Gap(8), s.Background(p.Surface), s.Radius(10), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+	ui.Column().Key("deliverable:"+item.ID).Style(s.Width(s.Fill), s.Padding(8, 3), s.Gap(5), s.Radius(6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
 			if m, ok := ch.MemberByID(item.MemberID); ok {
 				a.memberMark(m, 24, p.Ink)
@@ -298,7 +333,7 @@ func (a *App) channelDeliverableCard(ch channelScope, d *channelDeliverableState
 					ui.Text(time.UnixMilli(item.CreatedAt).Local().Format("01-02 15:04")).Style(s.FontSize(10.5), s.TextColor(p.Muted))
 				}
 			})
-			a.workKindBadge(state, color)
+			deliverableListStatus(state, color)
 		})
 		if d.topicID == "" && !(d.stage != nil && item.StageID == d.stage.id) {
 			if top, ok := ch.TopicByID(item.TopicID); ok {
@@ -328,6 +363,9 @@ func (a *App) channelDeliverableCard(ch channelScope, d *channelDeliverableState
 			summary := item.Summary
 			if item.Kind == "turn" && strings.HasSuffix(summary, " changed files observed") {
 				summary = fmt.Sprintf(t("观测到 %d 个文件变更", "%d changed files observed"), len(item.Changes))
+			}
+			if !expanded {
+				summary = deliverablePlainExcerpt(summary)
 			}
 			text := ui.Text(summary).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 			if lines > 0 {
@@ -395,6 +433,7 @@ func (a *App) channelDeliverableCard(ch channelScope, d *channelDeliverableState
 		if expanded {
 			a.channelDeliverableExpanded(d, item)
 		}
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
 	})
 }
 
@@ -507,7 +546,7 @@ func (a *App) channelDeliverableExpanded(d *channelDeliverableState, item delive
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 					ui.Text(test.Name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
-					a.workKindBadge(label, tint)
+					deliverableListStatus(label, tint)
 				})
 				if test.Output != "" {
 					ui.Text(test.Output).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.MaxLines(4)).Tooltip(test.Output)
@@ -704,145 +743,6 @@ func isDeliverableHTML(f channelArtifact) bool {
 	return f.Mime == htmlbundle.MIME || strings.HasPrefix(strings.ToLower(f.Mime), "text/html") || strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm")
 }
 
-type deliverableDemo struct {
-	title   string
-	loading bool
-	err     string
-	preview *htmlbundle.Preview
-	web     *mygo.WebView
-}
-
-func (d *deliverableDemo) close() {
-	if d.web != nil {
-		d.web.Destroy()
-		d.web = nil
-	}
-	if d.preview != nil {
-		d.preview.Close()
-		d.preview = nil
-	}
-}
-func (a *App) openDeliverableHTML(topicID string, f channelArtifact) {
-	gw := a.channelGW()
-	channelID := a.deliverableChannelForTopic(topicID)
-	a.beginDeliverableDemo(f.Name, func() ([]byte, string, error) {
-		meta, data, err := gw.readDeliverableArtifact(channelID, topicID, f)
-		if err == nil && (meta.ID != f.ID || (f.Version > 0 && meta.Version != f.Version) || (f.Digest != "" && meta.Digest != f.Digest)) {
-			err = errors.New(t("成果版本校验失败", "Artifact version verification failed"))
-		}
-		mime := meta.Mime
-		if mime != htmlbundle.MIME {
-			mime = "text/html"
-		}
-		return data, mime, err
-	})
-}
-func (a *App) beginDeliverableDemo(title string, load func() ([]byte, string, error)) {
-	if a.channels == nil {
-		return
-	}
-	dock := &a.channels.dock
-	if dock.demo != nil {
-		dock.demo.close()
-	}
-	demo := &deliverableDemo{title: title, loading: true}
-	dock.demo = demo
-	a.notifyChannelsUI()
-	go func() {
-		data, mime, err := load()
-		var preview *htmlbundle.Preview
-		if err == nil {
-			preview, err = htmlbundle.StartPreview(data, mime)
-		}
-		a.post(func() {
-			if a.channels == nil || a.channels.dock.demo != demo {
-				if preview != nil {
-					preview.Close()
-				}
-				return
-			}
-			demo.loading = false
-			if err != nil {
-				demo.err = deliverableReadError(err)
-			} else {
-				demo.preview = preview
-				if a.win != nil {
-					web, webErr := a.win.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{Untrusted: true, DevTools: mygo.DevToolsDisabled, Session: mygo.NewEphemeralSession()}})
-					if webErr == nil {
-						web.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
-							if e.URL != preview.URL && !strings.HasPrefix(e.URL, preview.URL+"#") {
-								e.PreventDefault()
-							}
-						})
-						webErr = web.Page().LoadURL(preview.URL)
-					}
-					if webErr != nil {
-						if web != nil {
-							web.Destroy()
-						}
-						demo.err = webErr.Error()
-					} else {
-						demo.web = web
-					}
-				}
-			}
-			a.notifyChannelsUI()
-		})
-	}()
-}
-func (a *App) channelDeliverableDemoModal(demo *deliverableDemo) {
-	if demo == nil {
-		return
-	}
-	ui.OnCleanup(demo.close)
-	open := ui.NewSignal(true)
-	p := a.palette
-	panelDialog(open, func(panel ui.Element) {
-		panel.Label(t("隔离 Demo 预览", "Isolated demo preview")).Style(s.Width(dialogWidth(1180, 70)), s.Padding(12), s.MaxWidth(s.Percent(100))).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(demo.title).Style(panelTitle(p.Ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
-				a.workKindBadge(t("隔离预览 · 无应用权限", "Isolated · No app access"), p.Green)
-				a.iconButton("x", t("关闭", "Close"), func() { open.Set(false) })
-			})
-			ui.Text(t("仅预览已保存内容，外部或未发布资源不可用。", "Only saved content is rendered; external or unpublished assets are unavailable.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Padding(2, 0, 6, 0))
-			channelRegion(a, func() string { return fmt.Sprintf("%t:%s:%p", demo.loading, demo.err, demo.web) }, func() {
-				if demo.loading {
-					ui.Text(t("正在加载不可变 Demo…", "Loading immutable demo…")).Style(s.TextColor(p.Muted))
-					return
-				}
-				if demo.err != "" {
-					ui.Text(t("内置预览无法打开：", "Could not open embedded preview: ")+demo.err).Style(s.FontSize(12), s.TextColor(p.Red))
-					if demo.preview != nil {
-						a.workGhostAction("demo-external", "external-link", t("在浏览器打开隔离预览", "Open isolated preview in browser"), "", false, func() {
-							if err := mygo.Shell.OpenExternal(demo.preview.URL); err != nil {
-								a.notifyToast(ui.Toast{Title: err.Error(), Type: "error"})
-							}
-						})
-					}
-					return
-				}
-				if demo.web != nil {
-					ui.WebView(demo.web).Label(t("Demo 内容", "Demo content")).Style(s.Width(s.Fill), s.Height(dialogHeight(720, 160)), s.Radius(8), s.BorderWidth(1), s.BorderColor(p.Hairline))
-					return
-				}
-				// The headless UI tester owns no native window.
-				ui.Box().Style(s.Width(s.Fill), s.Height(dialogHeight(600, 160)), s.Radius(8), s.Background(p.Raised)).Children(func() {
-					ui.Text(t("隔离预览已准备就绪", "Isolated preview ready")).Style(s.TextColor(p.Muted), s.Padding(12))
-				})
-			})
-		})
-	})
-	ui.Watch(open.Get, func(shown, _ bool) {
-		if !shown {
-			demo.close()
-			if a.channels != nil && a.channels.dock.demo == demo {
-				a.channels.dock.demo = nil
-				a.notifyChannelsUI()
-			}
-		}
-	})
-}
-
 func sourceNodeLabel(node int) string {
 	if node > 0 {
 		return fmt.Sprintf(t("源节点 #%d", "Origin node #%d"), node)
@@ -1010,7 +910,7 @@ func (a *App) channelDeliverableStageCard(ch channelScope, d *channelDeliverable
 	p := a.palette
 	expanded := d.stage != nil && d.stage.id == item.StageID
 	label, tint := stageTaskStatus(p, item.TaskStatus, item.Status)
-	ui.Column().Key("stage:"+item.StageID).Style(s.Width(s.Fill), s.Padding(11), s.Gap(8), s.Background(p.Surface), s.Radius(10), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+	ui.Column().Key("stage:"+item.StageID).Style(s.Width(s.Fill), s.Padding(8, 3), s.Gap(5), s.Radius(6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Icon(Chrome("list")).Style(s.Width(15), s.Height(15), s.TextColor(p.Brand))
 			timeLabel := t("需求阶段", "Request stage")
@@ -1018,7 +918,7 @@ func (a *App) channelDeliverableStageCard(ch channelScope, d *channelDeliverable
 				timeLabel = time.UnixMilli(item.CreatedAt).Local().Format("01-02 15:04")
 			}
 			ui.Text(timeLabel).Style(s.Grow(1), s.MinWidth(0), s.FontSize(10.5), s.TextColor(p.Muted))
-			a.workKindBadge(label, tint)
+			deliverableListStatus(label, tint)
 		})
 		if d.topicID == "" {
 			if topic, ok := ch.TopicByID(item.TopicID); ok {
@@ -1033,7 +933,7 @@ func (a *App) channelDeliverableStageCard(ch channelScope, d *channelDeliverable
 		if result != "" {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 				ui.Text(t("处理结果", "Result")).Style(s.FontSize(10.5), s.FontWeight(500), s.TextColor(p.Muted))
-				ui.Text(result).Style(s.Width(s.Fill), s.FontSize(11.5), s.TextColor(p.Ink), s.MaxLines(3)).Tooltip(result)
+				ui.Text(deliverablePlainExcerpt(result)).Style(s.Width(s.Fill), s.FontSize(11.5), s.TextColor(p.Muted), s.MaxLines(2)).Tooltip(result)
 			})
 		}
 		if len(item.Assignees) > 0 {
@@ -1054,7 +954,7 @@ func (a *App) channelDeliverableStageCard(ch channelScope, d *channelDeliverable
 				a.deliverableStageMetric("check", fmt.Sprintf(t("%d 验证记录", "%d checks"), item.TestCount), p.Ink)
 			}
 		})
-		if len(item.Contributors) > 0 {
+		if expanded && len(item.Contributors) > 0 {
 			ui.Text(t("协作成员：", "Members: ")+strings.Join(item.Contributors, " · ")).Style(s.Width(s.Fill), s.FontSize(10.5), s.TextColor(p.Muted), s.MaxLines(2)).Tooltip(strings.Join(item.Contributors, " · "))
 		}
 		if expanded && len(item.Hosts) > 0 {
@@ -1097,7 +997,7 @@ func (a *App) channelDeliverableStageCard(ch channelScope, d *channelDeliverable
 			if expanded {
 				action, icon = t("收起阶段", "Collapse stage"), "chevron-up"
 			}
-			a.workGhostAction("stage-open:"+item.StageID, icon, action, "", true, func() { a.toggleDeliverableStage(d, item.StageID, item.TopicID) })
+			a.workGhostAction("stage-open:"+item.StageID, icon, action, "", false, func() { a.toggleDeliverableStage(d, item.StageID, item.TopicID) })
 		})
 		if expanded {
 			stage := d.stage
@@ -1126,6 +1026,7 @@ func (a *App) channelDeliverableStageCard(ch channelScope, d *channelDeliverable
 				a.channelDeliverableCard(ch, d, child)
 			}
 		}
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
 	})
 }
 func (a *App) deliverableStageMetric(icon, label string, color s.Color) {

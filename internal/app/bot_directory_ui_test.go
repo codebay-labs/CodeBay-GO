@@ -31,9 +31,7 @@ func TestBotDirectoryRightPaneAndMutualExclusion(tst *testing.T) {
 	tt.Frame()
 
 	// Click bottom Bot Directory entry -> opens right pane view.
-	if err := tt.Click(t("机器人档案", "Bot directory")); err != nil {
-		tst.Fatalf("click bot directory: %v", err)
-	}
+	chooseDesktopManagement(tst, tt, t("机器人档案", "Bot directory"))
 	tt.Advance(100 * time.Millisecond)
 	if !a.channels.profilesModalOpen || a.channels.cronOpen {
 		tst.Fatalf("expected bot dir open and cron closed, bot=%v cron=%v", a.channels.profilesModalOpen, a.channels.cronOpen)
@@ -43,18 +41,14 @@ func TestBotDirectoryRightPaneAndMutualExclusion(tst *testing.T) {
 	}
 
 	// Switch to Scheduled Tasks -> mutually excludes Bot Directory.
-	if err := tt.Click(t("定时任务", "Scheduled tasks")); err != nil {
-		tst.Fatalf("click scheduled tasks: %v", err)
-	}
+	chooseDesktopManagement(tst, tt, t("定时任务", "Scheduled tasks"))
 	tt.Advance(100 * time.Millisecond)
 	if !a.channels.cronOpen || a.channels.profilesModalOpen {
 		tst.Fatalf("expected cron open and bot dir closed, bot=%v cron=%v", a.channels.profilesModalOpen, a.channels.cronOpen)
 	}
 
 	// Switch back to Bot Directory.
-	if err := tt.Click(t("机器人档案", "Bot directory")); err != nil {
-		tst.Fatalf("click bot directory again: %v", err)
-	}
+	chooseDesktopManagement(tst, tt, t("机器人档案", "Bot directory"))
 	tt.Advance(100 * time.Millisecond)
 	if !a.channels.profilesModalOpen || a.channels.cronOpen {
 		tst.Fatalf("expected bot dir open again, bot=%v cron=%v", a.channels.profilesModalOpen, a.channels.cronOpen)

@@ -146,6 +146,9 @@ func turnWork(topic Topic, w Workspace, member Member, hop int, msg *Message, at
 // quotaReplacement deliberately refuses a different host or checkout: a fresh
 // worktree would not contain the failed member's uncommitted modifications.
 func (h *Hub) quotaReplacement(ch Channel, topic Topic, from Member, work WorkTurn, dir string) (Member, bool) {
+	if ch.IsCoordinator(from) {
+		return Member{}, false
+	}
 	if dir == "" {
 		dir = topic.EffectiveWorkDir(from)
 	}
@@ -159,7 +162,7 @@ func (h *Hub) quotaReplacement(ch Channel, topic Topic, from Member, work WorkTu
 	var best Member
 	bestScore := -1
 	for _, m := range ch.Members {
-		if !m.Enabled || m.ID == from.ID || NormalizeMemberKind(m.Kind) != NormalizeMemberKind(from.Kind) ||
+		if !m.Enabled || ch.IsCoordinator(m) || m.ID == from.ID || NormalizeMemberKind(m.Kind) != NormalizeMemberKind(from.Kind) ||
 			m.Remote != from.Remote || !sameDir(topic.EffectiveWorkDir(m), dir) ||
 			m.AgentKind == from.AgentKind && (m.Model == from.Model || m.Model == "" || from.Model == "") {
 			continue
@@ -208,9 +211,6 @@ func (h *Hub) quotaReplacement(ch Channel, topic Topic, from Member, work WorkTu
 			score += 10
 		} else if rt.State == MemberError {
 			score += 5
-		}
-		if m.ID == ch.LeadMemberID {
-			score++
 		}
 		if score > bestScore {
 			best, bestScore = m, score

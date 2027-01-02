@@ -1640,3 +1640,43 @@ func TestP15PublishFilePathSecurity(t *testing.T) {
 		t.Fatalf("local artifact content = %q, want %q", body, hostData)
 	}
 }
+
+func TestP15AutoTitleRetriesAfterMissingAndProtectsManualTitle(t *testing.T) {
+	svc, reg, _ := p15NewService(t)
+	ctx := context.Background()
+	ch, dev := p15CreateChannel(t, svc)
+	drv := p15UseFakeHub(t, svc)
+	created := p15Decode[channels.Topic](t, p15OK(t, p15Request(t, reg, ctx, protocol.MethodChannelsTopicCreate, map[string]any{"channel_id": ch.ID, "title": "搜索接口排查", "auto_title": true}, ""), "topic.create"), "topic")
+	req := p15StartTurn(t, svc, drv, ch.ID, created.ID, dev.ID, "排查搜索接口")
+	if !strings.Contains(req.Prompt, "[[topic:kind|title]]") {
+		t.Fatal("auto title hint not injected")
+	}
+	svc.hub.CompleteAttempt(ctx, ch.ID, created.ID, dev.ID, req.Attempt, "这次没有生成命名标记", 0, nil)
+	req = p15StartTurn(t, svc, drv, ch.ID, created.ID, dev.ID, "继续核查")
+	if !strings.Contains(req.Prompt, "[[topic:kind|title]]") {
+		t.Fatal("second normal turn didn't retry")
+	}
+	svc.hub.CompleteAttempt(ctx, ch.ID, created.ID, dev.ID, req.Attempt, "[[topic:investigate|搜索结果核查]]\n处理完毕", 0, nil)
+	got, err := svc.store.GetTopic(created.ID)
+	if err != nil || got.Title != "搜索结果核查" {
+		t.Fatal(got, err)
+	}
+	req = p15StartTurn(t, svc, drv, ch.ID, created.ID, dev.ID, "补充说明")
+	if strings.Contains(req.Prompt, "[[topic:kind|title]]") {
+		t.Fatal("successful generation still requesting title")
+	}
+	svc.hub.CompleteAttempt(ctx, ch.ID, created.ID, dev.ID, req.Attempt, "[[topic:general|不应接受的名称]]\n说明", 0, nil)
+	got, err = svc.store.GetTopic(created.ID)
+	if err != nil || got.Title != "搜索结果核查" {
+		t.Fatal(got, err)
+	}
+	// Re-arm the title, then change it while the real member is running.
+	p15OK(t, p15Request(t, reg, ctx, protocol.MethodChannelsTopicUpdate, map[string]any{"id": created.ID, "title": "自动命名候选", "auto_title": true}, ""), "topic.update")
+	req = p15StartTurn(t, svc, drv, ch.ID, created.ID, dev.ID, "继续")
+	p15OK(t, p15Request(t, reg, ctx, protocol.MethodChannelsTopicUpdate, map[string]any{"id": created.ID, "title": "我的标题", "auto_title": false}, ""), "manual title")
+	svc.hub.CompleteAttempt(ctx, ch.ID, created.ID, dev.ID, req.Attempt, "[[topic:feature|过期的自动命名]]\n完成", 0, nil)
+	got, err = svc.store.GetTopic(created.ID)
+	if err != nil || got.Title != "我的标题" {
+		t.Fatal(got, err)
+	}
+}

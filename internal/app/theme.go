@@ -61,16 +61,16 @@ func hexa(v uint32, alpha float32) s.Color {
 // Light is the light palette.
 func Light() Palette {
 	return Palette{
-		Canvas:         hex(0xEFEFF2),
-		SettingsGround: hex(0xEFEFF0),
-		SettingsSide:   hex(0xF5F5F7),
-		PopoverGround:  hex(0xFCFCFD),
+		Canvas:         hex(0xF0F0EE),
+		SettingsGround: hex(0xF8F8F6),
+		SettingsSide:   hex(0xF0F0EE),
+		PopoverGround:  hex(0xF8F8F6),
 		Surface:        hex(0xFFFFFF),
-		Raised:         hex(0xF0F2F6),
+		Raised:         hex(0xF1F1EF),
 		Rail:           hex(0xF4F4F6),
-		SideFill:       hex(0xFCFCFD),
-		Chip:           hex(0xF2F3F6),
-		ChipHover:      hex(0xEAECEF),
+		SideFill:       hex(0xF8F8F6),
+		Chip:           hex(0xE9E9E6),
+		ChipHover:      hex(0xE8E8E5),
 
 		RailGlyph:          hex(0x6E6E77),
 		RailGlyphHover:     hex(0x27272A),
@@ -85,40 +85,40 @@ func Light() Palette {
 		RailToolGlyphHover: hex(0x18181B),
 		RailToolHover:      hexa(0x000000, 0.05),
 
-		Drawer:          hex(0xF9F9FB),
+		Drawer:          hex(0xF0F0EE),
 		DrawerEdge:      hexa(0x181B22, 0.06),
 		DrawerShadow:    hexa(0x181B22, 0.05),
 		DrawerDivider:   hexa(0x181B22, 0.06),
-		DrawerWell:      hex(0xFFFFFF),
-		DrawerWellHover: hex(0xF1F2F6),
-		DrawerWellEdge:  hexa(0x181B22, 0.08),
+		DrawerWell:      hex(0xE9E9E6),
+		DrawerWellHover: hex(0xE8E8E5),
+		DrawerWellEdge:  s.Transparent,
 
 		DrawerHover:   hexa(0x181B22, 0.045),
 		DrawerPressed: hexa(0x181B22, 0.08),
-		DrawerMuted:   hex(0x5C6270),
-		DrawerFaint:   hex(0x888E9B),
+		DrawerMuted:   hex(0x6C6C68),
+		DrawerFaint:   hex(0x777975),
 
 		SidebarHoverFill:   hexa(0x000000, 0.06),
 		SidebarPressedFill: hexa(0x000000, 0.09),
-		SelectedRow:        hex(0xEAF3FF),
+		SelectedRow:        hex(0xE1E1DF),
 		Tile:               hex(0xFFFFFF),
 		OnInk:              hex(0xFFFFFF),
 		CardShadow:         hexa(0x181B22, 0.06),
-		Ink:                hex(0x212329),
-		Muted:              hex(0x71757F),
+		Ink:                hex(0x30302E),
+		Muted:              hex(0x6C6C68),
 		Label:              hex(0x8E8E93),
 		Faint:              hex(0xA0A0A0),
-		Hairline:           hex(0xE6E7EB),
-		Separator:          hex(0xE6E7EB),
+		Hairline:           hex(0xE2E2DF),
+		Separator:          hex(0xE2E2DF),
 		Edge:               hexa(0x000000, 0.14),
 		CardEdge:           hexa(0x181B22, 0.07),
 		ProjectBorder:      hex(0xE2E2E2),
-		FooterRule:         hex(0xF1F2F6),
+		FooterRule:         hex(0xE8E8E5),
 		Ring:               hexa(0x3A3A40, 0.55),
 		Hover:              hexa(0x000000, 0.05),
 		Selection:          hexa(0x000000, 0.07),
 		Accent:             hex(0x3A3A40),
-		Brand:              hex(0x176ECD),
+		Brand:              hex(0x356E5C),
 		Red:                hex(0xFF3B30),
 		Amber:              hex(0xD97757),
 		Green:              hex(0x23864D),
@@ -135,14 +135,14 @@ func Light() Palette {
 func Dark() Palette {
 	return Palette{
 		Dark:           true,
-		Canvas:         hex(0x090A0D),
-		SettingsGround: hex(0x0D0D0F),
-		SettingsSide:   hex(0x1C1C1E),
-		PopoverGround:  hex(0x202125),
-		Surface:        hex(0x2A2B30),
-		Raised:         hex(0x34363E),
+		Canvas:         hex(0x191919),
+		SettingsGround: hex(0x191919),
+		SettingsSide:   hex(0x242424),
+		PopoverGround:  hex(0x252525),
+		Surface:        hex(0x232323),
+		Raised:         hex(0x2D2D2D),
 		Rail:           hex(0x161618),
-		SideFill:       hex(0x202125),
+		SideFill:       hex(0x252525),
 		Chip:           hex(0x222328),
 		ChipHover:      hex(0x2B2D34),
 
@@ -159,31 +159,31 @@ func Dark() Palette {
 		RailToolGlyphHover: hex(0xF4F4F5),
 		RailToolHover:      hexa(0xFFFFFF, 0.07),
 
-		Drawer:          hex(0x1C1C1F),
+		Drawer:          hex(0x242424),
 		DrawerEdge:      hexa(0xFFFFFF, 0.08),
 		DrawerShadow:    hexa(0x000000, 0.36),
 		DrawerDivider:   hexa(0xFFFFFF, 0.06),
-		DrawerWell:      hex(0x1F2127),
-		DrawerWellHover: hex(0x262931),
-		DrawerWellEdge:  hexa(0xFFFFFF, 0.07),
+		DrawerWell:      hex(0x2B2B2A),
+		DrawerWellHover: hex(0x353534),
+		DrawerWellEdge:  s.Transparent,
 
 		DrawerHover:   hexa(0xFFFFFF, 0.05),
 		DrawerPressed: hexa(0xFFFFFF, 0.09),
-		DrawerMuted:   hex(0x9FA5B2),
-		DrawerFaint:   hex(0x767C89),
+		DrawerMuted:   hex(0xA5A5A1),
+		DrawerFaint:   hex(0x9A9A97),
 
 		SidebarHoverFill:   hexa(0xFFFFFF, 0.07),
 		SidebarPressedFill: hexa(0xFFFFFF, 0.10),
-		SelectedRow:        hex(0x263B52),
+		SelectedRow:        hex(0x353534),
 		Tile:               hex(0x2E313A),
-		OnInk:              hex(0x0D0D0F),
+		OnInk:              hex(0x191919),
 		CardShadow:         hexa(0x000000, 0.40),
-		Ink:                hex(0xF2F2F4),
-		Muted:              hex(0xA6A9B2),
+		Ink:                hex(0xE8E8E6),
+		Muted:              hex(0xA5A5A1),
 		Label:              hex(0x8E8E93),
 		Faint:              hex(0x8A8A90),
-		Hairline:           hex(0x393A40),
-		Separator:          hex(0x393A40),
+		Hairline:           hex(0x30302F),
+		Separator:          hex(0x30302F),
 		Edge:               hexa(0xFFFFFF, 0.16),
 		CardEdge:           hexa(0xFFFFFF, 0.08),
 		ProjectBorder:      hexa(0xFFFFFF, 0.08),
@@ -192,7 +192,7 @@ func Dark() Palette {
 		Hover:              hexa(0xFFFFFF, 0.06),
 		Selection:          hexa(0xFFFFFF, 0.09),
 		Accent:             hex(0xD8D8DE),
-		Brand:              hex(0x75B6FF),
+		Brand:              hex(0x9DC9B6),
 		Red:                hex(0xFF453A),
 		Amber:              hex(0xF0A25C),
 		Green:              hex(0x6CDA97),
@@ -322,7 +322,9 @@ func (p Palette) Theme() *ui.Theme {
 	t.Warning = p.Amber
 	t.Success = p.Green
 	t.Selection = p.Selection
-	t.Focus = p.Ring
+	t.Focus = p.Brand
+	t.FocusRingWidth = 1
+	t.FocusRingOffset = 0
 	t.Inverse = p.Ink
 	t.InverseText = p.Surface
 	t.Scrollbar = p.Hairline
@@ -372,16 +374,17 @@ const (
 	railMinWidth float32 = 220
 	railMaxWidth float32 = 440
 	// TrafficLightInset centers the native 60pt control group in the rail.
-	TrafficLightInset         = 4
-	activityRailWidth float32 = 60 + 2*TrafficLightInset
-	railModeSize      float32 = 44
-	railModeGlyph     float32 = 22
-	lightsRowHeight   float32 = 40
-	railRowLeading    float32 = 22
-	railGutter        float32 = 12
-	dockGutter        float32 = 8
-	navRowHeight      float32 = 36
-	sessionRowHeight  float32 = 34
+	TrafficLightInset                 = 4
+	activityRailWidth         float32 = 60 + 2*TrafficLightInset
+	railModeSize              float32 = 44
+	railModeGlyph             float32 = 22
+	lightsRowHeight           float32 = 43
+	desktopTwoLineTitleHeight float32 = 58
+	railRowLeading            float32 = 22
+	railGutter                float32 = 12
+	dockGutter                float32 = 8
+	navRowHeight              float32 = 36
+	sessionRowHeight          float32 = 34
 	// emptySessionRowHeight matches the Swift rail's empty line, shorter than a session row.
 	emptySessionRowHeight float32 = 22
 	sessionIndent         float32 = 12
@@ -412,7 +415,7 @@ const (
 	railTopInset      float32 = 2
 	navTopInset       float32 = 1
 	railSectionBottom float32 = 0
-	cardRadius        float32 = 14
+	cardRadius        float32 = 9
 	toolButtonSize    float32 = 28
 	topBarHeight      float32 = 40
 	itemRadius        float32 = 10
@@ -436,7 +439,7 @@ func (a *App) drawWindowBackdrop(p *ui.Painter, r ui.Rect) {
 			Oklab: true,
 			Stops: []ui.GradientStop{
 				{Color: hex(0x0B0C0F), At: 0},
-				{Color: hex(0x090A0D), At: 0.55},
+				{Color: hex(0x191919), At: 0.55},
 				{Color: hex(0x07080A), At: 1},
 			},
 		}, 0)

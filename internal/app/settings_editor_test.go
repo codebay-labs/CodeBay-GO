@@ -132,9 +132,19 @@ func TestSettingsEditorChoiceMappings(t *testing.T) {
 // TestSettingsEditorPageFollowsTerminal keeps the page where the sheet's order
 // puts it: right after the terminal, with its own icon.
 func TestSettingsEditorPageFollowsTerminal(t *testing.T) {
-	editor, terminal := settingsPageIndex("editor"), settingsPageIndex("terminal")
-	if editor != terminal+1 {
-		t.Fatalf("editor page index = %d, want %d right after the terminal", editor, terminal)
+	editor := settingsPageIndex("editor")
+	keys := settingsNavigationGroups()[1].keys
+	ei, ti := -1, -1
+	for i, key := range keys {
+		if key == "editor" {
+			ei = i
+		}
+		if key == "terminal" {
+			ti = i
+		}
+	}
+	if ei < 0 || ti != ei+1 {
+		t.Fatalf("expected editor before terminal in visual navigation: %v", keys)
 	}
 	page := settingsPages[editor]
 	if page.zh != "编辑器" || page.en != "Editor" {

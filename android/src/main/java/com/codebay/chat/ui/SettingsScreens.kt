@@ -242,6 +242,16 @@ fun AppSettingsScreen(state: ChatUiState, vm: ChatViewModel) {
             ListCard {
                 IosRow(title = Loc.t("后台保持同步", "Background sync"), subtitle = Loc.t("切换应用时继续同步会话", "Keep chats synced in background"), titleWeight = FontWeight.Bold, showChevron = false, trailing = { IosSwitch(checked = state.backgroundSyncEnabled, onCheckedChange = vm::setBackgroundSyncEnabled, modifier = Modifier.testTag("settings-background-sync")) })
                 HLine()
+                IosRow(
+                    title = Loc.t("默认展开执行过程", "Expand execution details by default"),
+                    subtitle = Loc.t("关闭后仅显示助手回复；仍可逐条查看执行记录", "When off, show assistant replies; individual logs remain accessible"),
+                    titleWeight = FontWeight.Bold,
+                    showChevron = false,
+                    trailing = {
+                        IosSwitch(checked = state.showExecutionDetails, onCheckedChange = vm::setShowExecutionDetails, modifier = Modifier.testTag("settings-execution-details"))
+                    },
+                )
+                HLine()
                 IosRow(title = Loc.t("连接与配对", "Connection & pairing"), subtitle = state.computer.ifBlank { routeName(state.route, state.computer) }, titleWeight = FontWeight.Bold, onClick = vm::openConnectionSettings)
             }
             SectionLabel(Loc.t("外观", "Appearance"))

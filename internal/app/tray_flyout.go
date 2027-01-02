@@ -459,11 +459,7 @@ func (a *App) openAllTopicsFromTray() {
 
 func (a *App) openQuotaFromTray() {
 	a.closeTrayFlyout()
-	a.showWindow()
-	if !a.quotaState().open {
-		a.toggleQuotaPopover()
-	}
-	a.refreshModel()
+	a.openQuotaSettings()
 }
 
 func (a *App) openTerminalsFromTray() {

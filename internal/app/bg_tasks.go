@@ -100,16 +100,18 @@ type bgTask struct {
 
 type bgTaskManager struct {
 	// tasks keeps running tasks first, then finished tasks newest first.
-	tasks           []*bgTask
-	open            bool
-	activeTab       bgPanelTab
-	rev             uint64
-	seq             uint64
-	dismissedFailed bool
-	events          []bgEvent
-	eventSeq        uint64
-	unreadErrors    int
-	errorsOnly      bool
+	tasks                []*bgTask
+	open                 bool
+	sidebarNotifications bool
+	inbox                desktopInbox
+	activeTab            bgPanelTab
+	rev                  uint64
+	seq                  uint64
+	dismissedFailed      bool
+	events               []bgEvent
+	eventSeq             uint64
+	unreadErrors         int
+	errorsOnly           bool
 	// footerPressed tracks a pointer press on the workspace footer bar so the
 	// open panel's OnPressOutside ignores clicks on footer controls.
 	footerPressed bool
@@ -246,6 +248,11 @@ func (a *App) recordBgEvent(level bgEventLevel, source, title, detail string) {
 		Timestamp: time.Now(),
 	}
 	m.events = append([]bgEvent{ev}, m.events...)
+	kind := noticeDone
+	if level != bgEventInfo {
+		kind = noticeFailure
+	}
+	m.pushNotice(noticeTarget{kind: kind}, title, detail, level != bgEventInfo)
 	if len(m.events) > bgEventHistoryLimit {
 		m.events = m.events[:bgEventHistoryLimit]
 	}
@@ -277,7 +284,9 @@ func (a *App) clearBgEvents() {
 func (a *App) openBgPanel(tab bgPanelTab) {
 	m := a.bgTaskState()
 	m.footerPressed = false
-	if m.open && m.activeTab == tab {
+	wasSidebar := m.sidebarNotifications
+	m.sidebarNotifications = false
+	if m.open && m.activeTab == tab && !wasSidebar {
 		m.open = false
 	} else {
 		m.open = true
@@ -415,6 +424,7 @@ func (a *App) finishBgTask(id string, status bgTaskStatus, summary, errText stri
 		if len(hostReason) > 0 {
 			task.ErrReason = hostReason[0]
 		}
+		before := m.inbox.next
 		if status == bgTaskFailed {
 			detail := errText
 			if detail == "" {
@@ -424,6 +434,13 @@ func (a *App) finishBgTask(id string, status bgTaskStatus, summary, errText stri
 		}
 		if status == bgTaskDone && !task.QuietDone && summary != "" {
 			a.recordBgEvent(bgEventInfo, a.bgTaskSource(task.Title), task.Title, summary)
+		}
+		if m.inbox.next != before {
+			it := &m.inbox.items[0]
+			it.target.task = id
+			if !a.isWindowForeground() {
+				a.sendReminder(it.target, it.title, "", truncateRunes(it.detail, 100), it.failed)
+			}
 		}
 		if status == bgTaskDone && task.QuietDone {
 			m.tasks = append(m.tasks[:idx], m.tasks[idx+1:]...)
@@ -609,9 +626,11 @@ func (a *App) bgTasksOverlayView() {
 	running, _, _ := a.bgTaskSummary()
 	p := a.palette
 	now := time.Now()
-	ui.Overlay(func() {
-		a.bgTaskPanelView(m, running, a.bgErrorCount(), p, now)
-	})
+	if m.sidebarNotifications {
+		ui.Overlay(func() { a.desktopNotificationPanel(m) })
+		return
+	}
+	a.bgTaskPanelView(m, running, a.bgErrorCount(), p, now)
 }
 
 func bgFormatBadgeCount(count int) string {
@@ -801,7 +820,7 @@ func (a *App) workspaceFooterProgress(m *bgTaskManager, primary *bgTask, running
 	item := ui.Row().Key("bg-footer-progress").Label(primary.Title).Tooltip(t("后台任务与进度", "Background tasks & progress")).Style(style.Height(22), style.Padding(0, 6), style.Gap(6), style.Radius(5), style.Align(style.Center), style.Hover(style.Background(p.Hover)), style.MaxWidth(style.Percent(100)), style.MinWidth(0), style.Shrink(1))
 	item.OnHover(func(bool) {})
 	a.trackFooterPress(item)
-	item.OnClick(func() { m.footerPressed = false; a.openBgPanel(bgTabTasks) })
+	item.OnClick(func() { m.footerPressed = false; a.openBackgroundSettings(bgTabTasks) })
 	item.Children(func() {
 		if primary.Progress < 0 {
 			ui.Spinner().Style(style.FontSize(11), style.TextColor(p.Brand), style.NoShrink(true))
@@ -887,7 +906,7 @@ func (a *App) workspaceFooterTasksButton(m *bgTaskManager, running int, p Palett
 		)
 	}
 	a.trackFooterPress(btn)
-	btn.OnClick(func() { a.openBgPanel(bgTabTasks) })
+	btn.OnClick(func() { a.openBackgroundSettings(bgTabTasks) })
 	btn.Children(func() {
 		if running > 0 {
 			ui.Spinner().Style(style.FontSize(11), style.TextColor(p.Brand), style.NoShrink(true))
@@ -939,7 +958,7 @@ func (a *App) workspaceFooterLogsButton(m *bgTaskManager, p Palette) {
 		)
 	}
 	a.trackFooterPress(btn)
-	btn.OnClick(func() { a.openBgPanel(bgTabLogs) })
+	btn.OnClick(func() { a.openBackgroundSettings(bgTabLogs) })
 	btn.Children(func() {
 		if unread > 0 {
 			if svg := Chrome("alert"); svg != nil {
@@ -1005,33 +1024,24 @@ func bgPanelTextButton(p Palette, label string) ui.Element {
 }
 
 func (a *App) bgTaskPanelView(m *bgTaskManager, running, errCount int, p Palette, now time.Time) {
-	panel := ui.Column().Key("bg-tasks-panel").Style(
-		style.Position(style.Absolute),
-		style.Right(cardInset+10), style.Bottom(cardInset+34),
-		style.Width(dialogWidth(480, 36)),
-		style.MaxHeight(dialogHeight(500, 72)),
-		floatingPanel(p),
-		style.Background(p.PopoverGround),
-		style.Overflow(style.Clip),
-		style.Padding(12),
-		style.Gap(10),
-	)
 	closePanel := func() {
 		m.footerPressed = false
 		m.open = false
 		m.rev++
 		a.refreshModel()
 	}
-	panel.OnHover(func(bool) {})
-	panel.OverlayShortcut(0, ui.KeyEscape, closePanel)
-	panel.OnPressOutside(func() {
-		if m.footerPressed {
-			return
+	open := ui.NewSignal(true)
+	ui.Watch(open.Get, func(v, _ bool) {
+		if !v && m.open {
+			closePanel()
 		}
-		closePanel()
 	})
-	panel.Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		desktopModalBackdrop(back)
+		panel.Key("bg-tasks-panel").Style(style.Width(dialogWidth(550, 48)), style.MaxHeight(dialogHeight(520, 48)), desktopDialogSurface(p), style.Overflow(style.Clip))
+
+		a.desktopDialogHeader(t("任务与日志", "Tasks & logs"), t("关闭", "Close"), closePanel)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			panelSegmentGroup(p).Style(style.NoShrink(true)).Children(func() {
 				a.bgPanelTabButton(m, bgTabTasks, t("后台任务", "Background Tasks"), running, p.Brand, p)
 				a.bgPanelTabButton(m, bgTabLogs, t("日志与错误", "Logs & Errors"), errCount, p.Red, p)
@@ -1064,8 +1074,8 @@ func (a *App) bgTaskPanelView(m *bgTaskManager, running, errCount int, p Palette
 					})
 				}
 			}
-			closeBtn := panelIconButton(p, "x", t("关闭", "Close"), 22)
-			closeBtn.OnClick(closePanel)
+			// The conversation action links here for tasks and global model usage.
+			a.headerButton("gauge", t("模型额度（全局）", "Model usage (global)"), false, func() { closePanel(); a.openQuotaSettings() })
 		})
 		if m.activeTab == bgTabTasks {
 			a.bgTaskPanelTasksBody(m, p, now)
@@ -1185,6 +1195,9 @@ func (a *App) bgEventCardView(ev bgEvent, p Palette) {
 }
 
 func (a *App) bgTaskCardView(m *bgTaskManager, task *bgTask, p Palette, now time.Time) {
+	a.bgTaskCardViewWithOpen(m, task, p, now, nil)
+}
+func (a *App) bgTaskCardViewWithOpen(m *bgTaskManager, task *bgTask, p Palette, now time.Time, visit func(func())) {
 	if task == nil {
 		return
 	}
@@ -1233,7 +1246,11 @@ func (a *App) bgTaskCardView(m *bgTaskManager, task *bgTask, p Palette, now time
 				view.OnClick(func() {
 					m.open = false
 					if task.OnOpen != nil {
-						task.OnOpen()
+						if visit != nil {
+							visit(task.OnOpen)
+						} else {
+							task.OnOpen()
+						}
 					}
 					m.rev++
 					a.refreshModel()

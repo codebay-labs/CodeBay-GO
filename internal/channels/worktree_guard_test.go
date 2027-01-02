@@ -9,6 +9,7 @@ import (
 
 func TestPairedCallerWithoutGitWriteCannotForceWorktree(t *testing.T) {
 	h, d, ch, top, a, _ := team(t)
+	ch = workerChannel(t, h, ch)
 	shared := t.TempDir()
 	a.WorkDir = shared
 	top.IsolationMode = IsolationWorktree
@@ -47,6 +48,7 @@ func TestPairedCallerWithoutGitWriteCannotForceWorktree(t *testing.T) {
 
 func TestPairedCallerWithoutGitWriteAutoFallsBackToSharedCheckout(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
+	ch = workerChannel(t, h, ch)
 	shared := t.TempDir()
 	a.WorkDir = shared
 	b.WorkDir = shared
@@ -88,6 +90,7 @@ func TestPairedCallerWithoutGitWriteAutoFallsBackToSharedCheckout(t *testing.T) 
 
 func TestPairedCallerWithGitWriteMayCreateWorktree(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
+	ch = workerChannel(t, h, ch)
 	shared := t.TempDir()
 	a.WorkDir = shared
 	b.WorkDir = shared

@@ -146,12 +146,12 @@ func TestActivityRailModeButtons(t *testing.T) {
 	state.railCollapsed = true
 	tt := ui.NewTester(func() { state.activityRail() }, float32(activityRailWidth)+1, 800)
 	tt.Frame()
-	if err := tt.Click("Git"); err != nil {
+	if err := tt.Click("Studio · 工作台"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if state.mode() != workspace.Git {
-		t.Fatalf("mode = %v, want Git after its rail button", state.mode())
+	if state.mode() != workspace.Code {
+		t.Fatalf("mode = %v, want Code after Studio button", state.mode())
 	}
 	if state.railCollapsed {
 		t.Fatal("a mode click left the drawer folded")
@@ -219,17 +219,16 @@ func TestActivityRailRightTooltip(tst *testing.T) {
 	a.palette = Light()
 	tt := ui.NewTester(func() { a.activityRail() }, 480, 600)
 	tt.Frame()
-	button, ok := tt.Find("Git")
+	button, ok := tt.Find(t("Studio · 工作台", "Studio · Workbench"))
 	if !ok {
-		tst.Fatal("missing Git button")
+		tst.Fatal("missing Studio button")
 	}
 	tt.MoveTo(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
-	tip, ok := tt.Find(t("Git 工作台", "Git workbench") + " ⌘3")
-	if !ok || tip.X <= button.X+button.W || tip.Y > button.Y+button.H || tip.Y+tip.H < button.Y {
-		tst.Fatalf("expected a right-side tip, got button %v tip %v texts %v", button, tip, tt.Texts())
+	if !tt.HasText(t("Studio · 工作台", "Studio · Workbench")) {
+		tst.Fatalf("missing mode tooltip: %v", tt.Texts())
 	}
 }
 

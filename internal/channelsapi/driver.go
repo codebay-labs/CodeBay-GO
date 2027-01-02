@@ -250,10 +250,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		compactPercent = 0
 	}
 
-	var turnPolicies []policy.Rule
-	if req.ReadOnly {
-		turnPolicies = channels.ReadOnlyTurnPolicies(req.Member.Remote)
-	}
+	turnPolicies := req.ExecutionPolicies()
 	auto, turnPolicies = effectiveCallerTurn(req, auto, turnPolicies)
 	if !resetSession {
 		d.mu.Lock()
@@ -322,7 +319,7 @@ func (d *daemonDriver) SendTurn(ctx context.Context, req channels.TurnRequest) e
 		AutoApprove:         auto,
 		Model:               req.Member.Model,
 		ThoughtLevel:        req.Member.ThoughtLevel,
-		Policies:            channels.MemberEffectivePolicies(req.Channel, req.Member),
+		Policies:            channels.MemberConfiguredPolicies(req.Channel, req.Member),
 		TurnPolicies:        turnPolicies,
 		CompactPercent:      compactPercent,
 		BillionContext:      req.Member.BillionContext,
@@ -404,7 +401,7 @@ func (d *daemonDriver) PushMemberSettings(ch channels.Channel, old, next channel
 	d.pushLocked = done
 	d.mu.Unlock()
 
-	policies := channels.MemberEffectivePolicies(ch, next)
+	policies := channels.MemberConfiguredPolicies(ch, next)
 	go func() {
 		defer close(done)
 		if prev != nil {
@@ -510,7 +507,7 @@ func (d *daemonDriver) PushChannelPolicies(ch channels.Channel) {
 			key:    key,
 			remote: sess.remote,
 			host:   m.Remote,
-			rules:  channels.MemberEffectivePolicies(ch, m),
+			rules:  channels.MemberConfiguredPolicies(ch, m),
 		})
 	}
 	if len(targets) == 0 {
@@ -829,6 +826,9 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 			d.svc.broadcast(protocol.EventChannelPolicy, payload)
 		}
 	case protocol.EventAgentRequest, protocol.EventAgentElicit:
+		if tool, valid := channelInputTool(kind, raw); valid {
+			hub.OnInputUpdate(chID, topicID, memID, head.Attempt, tool, false)
+		}
 		hub.OnMemberNeedsInput(chID, topicID, memID, true)
 		if d.svc.feishu != nil {
 			d.svc.feishu.Notify(topicID)
@@ -837,6 +837,9 @@ func (d *daemonDriver) OnAgentEvent(kind string, payload any) {
 			d.svc.broadcast(protocol.EventChannelApproval, payload)
 		}
 	case protocol.EventChannelInputClosed:
+		if tool, valid := channelInputTool(kind, raw); valid {
+			hub.OnInputUpdate(chID, topicID, memID, head.Attempt, tool, true)
+		}
 		if d.svc.feishu != nil {
 			d.svc.feishu.Notify(topicID)
 		}

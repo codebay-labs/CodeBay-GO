@@ -277,8 +277,8 @@ func (a *App) channelsModals() {
 		return
 	}
 	a.channelEditDialog()
+	a.desktopDMPicker()
 	a.botDirModals()
-	watchUI(func() *deliverableDemo { return st.dock.demo }, a.channelDeliverableDemoModal)
 	type previewKey struct {
 		link    *channelLinkedPreview
 		loading bool
@@ -370,58 +370,77 @@ func (a *App) channelsModalContent() {
 						open.Set(false)
 					}
 				}
-				panelForm(460).Children(func() {
+				panelForm(450).Children(func() {
+					a.desktopDialogHeader(t("新建群聊", "New group chat"), t("关闭", "Close"), func() { open.Set(false) })
 					ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
 						a.groupAvatarPicker(st, false)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(t("新建群聊", "New group chat")).Style(panelTitle(p.Ink))
-							ui.Text(t("点击左侧头像可选择预设、用群名生成或上传图片", "Click the avatar to pick a preset, generate from name, or upload")).Style(s.FontSize(11), s.TextColor(p.Muted))
+							ui.Text(t("群聊头像", "Group avatar")).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(p.Ink))
+							ui.Text(t("选择群聊头像与协作方式", "Choose the group avatar and collaboration settings")).Style(s.FontSize(11), s.TextColor(p.Muted))
 						})
 					})
 
-					panelFormScroll(a.scrollState("ch-channel-modal-form"), 360, 170, func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							ui.Text(t("所属项目分组", "Project group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-							ui.TextInput(bindUI(&st.chModalProject)).Placeholder(t("例如：CodeBay-GO", "e.g. CodeBay-GO")).OnSubmit(submit).Style(s.Width(s.Fill))
-							if len(a.activeProjects()) > 0 {
-								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
-									seen := map[string]bool{}
-									for _, pr := range a.activeProjects() {
-										if seen[pr.Name] {
-											continue
-										}
-										seen[pr.Name] = true
-										name := pr.Name
-										chip := ui.ButtonBase().Key("ch-pick-proj:"+name).Style(s.Height(22), s.Padding(0, 7), s.Radius(5), s.Background(p.Chip)).Label(name)
-										chip.Style(s.Hover(s.Background(p.ChipHover)))
-										chip.Children(func() {
-											ui.Text(name).Style(s.FontSize(11), s.TextColor(p.Muted))
-										})
-										chip.OnClick(func() {
-											st.chModalProject = name
-										})
-									}
-								})
-							}
-						})
-
+					panelFormScroll(a.scrollState("ch-channel-modal-form"), 418, 198, func() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 							ui.Text(t("群聊名称", "Group name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-							nameInput := ui.TextInput(bindUI(&st.chModalName)).Placeholder(t("例如：后端研发、主开发群", "e.g. main-dev"))
+							nameInput := panelTextInput(p, bindUI(&st.chModalName)).Placeholder(t("例如：后端研发、主开发群", "e.g. main-dev"))
 							nameInput.AutoFocus()
 							nameInput.OnSubmit(submit)
 							nameInput.Style(s.Width(s.Fill))
 						})
 
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							ui.Text(t("最大自动接力轮次（1–20，防死循环）", "Max auto-relay hops (1–20)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-							ui.TextInput(bindUI(&st.chModalMaxHops)).Placeholder(t("1–20（默认 6）", "1–20 (default 6)")).OnSubmit(submit).Style(s.Width(s.Fill))
+							ui.Text(t("所属项目分组", "Project group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+								panelTextInput(p, bindUI(&st.chModalProject)).Placeholder(t("例如：CodeBay-GO", "e.g. CodeBay-GO")).OnSubmit(submit).Style(s.Grow(1), s.MinWidth(0))
+								if len(a.activeProjects()) > 0 {
+									btn := a.desktopTopButton("chevron-down", t("选择项目", "Choose project"), false, nil)
+									btn.PopoverMenuButton(func(menu *ui.Menu) {
+										seen := map[string]bool{}
+										for _, pr := range a.activeProjects() {
+											name := pr.Name
+											if seen[name] {
+												continue
+											}
+											seen[name] = true
+											menu.Item(name).Checked(st.chModalProject == name).OnClick(func() { st.chModalProject = name })
+										}
+									})
+								}
+							})
 						})
 
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							ui.Text(t("最大自动接力轮次（1–20，防死循环）", "Max auto-relay hops (1–20)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+							panelTextInput(p, bindUI(&st.chModalMaxHops)).Placeholder(t("1–20（默认 6）", "1–20 (default 6)")).OnSubmit(submit).Style(s.Width(s.Fill))
+						})
+
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							title := t("并发写入隔离", "Write isolation")
+							ui.Text(title).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+							label := func(mode channels.IsolationMode) string {
+								switch channels.NormalizeIsolationMode(mode) {
+								case channels.IsolationWorktree:
+									return t("强制 Worktree 隔离", "Always worktree")
+								case channels.IsolationShared:
+									return t("共享目录（不隔离）", "Shared (no lock)")
+								default:
+									return t("自动（冲突建 Worktree）", "Auto (worktree on conflict)")
+								}
+							}
+							watchUI(func() channels.IsolationMode { return st.chModalIsolation }, func(active channels.IsolationMode) {
+								memberOptionButtonWithLabel(p, title, label(active), func(menu *ui.Menu) {
+									for _, mode := range []channels.IsolationMode{channels.IsolationAuto, channels.IsolationWorktree, channels.IsolationShared} {
+										mode := mode
+										menu.Item(label(mode)).Checked(active == mode).OnClick(func() { st.chModalIsolation = mode })
+									}
+								})
+							})
+						})
 						ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 							ui.Text(t("群聊说明与协作约定（可选）", "Group description & instructions (optional)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-							ui.TextArea(bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
-							ui.Text(t("所有成员共用。负责人和接力方式可在群聊设置中调整。", "Shared by all members. Set owners and relay behavior in group settings.")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Width(s.Fill))
+							panelTextArea(p, bindUI(&st.chModalCollab.Instructions)).Placeholder(t("例如：远端负责写代码，本机编译验证；先核实日志，汇报区分事实与推测。", "e.g. Remote edits code, local builds; check logs first and separate facts from hypotheses.")).Style(s.Height(76), s.Width(s.Fill), s.FontSize(12))
+							ui.Text(t("可以先创建空群，创建后再添加成员及调整协作方式。", "Start with an empty group, then add members and adjust collaboration.")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Width(s.Fill))
 						})
 					})
 					watchUI(func() string { return st.chModalErr }, func(errText string) {
@@ -431,12 +450,12 @@ func (a *App) channelsModalContent() {
 					})
 
 					panelActions().Children(func() {
-						ui.Button(t("取消", "Cancel")).OnClick(func() {
+						dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 							st.chModalOpen = false
 							st.chModalAvatarOpen = false
 							open.Set(false)
 						})
-						panelPrimaryButton(t("创建群聊", "Create group")).OnClick(submit)
+						dialogPrimaryButton(t("创建群聊", "Create group")).OnClick(submit)
 					})
 				})
 			})
@@ -464,12 +483,13 @@ func (a *App) channelsModalContent() {
 			if st.topicModalEditID != "" {
 				title = t("编辑话题", "Edit Topic")
 			}
-			panelForm(460).Children(func() {
-				ui.Text(title).Style(panelTitle(p.Ink))
+			panelForm(450).Children(func() {
+				a.desktopDialogHeader(title, t("关闭", "Close"), func() { open.Set(false) })
 				ui.Text(t("每个话题拥有独立的消息时间线和 Agent 会话上下文，同时复用本群聊的全部共享成员。", "Each topic has its own isolated message timeline and agent sessions while sharing this group's member roster.")).
 					Style(s.FontSize(11), s.TextColor(p.Faint))
 
 				panelFormScroll(a.scrollState("ch-topic-modal-form"), 320, 190, func() {
+					a.desktopTopicGroupChoice(st)
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 						ui.Text(t("话题类型", "Topic type")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 						watchUI(func() channels.TopicKind { return st.topicModalKind }, func(activeKind channels.TopicKind) {
@@ -488,7 +508,7 @@ func (a *App) channelsModalContent() {
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 						ui.Text(t("话题标题", "Title")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-						titleInput := ui.TextInput(bindUI(&st.topicModalTitle)).
+						titleInput := panelTextInput(p, bindUI(&st.topicModalTitle)).
 							Placeholder(t("例如：导出订单支持分批、修复登录超时 504", "e.g. Add batch export, Fix login timeout 504"))
 						titleInput.AutoFocus()
 						titleInput.OnSubmit(submit)
@@ -497,7 +517,7 @@ func (a *App) channelsModalContent() {
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 						ui.Text(t("背景说明（可选，会注入给本话题内所有成员）", "Context / Goal (optional, shared with members in this topic)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-						ui.TextInput(bindUI(&st.topicModalDesc)).Placeholder(t("补充需求背景、复现路径或验收标准…", "Optional background, repro steps, or acceptance criteria…")).OnSubmit(submit).Style(s.Width(s.Fill))
+						panelTextInput(p, bindUI(&st.topicModalDesc)).Placeholder(t("补充需求背景、复现路径或验收标准…", "Optional background, repro steps, or acceptance criteria…")).OnSubmit(submit).Style(s.Width(s.Fill))
 					})
 
 					if st.topicModalEditID != "" {
@@ -515,7 +535,7 @@ func (a *App) channelsModalContent() {
 									mID := mem.ID
 									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 										ui.Text("@"+mem.Label()).Style(s.FontSize(11), s.TextColor(p.Ink), s.Width(96), s.SingleLine(true), s.Ellipsis("…"))
-										inp := ui.TextInput(sig).Placeholder(mem.WorkDir).Style(s.Grow(1), s.MinWidth(0))
+										inp := panelTextInput(p, sig).Placeholder(mem.WorkDir).Style(s.Grow(1), s.MinWidth(0))
 										inp.OnChange(func() {
 											st.topicModalOverrides[mID] = strings.TrimSpace(sig.Peek())
 										})
@@ -533,7 +553,7 @@ func (a *App) channelsModalContent() {
 				})
 
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						st.topicModalOpen = false
 						open.Set(false)
 					})
@@ -541,7 +561,7 @@ func (a *App) channelsModalContent() {
 					if st.topicModalEditID != "" {
 						saveLabel = t("保存", "Save")
 					}
-					panelPrimaryButton(saveLabel).OnClick(submit)
+					dialogPrimaryButton(saveLabel).OnClick(submit)
 				})
 			})
 		})
@@ -575,18 +595,29 @@ func (a *App) channelsModalContent() {
 
 	// 4. Delete channel confirmation modal.
 	if st.confirmDeleteID != "" {
+		id, name, dm := st.confirmDeleteID, st.confirmDeleteName, st.confirmDeleteDM
 		open := ui.NewSignal(true)
 		panelDialog(open, func(panel ui.Element) {
 			panelForm(380).Children(func() {
-				ui.Text(t("删除群聊", "Delete group")).Style(panelTitle(p.Ink))
-				ui.Textf(t("确认删除群聊「#%s」？该群聊下的全部话题、成员配置与聊天记录将被清除，但不会影响项目文件。", "Delete group \"#%s\"? All topics, member roster, and message history will be removed; project files stay untouched."), st.confirmDeleteName).Style(s.FontSize(12), s.TextColor(p.Muted))
+				if dm {
+					a.desktopDialogHeader(t("删除私聊", "Delete DM"), t("关闭", "Close"), func() { open.Set(false) })
+					ui.Textf(t("确认删除与「%s」的私聊？将清除这条私聊的记录和会话配置，保留机器人档案和项目文件。", "Delete the direct message with %s? This removes its history and session settings. The bot profile and project files are kept."), name).Style(s.FontSize(12), s.TextColor(p.Muted))
+				} else {
+					a.desktopDialogHeader(t("删除群聊", "Delete group"), t("关闭", "Close"), func() { open.Set(false) })
+					ui.Textf(t("确认删除群聊「#%s」？该群聊下的全部话题、成员配置与聊天记录将被清除，但不会影响项目文件。", "Delete group \"#%s\"? All topics, member roster, and message history will be removed; project files stay untouched."), name).Style(s.FontSize(12), s.TextColor(p.Muted))
+				}
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
-						st.confirmDeleteID = ""
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
+						if st.confirmDeleteID == id {
+							st.confirmDeleteID = ""
+						}
 						open.Set(false)
 					})
 					dangerButton(t("删除", "Delete")).OnClick(func() {
-						id := st.confirmDeleteID
+						if st.confirmDeleteID != id {
+							open.Set(false)
+							return
+						}
 						st.confirmDeleteID = ""
 						open.Set(false)
 						a.deleteChannel(id)
@@ -595,27 +626,32 @@ func (a *App) channelsModalContent() {
 			})
 		})
 		ui.Watch(open.Get, func(shown, _ bool) {
-			if shown {
-				return
+			if !shown && st.confirmDeleteID == id {
+				st.confirmDeleteID = ""
 			}
-			st.confirmDeleteID = ""
 		})
 	}
 
 	// 5. Delete topic confirmation modal.
 	if st.confirmDeleteTopicID != "" {
+		id, title := st.confirmDeleteTopicID, st.confirmDeleteTopicTitle
 		open := ui.NewSignal(true)
 		panelDialog(open, func(panel ui.Element) {
 			panelForm(380).Children(func() {
-				ui.Text(t("删除话题", "Delete Topic")).Style(panelTitle(p.Ink))
-				ui.Textf(t("确认删除话题「%s」？仅清除该话题的聊天记录与会话上下文，群聊成员与其他话题不受影响。", "Delete topic \"%s\"? Only this topic's messages and sessions will be removed; group members and other topics stay untouched."), st.confirmDeleteTopicTitle).Style(s.FontSize(12), s.TextColor(p.Muted))
+				a.desktopDialogHeader(t("删除话题", "Delete Topic"), t("关闭", "Close"), func() { open.Set(false) })
+				ui.Textf(t("确认删除话题「%s」？仅清除该话题的聊天记录与会话上下文，群聊成员与其他话题不受影响。", "Delete topic \"%s\"? Only this topic's messages and sessions will be removed; group members and other topics stay untouched."), title).Style(s.FontSize(12), s.TextColor(p.Muted))
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
-						st.confirmDeleteTopicID = ""
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
+						if st.confirmDeleteTopicID == id {
+							st.confirmDeleteTopicID = ""
+						}
 						open.Set(false)
 					})
 					dangerButton(t("删除", "Delete")).OnClick(func() {
-						id := st.confirmDeleteTopicID
+						if st.confirmDeleteTopicID != id {
+							open.Set(false)
+							return
+						}
 						st.confirmDeleteTopicID = ""
 						open.Set(false)
 						a.deleteTopic(id)
@@ -624,10 +660,9 @@ func (a *App) channelsModalContent() {
 			})
 		})
 		ui.Watch(open.Get, func(shown, _ bool) {
-			if shown {
-				return
+			if !shown && st.confirmDeleteTopicID == id {
+				st.confirmDeleteTopicID = ""
 			}
-			st.confirmDeleteTopicID = ""
 		})
 	}
 
@@ -709,6 +744,10 @@ func (a *App) commitTopicModal() bool {
 		return false
 	}
 	if st.topicModalEditID == "" {
+		if ch, ok := a.channelGW().RenderChannel(st.topicModalChannelID); !ok || ch.IsDM() {
+			st.topicModalErr = t("请选择所属群聊。", "Choose a group for this topic.")
+			return false
+		}
 		created, err := a.channelGW().CreateTopic(channels.Topic{
 			ChannelID:   st.topicModalChannelID,
 			Title:       title,

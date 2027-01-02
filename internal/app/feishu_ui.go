@@ -93,14 +93,8 @@ func (a *App) settingsFeishuPage() {
 			})
 			a.settingsRow(t("操作", "Actions"), t("保存后立即生效，关闭设置窗口不影响机器人运行", "Applies immediately; closing Settings leaves the bot running"), func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-					a.settingsSmallButton(t("保存连接", "Save"), "primary").OnClick(func() {
-						a.feishuCall("save", map[string]any{
-							"app":     strings.TrimSpace(f.draftApp),
-							"secret":  strings.TrimSpace(f.draftSecret),
-							"enabled": f.draftEnabled,
-						}, t("飞书连接配置已保存", "Feishu connection saved"), func(json.RawMessage) {
-							f.draftSecret = ""
-						})
+					a.settingsSmallButton(t("扫码创建机器人", "Create by QR"), "plain").OnClick(func() {
+						a.feishuBeginQR()
 					})
 					a.settingsSmallButton(t("测试连接", "Test"), "plain").OnClick(func() {
 						a.feishuCall("test", map[string]any{
@@ -109,8 +103,14 @@ func (a *App) settingsFeishuPage() {
 							"enabled": f.draftEnabled,
 						}, t("机器人凭据有效", "Valid bot credentials"), nil)
 					})
-					a.settingsSmallButton(t("扫码创建机器人", "Create by QR"), "plain").OnClick(func() {
-						a.feishuBeginQR()
+					a.settingsSmallButton(t("保存连接", "Save"), "primary").OnClick(func() {
+						a.feishuCall("save", map[string]any{
+							"app":     strings.TrimSpace(f.draftApp),
+							"secret":  strings.TrimSpace(f.draftSecret),
+							"enabled": f.draftEnabled,
+						}, t("飞书连接配置已保存", "Feishu connection saved"), func(json.RawMessage) {
+							f.draftSecret = ""
+						})
 					})
 				})
 			})
@@ -485,6 +485,7 @@ func (a *App) feishuTopicModal() {
 		panelDialog(open, func(panel ui.Element) {
 			cid, tid := key.cid, key.tid
 			panelForm(480).Children(func() {
+				a.desktopDialogHeader(t("飞书同步", "Feishu sync"), t("关闭飞书同步", "Close Feishu sync"), func() { open.Set(false) })
 				type statusKey struct {
 					chTitle, topTitle            string
 					bound                        bool
@@ -535,10 +536,7 @@ func (a *App) feishuTopicModal() {
 							statusLabel, statusTone = t("已同步", "Synced"), "green"
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								ui.Text(t("飞书同步", "Feishu sync")).Style(panelTitle(p.Ink))
-								ui.Text("["+st.chTitle+"] "+st.topTitle).Style(s.FontSize(12), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
-							})
+							ui.Text("["+st.chTitle+"] "+st.topTitle).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
 							a.settingsPill(statusLabel, statusTone)
 						})
 						if st.lastError != "" {
@@ -552,7 +550,8 @@ func (a *App) feishuTopicModal() {
 								"This channel is not linked to a Feishu chat yet. Link it in Channel settings → Feishu sync first.")).
 								Style(s.FontSize(12), s.TextColor(p.Muted), s.MaxLines(3))
 							panelActions().Children(func() {
-								a.settingsSmallButton(t("前往群聊设置", "Open group settings"), "primary").OnClick(func() {
+								dialogSecondaryButton(p, t("关闭", "Close")).OnClick(a.closeFeishuTopicModal)
+								dialogPrimaryButton(t("前往群聊设置", "Open group settings")).OnClick(func() {
 									a.closeFeishuTopicModal()
 									a.selectTopic(cid, tid)
 									if ch, ok := a.activeChannel(); ok && ch.ID == cid {
@@ -563,58 +562,57 @@ func (a *App) feishuTopicModal() {
 										}
 									}
 								})
-								a.settingsSmallButton(t("关闭", "Close"), "plain").OnClick(a.closeFeishuTopicModal)
 							})
 							return
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 							if st.hasLink && !st.detached {
-								a.settingsSmallButton(t("打开飞书会话", "Open chat"), "plain").OnClick(func() {
+								dialogSecondaryButton(p, t("打开飞书会话", "Open chat")).Style(panelPlainStyle(p)).OnClick(func() {
 									a.openExternal(a.feishuBoundChatURL(st.chat))
 								})
 								if st.paused {
-									a.settingsSmallButton(t("恢复同步", "Resume"), "primary").OnClick(func() {
+									dialogSecondaryButton(p, t("恢复同步", "Resume")).Style(panelPlainStyle(p)).OnClick(func() {
 										a.feishuCall("resume", map[string]any{"cid": cid, "tid": tid}, t("已恢复同步", "Sync resumed"), nil)
 									})
 								} else {
-									a.settingsSmallButton(t("暂停同步", "Pause"), "plain").OnClick(func() {
+									dialogSecondaryButton(p, t("暂停同步", "Pause")).Style(panelPlainStyle(p)).OnClick(func() {
 										a.feishuCall("pause", map[string]any{"cid": cid, "tid": tid}, t("已暂停同步", "Sync paused"), nil)
 									})
 								}
 								if st.confirmRebind == tid {
-									a.settingsSmallButton(t("确认重建", "Confirm recreate"), "primary").OnClick(func() {
+									dialogSecondaryButton(p, t("确认重建", "Confirm recreate")).Style(panelPlainStyle(p)).OnClick(func() {
 										f.confirmRebind = ""
 										a.feishuCall("rebind", map[string]any{"cid": cid, "tid": tid}, t("已重新创建飞书话题", "Thread recreated"), nil)
 									})
-									a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() {
+									dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 										f.confirmRebind = ""
 										a.notifyFeishuUI()
 									})
 								} else {
-									a.settingsSmallButton(t("重新创建话题", "Recreate thread"), "plain").OnClick(func() {
+									dialogSecondaryButton(p, t("重新创建话题", "Recreate thread")).Style(panelPlainStyle(p)).OnClick(func() {
 										f.confirmRebind = tid
 										f.confirmDetach = ""
 										a.notifyFeishuUI()
 									})
 								}
 								if st.confirmDetach == tid {
-									a.settingsSmallButton(t("确认解绑", "Confirm detach"), "danger").OnClick(func() {
+									dangerButton(t("确认解绑", "Confirm detach")).OnClick(func() {
 										f.confirmDetach = ""
 										a.feishuCall("detach", map[string]any{"cid": cid, "tid": tid}, t("已解除话题绑定", "Topic detached"), nil)
 									})
-									a.settingsSmallButton(t("取消", "Cancel"), "ghost").OnClick(func() {
+									dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 										f.confirmDetach = ""
 										a.notifyFeishuUI()
 									})
 								} else {
-									a.settingsSmallButton(t("解除绑定", "Detach"), "danger").OnClick(func() {
+									dialogSecondaryButton(p, t("解除绑定", "Detach")).Style(s.TextColor(p.Red)).OnClick(func() {
 										f.confirmDetach = tid
 										f.confirmRebind = ""
 										a.notifyFeishuUI()
 									})
 								}
 							} else {
-								a.settingsSmallButton(t("立即同步", "Sync now"), "primary").OnClick(func() {
+								dialogPrimaryButton(t("立即同步", "Sync now")).OnClick(func() {
 									a.feishuCall("resume", map[string]any{"cid": cid, "tid": tid}, t("已开始同步", "Sync started"), nil)
 								})
 							}
@@ -661,8 +659,8 @@ func (a *App) feishuTopicModal() {
 							})
 						})
 						if key.override {
-							ui.ScrollView().TrackScroll(a.scrollState("feishu-topic-config:"+cid+":"+tid)).Style(s.Width(s.Fill), s.MaxHeight(260)).Children(func() {
-								ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(8, 10), s.Radius(8), s.Background(p.DrawerWell)).Children(func() {
+							ui.ScrollView().TrackScroll(a.scrollState("feishu-topic-config:"+cid+":"+tid)).Style(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(dialogHeight(260, dialogInsets+250))).Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 10, 0, 0)).Children(func() {
 									ui.Text(t("通知策略", "Notification policy")).Style(s.FontSize(metaFont), s.FontWeight(600), s.TextColor(p.Ink))
 									a.feishuNotifyOptionToggles(&draft.options, true)
 									ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.Hairline))
@@ -678,25 +676,25 @@ func (a *App) feishuTopicModal() {
 							"Thread commands: /stop, /retry, /take @member.")).
 							Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 						panelActions().Children(func() {
+							dialogSecondaryButton(p, t("关闭", "Close")).OnClick(a.closeFeishuTopicModal)
 							if key.override {
-								a.settingsSmallButton(t("恢复继承", "Inherit"), "plain").OnClick(func() {
+								dialogSecondaryButton(p, t("恢复继承", "Inherit")).OnClick(func() {
 									a.feishuCall("inherit", map[string]any{"cid": cid, "tid": tid}, t("已恢复继承群聊配置", "Reset to group settings"), func(json.RawMessage) {
 										delete(f.topicDrafts, tid)
 									})
 								})
-								a.settingsSmallButton(t("保存独立配置", "Save topic"), "primary").OnClick(func() {
+								dialogPrimaryButton(t("保存独立配置", "Save topic")).OnClick(func() {
 									a.feishuCall("topic", map[string]any{"cid": cid, "tid": tid, "options": draft.options}, t("已保存话题独立配置", "Topic override saved"), func(json.RawMessage) {
 										delete(f.topicDrafts, tid)
 									})
 								})
 							} else if key.hasOverride {
-								a.settingsSmallButton(t("恢复继承", "Inherit"), "primary").OnClick(func() {
+								dialogPrimaryButton(t("恢复继承", "Inherit")).OnClick(func() {
 									a.feishuCall("inherit", map[string]any{"cid": cid, "tid": tid}, t("已恢复继承群聊配置", "Reset to group settings"), func(json.RawMessage) {
 										delete(f.topicDrafts, tid)
 									})
 								})
 							}
-							a.settingsSmallButton(t("关闭", "Close"), "plain").OnClick(a.closeFeishuTopicModal)
 						})
 					})
 				})

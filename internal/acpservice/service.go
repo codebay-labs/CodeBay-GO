@@ -1601,7 +1601,7 @@ func (s *Service) onPermission(ctx context.Context, sess *Session, req acp.Permi
 	sess.mu.Unlock()
 
 	if strings.HasPrefix(sess.id, "chan:") {
-		s.emit(protocol.EventChannelInputClosed, map[string]any{"id": sess.id, "request_id": requestID, "channel_attempt": pending.attempt})
+		s.emit(protocol.EventChannelInputClosed, PermissionInputClosed(sess.id, pending.attempt, requestID, req, option))
 	}
 	if nextHead != nil {
 		s.emit(protocol.EventAgentRequest, RequestEvent{ChannelAttempt: sess.currentAttempt(),
@@ -1660,7 +1660,7 @@ func (s *Service) onElicitation(ctx context.Context, sess *Session, req acp.Elic
 	sess.mu.Unlock()
 
 	if strings.HasPrefix(sess.id, "chan:") {
-		s.emit(protocol.EventChannelInputClosed, map[string]any{"id": sess.id, "request_id": requestID, "channel_attempt": pending.attempt})
+		s.emit(protocol.EventChannelInputClosed, ElicitationInputClosed(sess.id, pending.attempt, requestID, req, ans))
 	}
 	if nextHead != nil {
 		s.emit(protocol.EventAgentElicit, ElicitEvent{ChannelAttempt: sess.currentAttempt(),

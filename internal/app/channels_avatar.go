@@ -25,32 +25,67 @@ import (
 //go:embed assets/avatars/people.jpg
 var portraitSheet []byte
 
-// Preset IDs follow the original sheet order. Keep them stable across releases.
-var memberPortraits = sync.OnceValue(func() [16]*ui.Bitmap {
-	var portraits [16]*ui.Bitmap
+// Preset IDs stay stable. Cache both gaze directions once, normalizing
+// portraits 3, 4, 5 and 11 which face left in the original artwork.
+type portraitDirections struct {
+	right, left [16]*ui.Bitmap
+}
+
+var directionalPortraits = sync.OnceValue(func() portraitDirections {
+	var portraits portraitDirections
 	sheet, err := jpeg.Decode(bytes.NewReader(portraitSheet))
 	if err != nil {
 		return portraits
 	}
-	side := sheet.Bounds().Dx() / 4
-	for i := range portraits {
-		x, y := i%4*side, i/4*side
-		tile := image.NewRGBA(image.Rect(0, 0, side-4, side-4))
-		draw.Draw(tile, tile.Bounds(), sheet, image.Pt(x+2, y+2), draw.Src)
-		portraits[i] = ui.NewBitmap(tile)
+	for i := range portraits.right {
+		right, left := portraitTiles(sheet, i)
+		portraits.right[i] = ui.NewBitmap(right)
+		portraits.left[i] = ui.NewBitmap(left)
 	}
 	return portraits
 })
 
-func (st *channelsState) avatarSource(key string) ui.ImageSource {
-	if id, ok := strings.CutPrefix(key, "portrait:"); ok {
-		n, err := strconv.Atoi(id)
-		if err == nil && n >= 1 && n <= 16 {
-			if img := memberPortraits()[n-1]; img != nil {
-				return img
-			}
+func memberPortraits() [16]*ui.Bitmap { return directionalPortraits().right }
+
+func portraitTiles(sheet image.Image, i int) (right, left *image.RGBA) {
+	side := sheet.Bounds().Dx() / 4
+	x, y := i%4*side, i/4*side
+	tile := image.NewRGBA(image.Rect(0, 0, side-4, side-4))
+	draw.Draw(tile, tile.Bounds(), sheet, image.Pt(x+2, y+2), draw.Src)
+	flipped := image.NewRGBA(tile.Bounds())
+	for y := 0; y < tile.Bounds().Dy(); y++ {
+		for x := 0; x < tile.Bounds().Dx(); x++ {
+			flipped.SetRGBA(tile.Bounds().Dx()-1-x, y, tile.RGBAAt(x, y))
 		}
+	}
+	switch i + 1 {
+	case 3, 4, 5, 11:
+		return flipped, tile
+	default:
+		return tile, flipped
+	}
+}
+
+func directionalPortraitSource(key string, faceLeft bool) ui.ImageSource {
+	id, ok := strings.CutPrefix(key, "portrait:")
+	n, err := strconv.Atoi(id)
+	if !ok || err != nil || n < 1 || n > 16 {
 		return nil
+	}
+	directions := directionalPortraits()
+	img := directions.right[n-1]
+	if faceLeft {
+		img = directions.left[n-1]
+	}
+	if img == nil {
+		return nil
+	}
+	return img
+}
+
+func (st *channelsState) avatarSource(key string) ui.ImageSource {
+	if strings.HasPrefix(key, "portrait:") {
+		return directionalPortraitSource(key, false)
 	}
 	data, ok := strings.CutPrefix(key, "photo:")
 	if !ok || st == nil || len(data) > 128<<10 {
@@ -78,29 +113,48 @@ func (st *channelsState) avatarSource(key string) ui.ImageSource {
 	return src
 }
 
+// Uploaded desktop avatars are mapped to the same friendly palette as presets.
+// Keep the mapping deterministic across machines without rewriting synchronized
+// historical records. Explicitly choosing a preset persists its normal ID.
+func desktopPortraitKey(key string) string {
+	if strings.HasPrefix(key, "photo:") {
+		return fmt.Sprintf("portrait:%d", 1+feishuStableHash(key)%16)
+	}
+	return key
+}
+
+func desktopMemberPortraitKey(m channels.Member) string {
+	if key := desktopPortraitKey(m.Avatar); key != "" {
+		return key
+	}
+	seed := m.ID + "|" + m.Label() + "|" + m.AgentKind
+	return fmt.Sprintf("portrait:%d", 1+feishuStableHash(seed)%16)
+}
+
 func (a *App) drawMemberPortrait(key string, size float32) bool {
 	if key == "" {
 		return false
 	}
-	src := a.channels.avatarSource(key)
+	src := a.channels.avatarSource(desktopPortraitKey(key))
 	if src == nil {
 		return false
 	}
-	ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(size), s.Height(size), s.Radius(size*0.28), s.NoShrink(true))
+	ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true))
 	return true
 }
 
 func (a *App) memberMark(m channels.Member, size float32, ink s.Color) {
-	if !a.drawMemberPortrait(m.Avatar, size) {
+	if !a.drawMemberPortrait(desktopMemberPortraitKey(m), size) {
 		AgentMark(m.AgentKind, size, ink)
 	}
 }
 
 func (a *App) drawMemberPortraitCircle(key string, size float32) bool {
-	if key == "" {
-		return false
-	}
-	src := a.channels.avatarSource(key)
+	return a.drawDirectionalPortrait(key, size, false)
+}
+
+func (a *App) drawDirectionalPortrait(key string, size float32, faceLeft bool) bool {
+	src := directionalPortraitSource(desktopPortraitKey(key), faceLeft)
 	if src == nil {
 		return false
 	}
@@ -109,7 +163,7 @@ func (a *App) drawMemberPortraitCircle(key string, size float32) bool {
 }
 
 func (a *App) memberCircleMark(m channels.Member, size float32, ink s.Color) {
-	if a.drawMemberPortraitCircle(m.Avatar, size) {
+	if a.drawMemberPortraitCircle(desktopMemberPortraitKey(m), size) {
 		return
 	}
 	p := a.palette
@@ -177,7 +231,7 @@ func (a *App) pickMemberPhoto(st *channelsState) {
 			return
 		}
 		if key != "" {
-			st.memModalAvatar = key
+			st.memModalAvatar = desktopPortraitKey(key)
 			st.memModalErr = ""
 		}
 	})
@@ -209,7 +263,7 @@ func (a *App) memberAvatarPicker(st *channelsState) {
 		a.memberAgentAvatar(st.memModalAvatar, st.memModalAgent, 42, st.memModalEnabled)
 		ui.Box().Style(s.Position(s.Absolute), s.Right(-3), s.Bottom(-2), s.Width(17), s.Height(17), s.Radius(9), s.Background(p.Brand), s.BorderWidth(1), s.BorderColor(p.Surface), s.Align(s.Center), s.Justify(s.Center)).Children(func() { ui.Icon(Chrome("edit-topic")).Style(s.Width(10), s.Height(10), s.TextColor(hex(0xffffff))) })
 	})
-	a.avatarMenu(btn, p, t("成员头像", "Member avatar"), st.memModalAvatar, func(key string) {
+	a.avatarMenu(btn, p, t("成员头像", "Member avatar"), st.memModalAvatar, false, func(key string) {
 		st.avatarRequest++
 		st.avatarLoading = false
 		st.memModalAvatar = key
@@ -217,7 +271,7 @@ func (a *App) memberAvatarPicker(st *channelsState) {
 	}, func() { a.pickMemberPhoto(st) })
 }
 
-func (a *App) avatarMenu(btn ui.Element, _ Palette, title, current string, save func(string), pick func()) {
+func (a *App) avatarMenu(btn ui.Element, _ Palette, title, current string, faceLeft bool, save func(string), pick func()) {
 	open := ui.NewSignal(false)
 	btn.OnClick(func() { open.Set(!open.Peek()) })
 	ui.Popover(btn, open, func(ui.Element) {
@@ -230,11 +284,11 @@ func (a *App) avatarMenu(btn ui.Element, _ Palette, title, current string, save 
 					for c := range 4 {
 						n := r*4 + c + 1
 						id := "portrait:" + strconv.Itoa(n)
-						tile := ui.ButtonBase().Label(fmt.Sprintf(t("头像 %d", "Portrait %d"), n)).Style(s.Width(52), s.Height(52), s.Radius(12), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(pp.SelectedRow)))
-						if current == id {
-							tile.Style(s.BorderWidth(2), s.BorderColor(pp.Brand))
+						tile := ui.ButtonBase().Label(fmt.Sprintf(t("头像 %d", "Portrait %d"), n)).Style(s.Width(52), s.Height(52), s.Radius(26), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(pp.SelectedRow)))
+						if desktopPortraitKey(current) == id {
+							tile.Style(s.BorderWidth(1.5), s.BorderColor(pp.Brand))
 						}
-						tile.Children(func() { a.drawMemberPortrait(id, 44) })
+						tile.Children(func() { a.drawDirectionalPortrait(id, 44, faceLeft) })
 						tile.OnClick(func() { choose(id) })
 					}
 				})
@@ -242,17 +296,17 @@ func (a *App) avatarMenu(btn ui.Element, _ Palette, title, current string, save 
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Button(t("使用默认", "Default")).Style(s.FontSize(11.5)).OnClick(func() { choose("") })
 				ui.Spacer()
-				ui.Button(t("本地图片…", "Choose image…")).Style(s.FontSize(11.5)).OnClick(func() { open.Set(false); pick() })
+				ui.Button(t("从图片选用预设…", "Pick preset from image…")).Style(s.FontSize(11.5)).OnClick(func() { open.Set(false); pick() })
 			})
 		})
 	})
 }
 
-const defaultChannelAvatar = "portrait:14"
+const defaultChannelAvatar = "portrait:12"
 
 func (a *App) myChannelAvatar() string {
 	if key := settingsString(a.settingsValues, "ui", "channelAvatar"); key != "" {
-		return key
+		return desktopPortraitKey(key)
 	}
 	return defaultChannelAvatar
 }
@@ -281,21 +335,21 @@ func (a *App) personalAvatar(settingsPage bool) {
 	}
 	watchUI(a.myChannelAvatar, func(key string) {
 		label := t("更换我的头像", "Change my avatar")
-		btn := ui.ButtonBase().Label(label).Tooltip(label).Style(s.Height(34), s.NoShrink(true), s.Radius(10), s.Align(s.Center), s.Justify(s.Center))
+		btn := ui.ButtonBase().Label(label).Tooltip(label).Style(s.Height(32), s.NoShrink(true), s.Radius(16), s.Align(s.Center), s.Justify(s.Center))
 		if !settingsPage {
-			btn.Style(s.Width(34))
+			btn.Style(s.Width(32))
 		}
 		btn.Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				if !a.drawMemberPortrait(key, 34) {
-					a.drawMemberPortrait(defaultChannelAvatar, 34)
+				if !a.drawDirectionalPortrait(key, 32, true) {
+					a.drawDirectionalPortrait(defaultChannelAvatar, 32, true)
 				}
 				if settingsPage {
 					ui.Text(t("更换…", "Change…")).Style(s.FontSize(12), s.TextColor(p.Brand))
 				}
 			})
 		})
-		a.avatarMenu(btn, p, t("我的头像", "My avatar"), key, a.saveChannelAvatar, func() {
+		a.avatarMenu(btn, p, t("我的头像", "My avatar"), key, true, a.saveChannelAvatar, func() {
 			a.channelAvatarRequest++
 			req := a.channelAvatarRequest
 			a.pickAvatarPhoto(parent, t("选择我的头像", "Choose my avatar"), func(photo string, err error) {
@@ -307,7 +361,7 @@ func (a *App) personalAvatar(settingsPage bool) {
 					return
 				}
 				if photo != "" {
-					a.saveChannelAvatar(photo)
+					a.saveChannelAvatar(desktopPortraitKey(photo))
 				}
 			})
 		})

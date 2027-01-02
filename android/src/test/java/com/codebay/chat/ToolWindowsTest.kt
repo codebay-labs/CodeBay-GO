@@ -9,6 +9,7 @@ import com.codebay.chat.core.MessageDto
 import com.codebay.chat.core.Route
 import com.codebay.chat.core.ToolDto
 import com.codebay.chat.core.ToolWindows
+import com.codebay.chat.core.TurnPresentation
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +28,68 @@ class ToolWindowsTest {
 
     private fun parseMessage(body: String): MessageDto =
         ApiParsing.parseMessagePage(Json.parse("""{"messages":[$body]}""")).messages.single()
+
+    @Test
+    fun legacyProgressUsesPublicPhaseButNeverCommandAndFinalIgnoresProgress() {
+        val legacy = parseMessage("""{"id":42,"status":"running","text":"","tools":[
+            {"name":"tool","phase":"Public phase one","phase_idx":1,"command":"PRIVATE_COMMAND"},
+            {"name":"tool2","phase":"Public phase two","phase_idx":2,"output":"RAW_OUTPUT"},
+            {"name":"question","kind":"channel_question","status":"pending"},
+            {"name":"failed","status":"failed"}
+        ]}""")
+        assertEquals("Public phase two", TurnPresentation.visibleText(legacy))
+        assertEquals(1, TurnPresentation.inputReceipts(legacy).size)
+        assertEquals(1, TurnPresentation.failedTools(legacy).size)
+        assertEquals("Current reply", TurnPresentation.visibleText(legacy.copy(text="Current reply")))
+        assertEquals("Final text", TurnPresentation.visibleText(legacy.copy(status="done", text="Final text", progressText="Old")))
+        assertEquals("", TurnPresentation.visibleText(legacy.copy(status="failed", text="", progressText="Old")))
+        assertEquals("", TurnPresentation.visibleText(legacy.copy(tools=listOf(ToolDto("raw", command="DO NOT SHOW", output="RAW_OUTPUT")))))
+    }
+
+    @Test
+    fun independentReceiptsAndFailureCountSurviveNewestWindowWithoutDuplicate() {
+        val msg = parseMessage("""{
+            "id":42,"status":"done","text":"Final result","tool_count":100,
+            "tools":[
+              {"name":"same receipt","kind":"channel_permission","status":"allow_once"},
+              {"name":"last command","status":"completed"}
+            ],
+            "input_receipts":[
+              {"name":"earlier question","kind":"channel_question","status":"answered","output":"B"},
+              {"name":"same receipt","kind":"channel_permission","status":"allow_once"}
+            ],
+            "input_receipt_count":12,"tool_issue_count":4
+        }""")
+        assertEquals(listOf("earlier question","same receipt"), TurnPresentation.inputReceipts(msg).map { it.name })
+        assertEquals("B", TurnPresentation.inputReceipts(msg).first().output)
+        assertEquals(12, TurnPresentation.inputReceiptCount(msg))
+        assertEquals(4, TurnPresentation.failedToolCount(msg))
+        assertEquals("Final result", TurnPresentation.visibleText(msg))
+        // A positive projected failure count still appears with no tool rows;
+        // an old daemon continues to use the visible real tools instead.
+        val noTools = parseMessage("""{"id":43,"tool_count":40,"input_receipts":[],"input_receipt_count":0,"tool_issue_count":3}""")
+        assertTrue(TurnPresentation.inputReceipts(noTools).isEmpty())
+        assertEquals(3, TurnPresentation.failedToolCount(noTools))
+        val legacy = parseMessage("""{"id":44,"tools":[{"name":"q","kind":"channel_question","status":"answered"},{"name":"failed","status":"error"}]}""")
+        assertEquals(1, TurnPresentation.inputReceiptCount(legacy))
+        assertEquals(1, TurnPresentation.failedToolCount(legacy))
+    }
+
+    @Test
+    fun cachedNameWindowIsNotMistakenForLoadedDetails() {
+        val cached = parseMessage("""{"id":42,"tool_names":["read","terminal"],"tool_count":2}""")
+        assertFalse(cached.toolWindowLoaded)
+        assertEquals(0, ToolWindows.nextLoadCursor(cached))
+        val page = ApiParsing.parseMessageTools(Json.parse("""{"tools":[{"name":"read","status":"completed"},{"name":"terminal","status":"failed","output":"real detail"}],"total":2,"start":0,"has_more":false}"""))
+        val displayed = ToolWindows.applyPage(cached, page, latest=true)
+        assertTrue(displayed.toolWindowLoaded)
+        assertEquals("real detail", displayed.tools.last().output)
+        assertEquals(null, ToolWindows.nextLoadCursor(displayed))
+        val metadata = parseMessage("""{"id":42,"tool_count":3}""")
+        val refreshed = ToolWindows.reconcile(displayed, metadata)
+        assertEquals("real detail", refreshed.tools.last().output)
+        assertEquals(0, ToolWindows.nextLoadCursor(refreshed))
+    }
 
     @Test
     fun legacyMessageWithoutToolCountUsesLoadedTools() {

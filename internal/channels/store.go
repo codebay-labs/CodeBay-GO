@@ -178,6 +178,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := initTopicAutoTitle(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	store := &Store{db: db}
 	if meshEnabled {
 		var workspace string
@@ -964,7 +968,7 @@ func (s *Store) ListChannels() ([]Channel, error) {
 }
 
 // CreateTopic adds a new isolated topic under a channel.
-func (s *Store) CreateTopic(t Topic) (Topic, error) {
+func (s *Store) CreateTopic(t Topic, autoTitle ...bool) (Topic, error) {
 	t.ChannelID = strings.TrimSpace(t.ChannelID)
 	t.Title = strings.TrimSpace(t.Title)
 	t.Description = strings.TrimSpace(t.Description)
@@ -989,7 +993,12 @@ func (s *Store) CreateTopic(t Topic) (Topic, error) {
 	t.CreatedAt = time.UnixMilli(now)
 	t.UpdatedAt = t.CreatedAt
 
-	_, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Topic{}, err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(
 		`INSERT INTO channel_topics(id, channel_id, title, kind, status, is_main, parent_msg_id, description,
 		 done_means, verify_command, verify_remote, verify_workdir, verify_json, isolation_mode, exec_mode, workdir_overrides_json, created_at, updated_at)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1000,11 +1009,19 @@ func (s *Store) CreateTopic(t Topic) (Topic, error) {
 	if err != nil {
 		return Topic{}, fmt.Errorf("channels: insert topic: %w", err)
 	}
+	if len(autoTitle) > 0 {
+		if err = setTopicAutoTitle(tx, t.ID, t.Title, autoTitle[0]); err != nil {
+			return Topic{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return Topic{}, err
+	}
 	return t, nil
 }
 
 // UpdateTopic updates a topic's title, kind, status, and description.
-func (s *Store) UpdateTopic(t Topic) (Topic, error) {
+func (s *Store) UpdateTopic(t Topic, autoTitle ...bool) (Topic, error) {
 	t.Title = strings.TrimSpace(t.Title)
 	t.Description = strings.TrimSpace(t.Description)
 	if t.ID == "" || t.Title == "" {
@@ -1019,7 +1036,12 @@ func (s *Store) UpdateTopic(t Topic) (Topic, error) {
 		t.ExecMode = ""
 	}
 	now := time.Now().UnixMilli()
-	res, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Topic{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(
 		`UPDATE channel_topics SET title=?, kind=?, status=?, is_main=?, parent_msg_id=?, description=?,
 		 done_means=?, verify_command=?, verify_remote=?, verify_workdir=?, isolation_mode=?, exec_mode=?, workdir_overrides_json=?, updated_at=? WHERE id=?`,
 		t.Title, string(t.Kind), string(t.Status), boolInt(t.IsMain), t.ParentMsgID, t.Description,
@@ -1031,6 +1053,14 @@ func (s *Store) UpdateTopic(t Topic) (Topic, error) {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Topic{}, ErrNotFound
+	}
+	if len(autoTitle) > 0 {
+		if err = setTopicAutoTitle(tx, t.ID, t.Title, autoTitle[0]); err != nil {
+			return Topic{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return Topic{}, err
 	}
 	return s.GetTopic(t.ID)
 }
@@ -2270,6 +2300,9 @@ func (s *Store) ClearTopicMessages(topicID string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM channel_topic_member_state WHERE topic_id=?`, topicID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM channel_topic_auto_title WHERE topic_id=? AND generation<>''", topicID); err != nil {
 		return err
 	}
 	return tx.Commit()

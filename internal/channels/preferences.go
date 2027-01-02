@@ -139,7 +139,7 @@ func (c Channel) RelayMode(topicMode string) string {
 }
 
 func (c Channel) SupportsDuty(m Member, role RoleKind) bool {
-	if !m.Enabled {
+	if !m.Enabled || c.IsCoordinator(m) {
 		return false
 	}
 	switch role {
@@ -317,7 +317,7 @@ func (c Channel) RouteTask(route TaskRoute) (Member, bool) {
 	best := 0
 	var tied []Member
 	for _, m := range c.Members {
-		if !m.Enabled || builtin && !c.SupportsDuty(m, role) {
+		if !m.Enabled || c.IsCoordinator(m) || builtin && !c.SupportsDuty(m, role) {
 			continue
 		}
 		if route.MemberID != "" && route.MemberID == m.ID {

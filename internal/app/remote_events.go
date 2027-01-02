@@ -248,6 +248,12 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 		var m protocol.MeshHostState
 		if json.Unmarshal(ev.Payload, &m) == nil && m.Host != "" && !a.machineUnavailable(m.Host) {
 			a.setMeshState(m.Host, m.State)
+			switch m.State {
+			case "ready", "service_unconfirmed":
+				a.connectionNotice(m.Host, false)
+			case "conflict", "failed":
+				a.connectionNotice(m.Host, true)
+			}
 			a.invalidateMainWindow()
 		}
 		return true
@@ -259,7 +265,13 @@ func (a *App) applyHostEvent(ev protocol.Event) bool {
 		if a.machineUnavailable(s.Host) && !s.Disabled && s.Known {
 			return true
 		}
-		a.applyHostStatus(s.Host, s)
+		if a.applyHostStatus(s.Host, s) && !s.Disabled {
+			if s.State == protocol.HostStateFailed && !s.Auth.Declined {
+				a.connectionNotice(s.Host, true)
+			} else if s.Connected && !a.meshRequested(s.Host) {
+				a.connectionNotice(s.Host, false)
+			}
+		}
 		a.invalidateMainWindow()
 		return true
 

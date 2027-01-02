@@ -37,6 +37,7 @@ func (f *fakeSnapshotter) Diff(_ context.Context, _, _, fromTree, toTree string)
 
 func TestTurnSnapshotAndEditRerunRevert(t *testing.T) {
 	h, d, c, top, a, _ := team(t)
+	c = workerChannel(t, h, c)
 	ctx := context.Background()
 	snapper := &fakeSnapshotter{}
 	h.SetSnapshotter(snapper)
@@ -47,7 +48,7 @@ func TestTurnSnapshotAndEditRerunRevert(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	userMsg, err := h.SendUserMessage(ctx, c.ID, top.ID, "修改文件")
+	userMsg, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "修改文件", []string{a.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestTurnSnapshotAndEditRerunRevert(t *testing.T) {
 		TopicID:          top.ID,
 		MessageID:        userMsg.ID,
 		Original:         userMsg.Text,
-		Text:             "改用另一种方案",
+		Text:             "@" + a.Handle + " 改用另一种方案",
 		ConfirmedThrough: last,
 		RevertWorkspace:  true,
 	}); err != nil {

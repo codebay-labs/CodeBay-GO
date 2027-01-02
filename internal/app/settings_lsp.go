@@ -424,7 +424,7 @@ func (a *App) settingsLSPList(groups []lsp.LanguageGroup, servers []lspServerSet
 	p := a.settingsPalette()
 	enabled := settingsBool(a.settingsValues, true, "editor", "lsp")
 	ui.Column().Style(s.Width(settingsLSPListWidth), s.NoShrink(true), s.Gap(10)).Children(func() {
-		panelCard(ui.Column(), p).Style(s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+		panelCard(ui.Column(), p).Style(s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip), s.Radius(9)).Children(func() {
 			panelSearchRow(p, func() {
 				ui.TextInputBase(bindUI(query)).Placeholder(t("搜索语言或服务器", "Search languages or servers")).Style(s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(p.Ink))
 			}).Style(s.Margin(8))
@@ -497,14 +497,14 @@ func (a *App) settingsLSPList(groups []lsp.LanguageGroup, servers []lspServerSet
 func (a *App) settingsLSPListLanguageRow(group lsp.LanguageGroup, enabled bool, writeErr *string) {
 	p := a.settingsPalette()
 	selected := a.lspSelected == "lang:"+group.Key
-	row := ui.Row().Style(s.Padding(6, 0, 6, 0), s.PaddingStart(8), s.PaddingEnd(8), s.Radius(8), s.Gap(8), s.Align(s.Center))
+	row := ui.Row().Style(s.Padding(9, 0, 9, 0), s.PaddingStart(9), s.PaddingEnd(9), s.Radius(8), s.Gap(8), s.Align(s.Center))
 	row.Style(panelRowState(p, selected))
 	settings := lsp.SettingsForLanguage(group.Key)
 	badge, tone := a.lspLanguageBadge(group, settings, enabled)
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-			ui.Text(group.Name).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(group.Name)
-			ui.Text(strings.Join(group.Extensions, " ")).Style(s.FontSize(10.5), s.TextColor(p.Faint), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(group.Name).Style(s.FontSize(13), s.FontWeight(550), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(group.Name)
+			ui.Text(lspListSubtitle(group, settings)).Style(s.FontSize(11), s.TextColor(p.Faint), s.SingleLine(true), s.Ellipsis("…"))
 		})
 		a.settingsPill(badge, tone)
 	})
@@ -515,6 +515,13 @@ func (a *App) settingsLSPListLanguageRow(group lsp.LanguageGroup, enabled bool, 
 			*writeErr = ""
 		}
 	})
+}
+
+func lspListSubtitle(group lsp.LanguageGroup, settings lsp.LanguageSettings) string {
+	if spec := group.Server(settings.Server); spec != nil {
+		return spec.Name + " · " + strings.Join(group.Extensions, " ")
+	}
+	return strings.Join(group.Extensions, " ")
 }
 
 // lspLanguageBadge says whether a language has a server installed, is missing
@@ -537,7 +544,7 @@ func (a *App) lspLanguageBadge(group lsp.LanguageGroup, settings lsp.LanguageSet
 func (a *App) settingsLSPListServerRow(server lspServerSetting, writeErr *string) {
 	p := a.settingsPalette()
 	selected := a.lspSelected == "server:"+server.ID
-	row := ui.Row().Style(s.Padding(6, 0, 6, 0), s.PaddingStart(8), s.PaddingEnd(8), s.Radius(8), s.Gap(8), s.Align(s.Center))
+	row := ui.Row().Style(s.Padding(9, 0, 9, 0), s.PaddingStart(9), s.PaddingEnd(9), s.Radius(8), s.Gap(8), s.Align(s.Center))
 	row.Style(panelRowState(p, selected))
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {

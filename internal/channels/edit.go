@@ -277,11 +277,13 @@ func (h *Hub) rewindTopic(ch Channel, msg Message, edit EditRequest) error {
 	if _, err = tx.Exec("UPDATE channel_topics SET next_hint='',verify_json=?,status=?,updated_at=? WHERE id=?", verification, TopicOpen, now, topic); err != nil {
 		return err
 	}
+	if _, err := tx.Exec("DELETE FROM channel_topic_auto_title WHERE topic_id=? AND generation<>''", topic); err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
 	delete(h.paused, topic)
-	delete(h.autoTitles, topic)
 	for _, m := range ch.Members {
 		key := SessionKey(ch.ID, topic, m.ID)
 		live := h.live[key]

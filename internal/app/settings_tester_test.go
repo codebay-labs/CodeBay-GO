@@ -149,100 +149,59 @@ func TestSettingsLiveAppearance(t *testing.T) {
 	}
 }
 
-func TestSettingsChannelIcons(tst *testing.T) {
-	settingsTestHome(tst)
-	state := New()
-	st := ui.NewTester(state.settingsWindowView, 720, 640)
-	st.Frame()
-	if state.channelIcon().id != "A1" || len(channelIcons) != 4 {
-		tst.Fatal("expected four variants with A1 selected")
+// Settings now scroll the same full-width form as Soft9. Bring a real
+// visible control into the content viewport before clicking it.
+func scrollSettingsControl(tst *testing.T, tt *ui.Tester, label string, height float32) {
+	tst.Helper()
+	for i := 0; i < 5; i++ {
+		r, ok := tt.Find(label)
+		if !ok {
+			tst.Fatalf("settings control %q missing", label)
+		}
+		y := r.Y + r.H/2
+		if y >= 70 && y <= height-28 {
+			return
+		}
+		tt.Scroll(ui.Point{X: 500, Y: height - 80}, 0, y-height*.6)
+		tt.Frame()
 	}
-	for _, icon := range channelIcons {
-		label := t(icon.zh, icon.en)
-		if icon.svg() == nil || icon.svg() == Chrome("channels") || !st.HasText(label) || st.HasText(icon.id) {
-			tst.Fatalf("unexpected preview for %s: texts=%v", icon.id, st.Texts())
-		}
-		if err := st.Click(label); err != nil {
-			tst.Fatal(err)
-		}
-		st.Frame()
-		if state.channelIcon().id != icon.id || !st.HasText(label) {
-			tst.Fatalf("selection %s not applied: %v", icon.id, st.Texts())
-		}
-	}
-	reopened := New()
-	reopened.settingsLoadOnce()
-	if reopened.channelIcon().id != "A5" {
-		tst.Fatal("channel icon selection did not persist")
-	}
-	for _, invalid := range []string{"A2", "unknown"} {
-		reopened.settingsValues["channelIcon"] = invalid
-		if reopened.channelIcon().id != "A1" {
-			tst.Fatalf("selection %q should fall back to A1", invalid)
-		}
+	if r, ok := tt.Find(label); !ok || r.Y+r.H/2 < 53 || r.Y+r.H/2 > height-12 {
+		tst.Fatalf("settings control %q unreachable: %+v", label, r)
 	}
 }
 
-func TestSettingsTrayIcons(tst *testing.T) {
+func TestSettingsRetiredIconSelectors(tst *testing.T) {
 	settingsTestHome(tst)
 	state := New()
-	st := ui.NewTester(state.settingsWindowView, 720, 640)
+	state.setSettingsValues(map[string]any{"channelIcon": "A5", "trayIcon": "wave"})
+	st := ui.NewTester(state.settingsWindowView, 900, 840)
 	st.Frame()
-	if state.trayIcon().id != "outline" || len(trayIconStyles) != 2 {
-		tst.Fatal("expected two variants with outline selected")
-	}
-	for _, icon := range trayIconStyles {
-		if icon.svg() == nil || len(icon.pngBytes()) == 0 {
-			tst.Fatalf("missing assets for %s", icon.id)
-		}
-		label := t(icon.zh, icon.en)
-		if !st.HasText(label) {
-			tst.Fatalf("missing preview for %s", icon.id)
-		}
-		if err := st.Click(label); err != nil {
-			tst.Fatal(err)
-		}
-		st.Frame()
-		if state.trayIcon().id != icon.id {
-			tst.Fatalf("selection %s not applied: got %s", icon.id, state.trayIcon().id)
+	for _, label := range []string{
+		t("群聊图标", "Group icon"), t("状态栏图标", "Menu bar icon"),
+		t("海湾蓝", "Bay Blue"), t("薄荷青", "Lagoon"), t("玫瑰紫", "Orchid"),
+		t("日落橙", "Sunset"), t("线框三点", "Outline"), t("双阶海浪", "Wave"),
+	} {
+		if st.HasText(label) {
+			tst.Fatalf("retired icon selector is still present: %s", label)
 		}
 	}
-	reopened := New()
-	reopened.settingsLoadOnce()
-	if reopened.trayIcon().id != "wave" {
-		tst.Fatal("tray icon selection did not persist")
-	}
-	for _, invalid := range []string{"bay", "unknown"} {
-		reopened.settingsValues["trayIcon"] = invalid
-		if reopened.trayIcon().id != "outline" {
-			tst.Fatalf("selection %q should fall back to outline", invalid)
-		}
+	if state.settingsValues["channelIcon"] != "A5" || state.settingsValues["trayIcon"] != "wave" {
+		tst.Fatal("opening Settings should not rewrite existing saved icon preferences")
 	}
 }
 
-func TestSettingsChannelFooterStyle(tst *testing.T) {
+func TestSettingsChannelFooterStyleRemoved(tst *testing.T) {
 	settingsTestHome(tst)
 	state := New()
-	st := ui.NewTester(state.settingsWindowView, 720, 760)
-	st.Frame()
-	if state.channelFooterStyle() != channelFooterStyleMinimal {
-		tst.Fatalf("expected default minimal style, got %q", state.channelFooterStyle())
-	}
-	if err := st.Click(t("产物芯片 + 悬停操作", "Deliverables + hover bar")); err != nil {
-		tst.Fatalf("click deliverables option: %v; texts=%v", err, st.Texts())
-	}
-	st.Frame()
-	if state.channelFooterStyle() != channelFooterStyleDeliverables {
-		tst.Fatalf("selection not applied: got %q", state.channelFooterStyle())
-	}
-	reopened := New()
-	reopened.settingsLoadOnce()
-	if reopened.channelFooterStyle() != channelFooterStyleDeliverables {
-		tst.Fatalf("footer style did not persist: got %q", reopened.channelFooterStyle())
-	}
-	reopened.settingsValues["channelFooterStyle"] = "unknown"
-	if reopened.channelFooterStyle() != channelFooterStyleMinimal {
-		tst.Fatalf("invalid selection should fall back to minimal, got %q", reopened.channelFooterStyle())
+	st := ui.NewTester(state.settingsWindowView, 980, 760)
+	for _, key := range []string{"general", "chat"} {
+		state.navigateSettingsPage(settingsPageIndex(key))
+		st.Frame()
+		for _, label := range []string{t("极简底栏", "Minimal footer"), t("产物芯片 + 悬停操作", "Deliverables + hover bar"), t("消息底栏样式", "Message footer style")} {
+			if st.HasText(label) {
+				tst.Fatalf("retired style %q visible on %s", label, key)
+			}
+		}
 	}
 }
 
@@ -256,5 +215,84 @@ func TestSettingsWindowCmdWClosesSettings(tst *testing.T) {
 	st.Frame()
 	if state.settingsOpen {
 		tst.Fatal("expected Cmd+W to close settings window")
+	}
+}
+
+// TestSettingsSoft9NavigationVisual uses only the isolated settings store and
+// actual window routes. The prototype's groups and search must remain real.
+func TestSettingsSoft9NavigationVisual(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		if dark {
+			name = "dark"
+		}
+		tst.Run(name, func(tst *testing.T) {
+			settingsTestHome(tst)
+			a := New()
+			a.settingsLoadOnce()
+			a.settingsOpen = true
+			if dark {
+				a.appearance = "dark"
+				a.palette = Dark()
+				a.settingsValues["appearance"] = "dark"
+			} else {
+				a.appearance = "light"
+				a.palette = Light()
+				a.settingsValues["appearance"] = "light"
+			}
+			tt := ui.NewTester(a.settingsWindowView, 980, 720)
+			tt.SetDark(dark)
+			tt.Frame()
+			for _, want := range []string{"工作空间", "偏好设置", "运行记录", "后台服务", "手机配对", "订阅与额度", "通用与外观", "通知与提醒", "项目与 Git", "后台任务与日志", "通知中心", "启动与工作区", "使用习惯", "亮 / 暗色会同时切换窗口、三栏与终端配色。"} {
+				if !tt.HasText(want) {
+					tst.Fatalf("missing %q in %v", want, tt.Texts())
+				}
+			}
+			captureSoft9ReviewTest(tst, tt, "round19-general-"+name)
+			if err := tt.Click(t("聊天与协作", "Chat & Collaboration")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if a.settingsPage != settingsPageIndex("chat") || !tt.HasText(t("实时预览", "Live preview")) {
+				tst.Fatal("chat page routing lost")
+			}
+			captureSoft9ReviewTest(tst, tt, "round19-chat-"+name)
+			var query *ui.AccessInfo
+			for _, access := range tt.AccessAll() {
+				if access.Role == ui.RoleTextField && access.Placeholder == t("搜索设置", "Search settings") {
+					current := access
+					query = &current
+					break
+				}
+			}
+			if query == nil {
+				tst.Fatalf("search field missing: %v", tt.AccessAll())
+			}
+			tt.ClickAt(ui.Point{X: query.Bounds.X + query.Bounds.W/2, Y: query.Bounds.Y + query.Bounds.H/2})
+			tt.Type("通知")
+			tt.Frame()
+			if tt.HasText("后台服务") || !tt.HasText("通知与提醒") || !tt.HasText("通知中心") {
+				tst.Fatalf("sidebar filter lost: %v", tt.Texts())
+			}
+			if err := tt.Click(t("通知", "Notifications")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if a.settingsPage != settingsPageIndex("notifications") || a.settingsSearch != "" || !tt.HasText(t("提醒方式", "Reminder methods")) {
+				tst.Fatal("notification route or filter reset failed")
+			}
+			captureSoft9ReviewTest(tst, tt, "round19-notifications-"+name)
+			tt.Resize(760, 620)
+			tt.Frame()
+			tt.Frame()
+			captureSoft9ReviewTest(tst, tt, "round19-notifications-narrow-"+name)
+			if err := tt.Click(t("关闭设置", "Close settings")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if a.settingsOpen {
+				tst.Fatal("header close did not dismiss settings")
+			}
+		})
 	}
 }

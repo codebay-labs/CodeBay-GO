@@ -112,6 +112,13 @@ data class MessageDto(
     val editable: Boolean = false,
     val retryable: Boolean = false,
     val deletable: Boolean = false,
+    val progressText: String = "",
+    // Cached rows may carry names and a total without actual tool details.
+    val toolWindowLoaded: Boolean = tools.isNotEmpty(),
+    // Optional independent receipt/error projection; null means old daemon.
+    val inputReceipts: List<ToolDto>? = null,
+    val inputReceiptCount: Int? = null,
+    val toolIssueCount: Int? = null,
 )
 
 data class MessagePageDto(

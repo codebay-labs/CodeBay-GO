@@ -131,3 +131,40 @@ func TestImagePreviewFitsInsidePanelAndWindow(t *testing.T) {
 }
 
 func tLabel(zh, en string) string { return t(zh, en) }
+
+// The checkpoint viewer keeps its specialist diff content while using the
+// same desktop title/close band as other dialogs, independently of window size.
+func TestAgentTurnDiffDialogFamily(tst *testing.T) {
+	for _, dark := range []bool{false, true} {
+		tst.Run(themeLabel(dark), func(tst *testing.T) {
+			settingsTestHome(tst)
+			a := New()
+			a.palette = PaletteFor("", dark)
+			tab := &Tab{ID: "fixture-turn", agentTurnDiffOpen: true, agentTurnDiffTitle: "Example change",
+				agentTurnDiffPatch: "diff --git a/example.go b/example.go\n@@ -1 +1 @@\n-old\n+new"}
+			tt := ui.NewTester(func() { a.agentTurnDiffModal(tab) }, 1120, 760)
+			tt.SetDark(dark)
+			check := func(w, h float32) {
+				tst.Helper()
+				tt.Frame()
+				title, ok := tt.Find(tLabel("本轮快照 Diff", "Turn checkpoint diff"))
+				closeR, closeOK := tt.Find(tLabel("关闭", "Close"))
+				_, copyOK := tt.Find(tLabel("复制 Patch", "Copy patch"))
+				if !ok || !closeOK || !copyOK || closeR.Y > title.Y+30 || closeR.X+closeR.W > w-10 || closeR.Y+closeR.H > h-10 ||
+					!tt.HasText("+new") || !tt.HasText("-old") {
+					tst.Fatalf("checkpoint viewer layout or data missing: %v / %v / %v", title, closeR, tt.Texts())
+				}
+			}
+			check(1120, 760)
+			tt.Resize(580, 460)
+			check(580, 460)
+			if err := tt.Click(tLabel("关闭", "Close")); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if tab.agentTurnDiffOpen {
+				tst.Fatal("close did not dismiss checkpoint viewer")
+			}
+		})
+	}
+}

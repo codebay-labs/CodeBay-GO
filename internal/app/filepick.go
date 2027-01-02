@@ -91,7 +91,7 @@ func (a *App) filePickDialogBody() {
 	p := a.palette
 	modalUI(&st.open, func() {
 		ui.Column().Style(s.Width(dialogWidth(420, dialogInsets)), s.Height(dialogHeight(520, dialogInsets)), s.Gap(10)).Children(func() {
-			ui.Text(t("选择远程文件", "Pick remote files")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("选择远程文件", "Pick remote files"), t("关闭", "Close"), func() { st.open = false })
 			ui.Text(st.project.Path).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Ellipsis("…"))
 			data := a.panelsFor(st.project.ID)
 			if data.err != "" {
@@ -102,7 +102,7 @@ func (a *App) filePickDialogBody() {
 				a.fileRows(st.project, data)
 			})
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					st.open = false
 				})
 				n := 0
@@ -111,7 +111,7 @@ func (a *App) filePickDialogBody() {
 						n++
 					}
 				}
-				add := panelPrimaryButton(fmt.Sprintf(t("附加 %d 个文件", "Add %d files"), n)).Disabled(n == 0)
+				add := dialogPrimaryButton(fmt.Sprintf(t("附加 %d 个文件", "Add %d files"), n)).Disabled(n == 0)
 				add.OnClick(func() {
 					if n > 0 {
 						a.filePickAdd()

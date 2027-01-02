@@ -236,7 +236,7 @@ func (a *App) lspInstallDialogView() {
 			if spec != nil {
 				title = fmt.Sprintf(t("安装 %s", "Install %s"), spec.Name)
 			}
-			ui.Text(title).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(title, t("关闭", "Close"), func() { a.lspInstallOpen = false })
 			if spec != nil {
 				ui.Textf(t("当前文件需要 %s，但它还没有安装。", "This file needs %s, but it is not installed."),
 					spec.Name).Style(s.FontSize(12), s.TextColor(p.Muted), s.MaxLines(2))
@@ -266,11 +266,11 @@ func (a *App) lspInstallDialogView() {
 					Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(3))
 			}
 			panelActions().Children(func() {
-				ui.Button(t("稍后", "Later")).OnClick(func() {
+				dialogSecondaryButton(p, t("稍后", "Later")).OnClick(func() {
 					a.lspInstallOpen = false
 				})
 				if len(a.lspInstallCommand) == 0 {
-					panelPrimaryButton(t("复制安装方法", "Copy Instructions")).OnClick(func() {
+					dialogPrimaryButton(t("复制安装方法", "Copy Instructions")).OnClick(func() {
 						c.WriteClipboard(lsp.InstallHint(spec))
 						a.status = t("安装方法已复制。", "The install instructions are on the clipboard.")
 						a.lspInstallOpen = false
@@ -281,7 +281,7 @@ func (a *App) lspInstallDialogView() {
 				if a.lspInstallFailed {
 					label = t("重试", "Retry")
 				}
-				panelPrimaryButton(label).OnClick(func() {
+				dialogPrimaryButton(label).OnClick(func() {
 					a.installLSP()
 				})
 			})

@@ -1,6 +1,9 @@
 package com.codebay.chat
 
 import android.content.SharedPreferences
+import com.codebay.chat.core.ChatHelpers
+import com.codebay.chat.core.TurnPresentation
+import com.codebay.chat.core.ToolWindows
 import com.codebay.chat.core.ChatTransport
 import com.codebay.chat.core.ChatViewModel
 import com.codebay.chat.core.Json
@@ -91,17 +94,22 @@ class MobileUiLogicTest {
         dispatcher.scheduler.runCurrent()
     }
 
-    private fun makeVm(updateHttp: UpdateHttpClient = NoUpdateHttp): ChatViewModel {
+    private fun makeVm(
+        updateHttp: UpdateHttpClient = NoUpdateHttp,
+        prefs: UiEmptyPrefs = UiEmptyPrefs(),
+        messageCall: ((String, Map<String, Any?>) -> String?)? = null,
+    ): ChatViewModel {
         val vm = ChatViewModel(
-            UiEmptyPrefs(),
+            prefs,
             UiStaticSessions(SavedSession(endpoint, token, fp)),
             null,
             null,
             null,
             null,
             updateHttp,
-            ChatTransport { _, action, _ ->
-                when (action) {
+            ChatTransport { _, action, args ->
+                val supplied = messageCall?.invoke(action, args)
+                if (supplied != null) Json.parse(supplied) else when (action) {
                     "inbox" -> Json.parse(inboxJson)
                     "runtime" -> Json.parse(runtimeJson)
                     else -> Json.parse("""{"ok":true}""")
@@ -167,6 +175,66 @@ class MobileUiLogicTest {
         vm.runtimeActions.confirm()
         settle()
         assertEquals(null, vm.state.runtime.confirm)
+    }
+
+    @Test
+    fun actualMessageFlowReplacesNarrationAndLoadsDetailsOnlyWhenRequested() {
+        val prefs = UiEmptyPrefs()
+        var row = """{"id":42,"kind":"member","status":"running","text":"First public update","tool_count":0}"""
+        val toolCalls = mutableListOf<Map<String, Any?>>()
+        val vm = makeVm(prefs = prefs) { action, args ->
+            when (action) {
+                "messages" -> """{"messages":[$row],"has_more":false}"""
+                "tools" -> {
+                    toolCalls += args.toMap()
+                    if (args["before"] == null) """{"tools":[{"name":"second","status":"completed"},{"name":"third","status":"failed"}],"total":3,"start":1,"has_more":true}"""
+                    else """{"tools":[{"name":"first","status":"completed"}],"total":3,"start":0,"has_more":false}"""
+                }
+                else -> null
+            }
+        }
+        vm.openGroup("g1")
+        settle()
+        val key = ChatHelpers.currentChatKey(vm.state)
+        fun latest() = vm.state.pages.getValue(key).list.single { it.id == 42L }
+        fun refresh(next: String) {
+            row = next
+            vm.loadMessages(force = true)
+            settle()
+        }
+        assertEquals(false, vm.state.showExecutionDetails)
+        assertTrue(vm.state.openTools.isEmpty())
+        assertEquals("First public update", TurnPresentation.visibleText(latest()))
+        refresh("""{"id":42,"kind":"member","status":"running","text":"","progress_text":"First public update","tool_count":1}""")
+        assertEquals("First public update", TurnPresentation.visibleText(latest()))
+        refresh("""{"id":42,"kind":"member","status":"running","text":"Second update","progress_text":"First public update","tool_count":2}""")
+        assertEquals("Second update", TurnPresentation.visibleText(latest()))
+        refresh("""{"id":42,"kind":"member","status":"running","text":"","progress_text":"Second update","tool_count":3}""")
+        assertEquals("Second update", TurnPresentation.visibleText(latest()))
+        refresh("""{"id":42,"kind":"member","status":"done","text":"Final result","progress_text":"Second update","tool_count":3}""")
+        assertEquals("Final result", TurnPresentation.visibleText(latest()))
+        assertTrue(toolCalls.isEmpty())
+        val toolKey = "$key:42"
+        vm.toggleTool(toolKey, 42)
+        settle()
+        assertEquals(true, vm.state.openTools[toolKey])
+        assertEquals(1, toolCalls.size)
+        assertEquals(null, toolCalls.single()["before"])
+        assertEquals(listOf(1, 2), latest().tools.map { it.seq })
+        assertEquals(1, ToolWindows.nextLoadCursor(latest()))
+        vm.loadOlderTools(42)
+        settle()
+        assertEquals(1, toolCalls.last()["before"])
+        assertEquals(listOf(0, 1, 2), latest().tools.map { it.seq })
+        assertEquals(null, ToolWindows.nextLoadCursor(latest()))
+        assertEquals(1, TurnPresentation.failedTools(latest()).size)
+        vm.toggleTool(toolKey, 42)
+        settle()
+        assertEquals(false, vm.state.openTools[toolKey])
+        assertEquals(2, toolCalls.size)
+        vm.setShowExecutionDetails(true)
+        assertTrue(vm.state.showExecutionDetails)
+        assertTrue(makeVm(prefs = prefs).state.showExecutionDetails)
     }
 
     private object ManifestUpdateHttp : UpdateHttpClient {

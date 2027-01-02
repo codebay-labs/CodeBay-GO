@@ -13,18 +13,41 @@ import (
 // Keep persisted mode IDs independent of rail order. Agent is the expanded editor pane.
 var railModes = [...]workspace.Mode{workspace.Channels, workspace.Code, workspace.Git, workspace.Projects}
 
-func (a *App) openHome() {
-	if len(a.projectList) == 0 {
-		a.navigate(workspace.Projects)
-		return
+// startupMode keeps the default conversation-first without eagerly loading repositories.
+func startupMode(values map[string]any, saved workspace.Mode, hasProject bool) workspace.Mode {
+	switch settingsString(values, "ui", "startupMode") {
+	case "studio":
+		return workspace.Code
+	case "git":
+		if !hasProject {
+			return workspace.Code
+		}
+		return workspace.Git
+	case "last":
+		if hasProject && saved != workspace.Projects && saved.Valid() {
+			if saved == workspace.Agent {
+				return workspace.Code
+			}
+			return saved
+		}
 	}
+	return workspace.Channels
+}
+
+func (a *App) openHome() {
+	state := a.workspaces[a.activeProject]
 	if a.channels != nil && !a.channels.loaded {
-		state := a.workspaces[a.activeProject]
 		a.channels.activeID = state.ChannelID
 		a.channels.activeTopicID = state.TopicID
 	}
-	a.navigate(workspace.Channels)
-	a.ensureChannelsLoaded()
+	mode := startupMode(a.settingsValues, state.Mode, a.activeProject != "")
+	a.navigate(mode)
+	if mode == workspace.Channels {
+		if settingsString(a.settingsValues, "ui", "startupMode") != "last" {
+			a.dockCollapsed = true
+		}
+		a.ensureChannelsLoaded()
+	}
 }
 
 func (a *App) navigate(mode workspace.Mode) {
@@ -143,10 +166,16 @@ func (a *App) editorAgent() {
 		}
 	})
 	pane.Children(func() {
-		ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 10), s.Gap(4), s.Align(s.Center)).DragWindow().Children(func() {
+		ui.Row().Style(s.Height(lightsRowHeight), s.Padding(0, 10), s.Gap(4), s.Align(s.Center)).DragWindow().Children(func() {
+			watchUI(a.centerChat, func(center bool) {
+				if center {
+					a.desktopRevealControls()
+				}
+			})
+
 			a.toggleButton("list", t("历史会话", "Session history"), a.editorHistory, func() { a.editorHistory = !a.editorHistory }).Tooltip(t("历史会话", "Session history"))
-			ui.ScrollView().TrackScroll(a.scrollState("editor-agent-tabs:"+a.activeProject)).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(topBarHeight)).Children(func() {
-				ui.Row().Style(s.Height(topBarHeight), s.Gap(3), s.Align(s.Center)).Children(func() {
+			ui.ScrollView().TrackScroll(a.scrollState("editor-agent-tabs:"+a.activeProject)).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(lightsRowHeight)).Children(func() {
+				ui.Row().Style(s.Height(lightsRowHeight), s.Gap(3), s.Align(s.Center)).Children(func() {
 					watchUI(func() string {
 						var key strings.Builder
 						for _, tab := range a.editorTabs() {
@@ -218,8 +247,15 @@ func (a *App) editorAgent() {
 }
 
 func (a *App) jumpFromChannel(projectID string, target workspace.Mode) {
+	if pr, ok := a.project(projectID); !ok || a.machineUnavailable(pr.Remote) {
+		a.err = t("关联项目不存在或机器已停用", "Linked project missing or machine disabled")
+		return
+	}
 	origin := a.activeProject
 	a.switchProject(projectID)
+	if a.activeProject != projectID {
+		return
+	}
 	a.navigate(target)
 	a.returnTo = returnAnchor{active: true, mode: workspace.Channels, projectID: origin}
 }

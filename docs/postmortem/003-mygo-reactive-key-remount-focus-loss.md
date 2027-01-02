@@ -27,3 +27,4 @@
 ## 防回归措施
 
 - `TestChannelsMentionMenuKeyboard`、`TestChannelToolbarFitsNarrowPane`、滚动保持测试覆盖关键交互路径。
+- 2027-01-02：机器新增/编辑表单移出项目管理页的后台状态响应式子树，只由弹窗开关挂载；`TestMachineDialogSoft9LayoutAndBack` 通过真实输入、项目列表变化及窄窗布局检查，避免连接进度或目录刷新使机器名称/SSH 目标失焦。

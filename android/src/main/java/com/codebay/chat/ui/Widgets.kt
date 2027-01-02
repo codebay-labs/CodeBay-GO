@@ -129,6 +129,8 @@ import com.codebay.chat.core.Markdown
 import com.codebay.chat.core.MentionLogic
 import com.codebay.chat.core.MemberView
 import com.codebay.chat.core.MessageDto
+import com.codebay.chat.core.TurnPresentation
+import com.codebay.chat.core.ToolWindows
 import com.codebay.chat.core.Overlay
 import com.codebay.chat.core.PageState
 import com.codebay.chat.core.Route
@@ -1186,13 +1188,16 @@ private fun MessageItem(
         }
         return
     }
-    val hasText = message.text.trim().isNotEmpty()
+    val visibleText = TurnPresentation.visibleText(message)
+    val hasText = visibleText.isNotBlank()
+    val running = TurnPresentation.isRunning(message)
     val images = message.images
     val tools = message.tools
     val toolKey = "$chatKey:${message.id}"
-    val opened = state.openTools[toolKey] == true
-    val showBubbleOrStatus = hasText || message.status == "running" || message.status == "failed" ||
+    val opened = state.openTools[toolKey] ?: state.showExecutionDetails
+    val showBubbleOrStatus = hasText || running || message.status == "failed" ||
         message.status == "canceled" || tools.isNotEmpty() || message.toolCount > 0 || images.isNotEmpty() ||
+        TurnPresentation.inputReceiptCount(message) > 0 || TurnPresentation.failedToolCount(message) > 0 ||
         item.thread != null || quoted != null
     if (!showBubbleOrStatus) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1258,48 +1263,50 @@ private fun MessageItem(
                         ),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (tools.isNotEmpty()) {
-                        ToolGroup(
-                            messageId = message.id,
-                            tools = tools,
-                            expanded = opened,
-                            onToggle = { vm.toggleTool(toolKey) },
-                            onCopy = { text, messageText ->
-                                copyText(context, text)
-                                vm.notify(messageText)
-                            },
-                            totalCount = message.toolCount,
-                            loadingOlder = state.loadingTools.contains(toolKey),
-                            onLoadOlder = { vm.loadOlderTools(message.id) },
-                        )
-                    }
                     if (quoted != null) {
                         QuoteCard(quoted.author, quoted.preview, ownBubble = false)
                     }
                     if (images.isNotEmpty()) MessageImages(message.id, images)
                     if (hasText) {
                         MarkdownView(
-                            message.text,
+                            visibleText,
                             ownBubble = false,
                             mentionMembers = mentionMembers,
                             onTargetClick = onTargetClick,
                         )
                     }
-                    if (message.status == "running") {
-                        if (hasText) {
+                    if (running) {
+                        if (message.text.isNotBlank()) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 TypingDots(palette.text3)
                                 AppText(Loc.t("回复中…", "Replying…"), color = palette.text3, size = 11.5.sp)
                             }
                         } else {
-                            ThinkingStatus(tools.isNotEmpty())
+                            ThinkingStatus(tools.isNotEmpty() || message.toolCount > 0)
                         }
                     } else if (message.status == "canceled") {
                         AppText(Loc.t("已中断", "Cancelled"), color = palette.text3, size = 11.5.sp)
                     } else if (message.status == "failed") {
                         AppText(Loc.t("回复失败", "Reply failed"), color = palette.red, size = 11.5.sp)
                     }
-                    if (message.status != "running" && (actionsVisible || message.retryable)) {
+                    MessageEssentialToolStatus(message)
+                    if (tools.isNotEmpty() || message.toolCount > 0) {
+                        ToolGroup(
+                            messageId = message.id,
+                            tools = tools,
+                            expanded = opened,
+                            onToggle = { vm.toggleTool(toolKey, message.id) },
+                            onCopy = { text, messageText ->
+                                copyText(context, text)
+                                vm.notify(messageText)
+                            },
+                            totalCount = message.toolCount,
+                            loadingOlder = state.loadingTools.contains(toolKey),
+                            latestDetailsLoaded = ToolWindows.nextLoadCursor(message) != 0,
+                            onLoadOlder = { vm.loadOlderTools(message.id) },
+                        )
+                    }
+                    if (!running && (actionsVisible || message.retryable)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,

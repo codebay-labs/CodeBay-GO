@@ -2,6 +2,7 @@ package app
 
 import (
 	"image"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -21,16 +22,16 @@ import (
 // production palette derivation so a regression cannot drift both together.
 func groupListGroundBaseline(dark bool) s.Color {
 	if dark {
-		return hex(0x1C1C1F)
+		return hex(0x242424)
 	}
-	return hex(0xF9F9FB)
+	return hex(0xF0F0EE)
 }
 
 func groupMessageGroundBaseline(dark bool) s.Color {
 	if dark {
-		return hex(0x090A0D)
+		return hex(0x191919)
 	}
-	return hex(0xF6F6F7)
+	return hex(0xF8F8F6)
 }
 
 type cardGroundPoint struct {
@@ -190,7 +191,7 @@ func TestWorkspaceCardMatchesGroupChatAcrossPages(tst *testing.T) {
 					{"header", 800, 26},
 					{"message body", 800, 500},
 					{"right dock", 1220, 740},
-					{"footer", 800, 800},
+					{"footer", 800, 816},
 				})
 			})
 
@@ -208,7 +209,7 @@ func TestWorkspaceCardMatchesGroupChatAcrossPages(tst *testing.T) {
 					{"header", 800, 26},
 					{"message body", 800, 500},
 					{"right dock", 1220, 740},
-					{"footer", 800, 800},
+					{"footer", 800, 816},
 				})
 			})
 
@@ -222,7 +223,7 @@ func TestWorkspaceCardMatchesGroupChatAcrossPages(tst *testing.T) {
 					{"header", 800, 26},
 					{"left master", 420, 700},
 					{"right detail", 1200, 700},
-					{"footer", 800, 800},
+					{"footer", 800, 816},
 				})
 			})
 
@@ -248,7 +249,7 @@ func TestWorkspaceCardMatchesGroupChatAcrossPages(tst *testing.T) {
 				check("cron", tt, []cardGroundPoint{
 					{"header", 800, 26},
 					{"body", 450, 700},
-					{"footer", 800, 800},
+					{"footer", 800, 816},
 				})
 			})
 
@@ -259,7 +260,7 @@ func TestWorkspaceCardMatchesGroupChatAcrossPages(tst *testing.T) {
 				check("project-hub", tt, []cardGroundPoint{
 					{"header", 800, 26},
 					{"body", 800, 500},
-					{"footer", 800, 800},
+					{"footer", 800, 816},
 				})
 			})
 
@@ -269,7 +270,7 @@ func TestWorkspaceCardMatchesGroupChatAcrossPages(tst *testing.T) {
 				check("git-workbench", tt, []cardGroundPoint{
 					{"header", 800, 26},
 					{"body", 800, 500},
-					{"footer", 800, 800},
+					{"footer", 800, 816},
 				})
 			})
 		})
@@ -285,7 +286,7 @@ func TestWorkspaceCardGroundSwitchesWithThemeAndPage(tst *testing.T) {
 		{"header", 800, 26},
 		{"message body", 800, 500},
 		{"right dock", 1220, 740},
-		{"footer", 800, 800},
+		{"footer", 800, 816},
 	}
 	assertWorkspaceZone(tst, tt.Image(), "light group left list", groupListGroundBaseline(false), listPoints)
 	assertWorkspaceZone(tst, tt.Image(), "light group main", groupMessageGroundBaseline(false), mainPoints)
@@ -311,7 +312,7 @@ func TestWorkspaceCardGroundSwitchesWithThemeAndPage(tst *testing.T) {
 	projectPoints := []cardGroundPoint{
 		{"project header", 800, 26},
 		{"project body", 800, 500},
-		{"project footer", 800, 800},
+		{"project footer", 800, 816},
 	}
 	assertWorkspaceZone(tst, tt.Image(), "dark project left list", groupListGroundBaseline(true), listPoints)
 	assertWorkspaceZone(tst, tt.Image(), "dark project main", groupMessageGroundBaseline(true), projectPoints)
@@ -323,7 +324,7 @@ func TestWorkspaceCardGroundSwitchesWithThemeAndPage(tst *testing.T) {
 	channelPoints := []cardGroundPoint{
 		{"channel header", 800, 26},
 		{"message body", 800, 500},
-		{"channel footer", 800, 800},
+		{"channel footer", 800, 816},
 	}
 	assertWorkspaceZone(tst, tt.Image(), "dark channel left list", groupListGroundBaseline(true), listPoints)
 	assertWorkspaceZone(tst, tt.Image(), "dark channel main", groupMessageGroundBaseline(true), channelPoints)
@@ -349,7 +350,7 @@ func TestSettingsWindowSplitsListAndContentGrounds(tst *testing.T) {
 			listPoints := []cardGroundPoint{{"nav blank", 110, 500}}
 			mainPoints := []cardGroundPoint{
 				{"top inset", 500, 10},
-				{"content right margin", 1000, 400},
+				{"content right margin", 1048, 400},
 			}
 			assertSettingsSplit(tst, tt, dark, listPoints, mainPoints)
 
@@ -386,7 +387,7 @@ func TestCodingWorkspaceKeepsItsOwnGround(tst *testing.T) {
 			tt := renderWorkspaceTester(tst, a)
 			assertWorkspaceZone(tst, tt.Image(), "group main before code", groupMessageGroundBaseline(dark), []cardGroundPoint{
 				{"message body", 800, 500},
-				{"footer", 800, 800},
+				{"footer", 800, 816},
 			})
 
 			term := a.terminalGround()
@@ -419,7 +420,7 @@ func TestCodingWorkspaceKeepsItsOwnGround(tst *testing.T) {
 			assertWorkspaceZone(tst, tt.Image(), "channels main after code", groupMessageGroundBaseline(dark), []cardGroundPoint{
 				{"message body", 800, 500},
 				{"right dock", 1220, 740},
-				{"footer", 800, 800},
+				{"footer", 800, 816},
 			})
 		})
 	}
@@ -505,7 +506,14 @@ func TestChannelDockDividerAfterOpening(tst *testing.T) {
 				}
 				click(t("切换成员与群聊设置", "Toggle members & settings"))
 				before := a.dockWidth
-				edge := homeDockEdge(before)
+				// Crew is edge-to-edge; the Home workspace is an inset card.
+				// The right dock's one-DIP splitter must sit at the actual slot
+				// edge, not Home's eight-DIP inner margin.
+				edge := float32(1280) - before - 1
+				bounds, ok := tt.Find(t("调整右侧栏宽度", "Resize dock"))
+				if !ok || math.Abs(float64(bounds.X-edge)) > 2 {
+					tst.Fatalf("open splitter bounds=%v, want x=%v", bounds, edge)
+				}
 				if homeLineAt(tt.Image(), int(edge), 400, a.palette.Separator) < 0 {
 					tst.Errorf("missing divider at %v", edge)
 				}

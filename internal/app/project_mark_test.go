@@ -8,8 +8,7 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/projects"
 )
 
-// TestProjectMenuListsLetterMarks opens the switcher's project popover and
-// proves each project wears its initial avatar beside its name.
+// The project picker shows names and machine context in the approved compact design.
 func TestProjectMenuListsLetterMarks(t *testing.T) {
 	state := New()
 	state.palette = Light()
@@ -20,9 +19,9 @@ func TestProjectMenuListsLetterMarks(t *testing.T) {
 	}
 	state.activeProject = "a"
 	state.projectMenuOpen = true
-	tt := ui.NewTester(state.projectSwitchRow, 264, 220)
+	tt := ui.NewTester(state.projectPickerDialog, 760, 560)
 	tt.Frame()
-	for _, want := range []string{"Alpha", "beta", "A", "B"} {
+	for _, want := range []string{"Alpha", "beta", "当前项目", "本地"} {
 		if !tt.HasText(want) {
 			t.Fatalf("project popover missing %q; texts = %v", want, tt.Texts())
 		}

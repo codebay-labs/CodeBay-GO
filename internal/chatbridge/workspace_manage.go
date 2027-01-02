@@ -292,7 +292,7 @@ func resolveLocalVerifyWorkDir(ch channels.Channel, top channels.Topic) string {
 		return dir
 	}
 	for _, m := range ch.Members {
-		if m.Enabled && m.Executes() && strings.TrimSpace(m.Remote) == "" && strings.TrimSpace(m.WorkDir) != "" {
+		if m.Enabled && m.Executes() && !ch.IsCoordinator(m) && strings.TrimSpace(m.Remote) == "" && strings.TrimSpace(m.WorkDir) != "" {
 			return strings.TrimSpace(m.WorkDir)
 		}
 	}

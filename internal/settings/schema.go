@@ -42,9 +42,7 @@ type field struct {
 // known is the schema of settings.json. A key outside it is a client extension
 // and passes through untouched.
 var known = map[string]*field{
-	"channelIcon":                            {kind: kindString, def: "A1"},
-	"channelFooterStyle":                     {kind: kindString, def: "minimal"},
-	"trayIcon":                               {kind: kindString, def: "outline"},
+	"ui":                                     {kind: kindObject, fields: uiFields, def: groupDefaults(uiFields)},
 	"appearance":                             {kind: kindString, def: "light"},
 	"launchBehavior":                         {kind: kindString, def: "restoreLastProject"},
 	"language":                               {kind: kindString}, // absent means follow the system, not English
@@ -180,11 +178,31 @@ var packageMirrorFields = map[string]*field{
 
 var notificationFields = map[string]*field{
 	"isEnabled":              {kind: kindBool, def: true},
+	"doNotDisturb":           {kind: kindBool, def: false},
+	"approval":               {kind: kindBool, def: true},
+	"completion":             {kind: kindBool, def: true},
+	"failure":                {kind: kindBool, def: true},
+	"mesh":                   {kind: kindBool, def: true},
+	"quota":                  {kind: kindBool, def: true},
+	"quotaThreshold":         {kind: kindNumber, def: 80.0},
 	"quietThreshold":         {kind: kindNumber, def: 8.0},
 	"showsBanner":            {kind: kindBool, def: true}, // tintsWaitingTab's stored name
 	"playsSound":             {kind: kindBool, def: true},
 	"bouncesDockIcon":        {kind: kindBool, def: true},
 	"usesNotificationCenter": {kind: kindBool, def: true},
+}
+
+var uiFields = map[string]*field{
+	"conversationPreviews":     {kind: kindBool, def: false},
+	"quickMentions":            {kind: kindBool, def: false},
+	"compactConversations":     {kind: kindBool, def: false},
+	"openReading":              {kind: kindBool, def: false},
+	"chatFontSize":             {kind: kindInteger, def: 14},
+	"showChatAvatars":          {kind: kindBool, def: true},
+	"showChatTime":             {kind: kindBool, def: true},
+	"expandChatTools":          {kind: kindBool, def: false},
+	"modifierToSend":           {kind: kindBool, def: false},
+	"showCollaborationSummary": {kind: kindBool, def: false},
 }
 
 var aiFields = map[string]*field{

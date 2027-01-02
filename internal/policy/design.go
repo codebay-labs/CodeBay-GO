@@ -237,7 +237,7 @@ func safeDesignRead(command string) bool {
 // identity by the service; arbitrary tools cannot claim the exception.
 func CheckScopedTool(rules []Rule, host, cwd, title, kind string, raw []byte, locations []string, trustedChannelMCP bool) *Rule {
 	caps, text := ClassifyTool(title, kind, raw, locations)
-	if !slices.ContainsFunc(rules, func(r Rule) bool { return r.DesignOnly && r.AppliesTo(host) }) {
+	if !slices.ContainsFunc(rules, func(r Rule) bool { return (r.DesignOnly || r.CoordinatorOnly) && r.AppliesTo(host) }) {
 		return CheckPaths(rules, host, caps, text, locations)
 	}
 	extra, cmd, valid := designToolInput(raw)
@@ -249,6 +249,11 @@ func CheckScopedTool(rules []Rule, host, cwd, title, kind string, raw []byte, lo
 	for i := range rules {
 		r := rules[i]
 		if !r.AppliesTo(host) {
+			continue
+		}
+		if r.CoordinatorOnly && trustedChannelMCP && valid && cmd == "" && (strings.EqualFold(strings.TrimSpace(kind), "other") || strings.EqualFold(strings.TrimSpace(kind), "execute")) {
+			// The Hub still validates the active ticket and each operation.
+			// No explicit user/channel policy is exempted by this generated rule.
 			continue
 		}
 		if !r.DesignOnly {

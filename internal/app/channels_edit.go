@@ -22,35 +22,32 @@ type channelEdit struct {
 	problem           string
 }
 
-func (a *App) channelEditButton(msg channels.Message) {
+func (a *App) openChannelMessageEdit(msg channels.Message) {
 	if !msg.Editable() {
 		return
 	}
-	label := fmt.Sprintf(t("编辑消息 #%d", "Edit message #%d"), msg.ID)
-	a.channelFooterIconButton("edit-topic", label, t("编辑并重新运行", "Edit and rerun"), func() {
-		text := msg.Text
-		// Older clients stored explicit mentions separately from the message body.
-		if ch, ok := a.activeChannel(); ok && len(msg.Mentions) > 0 {
-			var prefix strings.Builder
-			mentioned := make(map[string]bool)
-			for _, hit := range channels.ExtractMentions(text, ch.Members, "") {
-				mentioned[hit.ID] = true
-			}
-			for _, handle := range msg.Mentions {
-				if m, found := ch.MemberByHandle(handle); found {
-					if !mentioned[m.ID] {
-						prefix.WriteString(draftMentionToken(ch, m))
-					}
+	text := msg.Text
+	// Older clients stored explicit mentions separately from the message body.
+	if ch, ok := a.activeChannel(); ok && len(msg.Mentions) > 0 {
+		var prefix strings.Builder
+		mentioned := make(map[string]bool)
+		for _, hit := range channels.ExtractMentions(text, ch.Members, "") {
+			mentioned[hit.ID] = true
+		}
+		for _, handle := range msg.Mentions {
+			if m, found := ch.MemberByHandle(handle); found {
+				if !mentioned[m.ID] {
+					prefix.WriteString(draftMentionToken(ch, m))
 				}
 			}
-			text = prefix.String() + text
 		}
-		e := &channelEdit{request: channels.EditRequest{ChannelID: msg.ChannelID, TopicID: msg.TopicID, MessageID: msg.ID, Original: msg.Text, Text: text}}
-		for i, img := range msg.Images {
-			e.images = append(e.images, agentAttachment{Name: fmt.Sprintf(t("图片 %d", "Image %d"), i+1), Data: img.Data, MimeType: img.MimeType, IsImage: true})
-		}
-		a.channels.edit = e
-	})
+		text = prefix.String() + text
+	}
+	e := &channelEdit{request: channels.EditRequest{ChannelID: msg.ChannelID, TopicID: msg.TopicID, MessageID: msg.ID, Original: msg.Text, Text: text}}
+	for i, img := range msg.Images {
+		e.images = append(e.images, agentAttachment{Name: fmt.Sprintf(t("图片 %d", "Image %d"), i+1), Data: img.Data, MimeType: img.MimeType, IsImage: true})
+	}
+	a.channels.edit = e
 }
 
 // Keep the editor independent of background timeline updates and the composer draft.
@@ -70,7 +67,7 @@ func (a *App) channelEditDialog() {
 		})
 		panelDialog(open, func(ui.Element) {
 			panelForm(490).Children(func() {
-				ui.Textf(t("编辑消息 #%d", "Edit message #%d"), e.request.MessageID).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(fmt.Sprintf(t("编辑消息 #%d", "Edit message #%d"), e.request.MessageID), t("关闭编辑消息", "Close message editor"), closeEditor)
 				type editState struct {
 					confirm, saving bool
 				}
@@ -98,7 +95,7 @@ func (a *App) channelEditDialog() {
 							ui.Textf(t("将停止本话题正在运行的任务，永久清除 #%d 之后的所有消息、工具记录和执行进度，再按修改后的内容重新运行。代码和文件保持现状，已执行的操作不会撤销。", "This stops running tasks in this topic and permanently removes all messages, tool records and progress after #%d before rerunning. Code, files and prior actions will not be rolled back."), e.request.MessageID).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(p.Amber))
 						})
 						panelActions().Children(func() {
-							ui.Button(t("返回编辑", "Back to edit")).OnClick(func() { e.confirm = false })
+							dialogSecondaryButton(p, t("返回编辑", "Back to edit")).OnClick(func() { e.confirm = false })
 							dangerButton(t("确认重新运行", "Confirm rerun")).OnClick(func() {
 								if !e.confirm || e.saving || st.edit != e {
 									return
@@ -130,11 +127,11 @@ func (a *App) channelEditDialog() {
 						}
 					})
 					panelActions().Children(func() {
-						ui.Button(t("取消", "Cancel")).OnClick(closeEditor)
+						dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(closeEditor)
 						disabled := bindBoolUI(func() bool {
 							return e.pending > 0 || (strings.TrimSpace(e.request.Text) == "" && len(e.images) == 0)
 						})
-						panelPrimaryButton(t("保存并重新运行", "Save and rerun")).Disabled(disabled).OnClick(func() {
+						dialogPrimaryButton(t("保存并重新运行", "Save and rerun")).Disabled(disabled).OnClick(func() {
 							if e.pending > 0 {
 								return
 							}
@@ -218,14 +215,14 @@ func (a *App) refreshEditedTopic(p channels.EditRequest) {
 func (a *App) channelEditInput(e *channelEdit) {
 	p := a.palette
 	dst := channelImageTarget{app: a, edit: e}
-	card := ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8), s.Radius(14), s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Edge))
+	card := ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14, 10, 14), s.Gap(8), s.Radius(panelControlRadius+1), s.Background(p.DrawerWell), s.BorderWidth(1), s.BorderColor(p.Hairline))
 	dragging := ui.NewSignal(false)
 	card.OnFileDragOver(dragging.Set)
 	card.Style(s.BorderColor(func() s.Color {
 		if dragging.Get() {
 			return p.Brand
 		}
-		return p.Edge
+		return p.Hairline
 	}))
 	card.OnFileDrop(dst.addFiles)
 	card.Children(func() {

@@ -38,6 +38,16 @@ func TestChannelEditAndRerun(tst *testing.T) {
 	tt.Frame()
 	click := func(label string) {
 		tst.Helper()
+		if label == fmt.Sprintf(t("编辑消息 #%d", "Edit message #%d"), msg.ID) {
+			if err := tt.Hover(msg.Text); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if err := tt.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), msg.ID)); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+		}
 		if err := tt.Click(label); err != nil {
 			tst.Fatal(err)
 		}
@@ -86,6 +96,16 @@ func TestChannelEditMentionsAndImages(tst *testing.T) {
 	tt.Frame()
 	click := func(label string) {
 		tst.Helper()
+		if label == fmt.Sprintf(t("编辑消息 #%d", "Edit message #%d"), msg.ID) {
+			if err := tt.Hover(msg.Text); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if err := tt.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), msg.ID)); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+		}
 		if err := tt.Click(label); err != nil {
 			tst.Fatal(err)
 		}
@@ -143,6 +163,16 @@ func TestChannelEditImageOnlyRefreshAndEmptyDisabled(tst *testing.T) {
 	tt.Frame()
 	click := func(label string) {
 		tst.Helper()
+		if label == fmt.Sprintf(t("编辑消息 #%d", "Edit message #%d"), msg.ID) {
+			if err := tt.Hover(msg.Text); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+			if err := tt.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), msg.ID)); err != nil {
+				tst.Fatal(err)
+			}
+			tt.Frame()
+		}
 		if err := tt.Click(label); err != nil {
 			tst.Fatal(err)
 		}
@@ -201,7 +231,7 @@ func TestChannelMessageFooterKnowledgeAction(tst *testing.T) {
 	a, ch, _, mac := policyTestApp(tst, nil)
 	h := daemonFor(tst, a)
 	topic := ch.Topics[0].ID
-	if _, err := h.store.AppendMessage(channels.Message{
+	done, err := h.store.AppendMessage(channels.Message{
 		ChannelID:    ch.ID,
 		TopicID:      topic,
 		SenderType:   channels.SenderMember,
@@ -211,7 +241,8 @@ func TestChannelMessageFooterKnowledgeAction(tst *testing.T) {
 		SenderKind:   mac.AgentKind,
 		Status:       channels.MessageDone,
 		Text:         "日志无异常。",
-	}); err != nil {
+	})
+	if err != nil {
 		tst.Fatal(err)
 	}
 	if _, err := h.store.AppendMessage(channels.Message{
@@ -232,30 +263,27 @@ func TestChannelMessageFooterKnowledgeAction(tst *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 	tt.Frame()
-
-	save, ok := tt.Find(t("保存到群聊知识库", "Save to group knowledge"))
-	if !ok || save.H != 24 {
-		tst.Fatal("missing knowledge action", save, tt.Texts())
+	if tt.HasText(t("保存到群聊知识库", "Save to group knowledge")) {
+		tst.Fatal("knowledge action should not appear in the normal footer")
 	}
-	quoteRect, qOK := tt.Find(t("引用", "Quote"))
-	copyRect, cOK := tt.Find(t("复制", "Copy"))
-	if !qOK || !cOK {
-		tst.Fatalf("footer icons missing: quote=%v copy=%v texts=%v", qOK, cOK, tt.Texts())
+	if err := tt.Hover("日志无异常。"); err != nil {
+		tst.Fatal(err)
 	}
-	if quoteRect.H != 24 || copyRect.H != 24 {
-		tst.Fatalf("expected footer icon height 24, got quote=%v copy=%v", quoteRect, copyRect)
+	tt.Frame()
+	if err := tt.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), done.ID)); err != nil {
+		tst.Fatal(err)
 	}
-	if copyRect.X <= quoteRect.X+quoteRect.W {
-		tst.Fatalf("expected gap between footer icons: quote=%v copy=%v", quoteRect, copyRect)
+	tt.Frame()
+	for _, label := range []string{t("保存到群聊知识库", "Save to group knowledge"), t("引用", "Quote"), t("复制", "Copy")} {
+		if !tt.HasText(label) {
+			tst.Fatalf("missing message action %s: %v", label, tt.Texts())
+		}
 	}
-	if save.X <= copyRect.X || save.Y != copyRect.Y {
-		tst.Fatal("misaligned knowledge action", save, copyRect)
-	}
-	resendRect, rOK := tt.Find(t("重新发送", "Resend"))
-	if !rOK {
-		tst.Fatalf("resend icon button not found; texts=%v", tt.Texts())
-	}
-	if resendRect.H != 24 {
-		tst.Fatalf("expected resend icon height 24, got %v", resendRect)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	resendRect, ok := tt.Find(t("重新发送", "Resend"))
+	if !ok || resendRect.H != 24 {
+		tst.Fatalf("interrupted response recovery missing: %v %v", ok, resendRect)
 	}
 }

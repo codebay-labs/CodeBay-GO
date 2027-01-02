@@ -31,14 +31,18 @@ func (a *App) settingsSwitch(on *bool) ui.Element {
 
 // settingsPageHeader is the title block every settings page opens with.
 func (a *App) settingsPageHeader(title, subtitle string, trailing func()) {
+	// The page title is owned by the fixed settings window header. Keep real
+	// explanatory text and feature-specific actions, without duplicating titles.
+	if subtitle == "" && trailing == nil {
+		return
+	}
 	p := a.settingsPalette()
-	ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-			ui.Text(title).Style(panelTitle(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
-			if subtitle != "" {
-				ui.Text(subtitle).Style(s.FontSize(12.5), s.TextColor(p.Muted), s.MaxLines(2))
-			}
-		})
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+		if subtitle != "" {
+			ui.Text(subtitle).Style(s.Grow(1), s.MinWidth(100), s.FontSize(12), s.LineHeight(1.55), s.TextColor(p.Muted), s.MaxLines(3))
+		} else {
+			ui.Spacer()
+		}
 		if trailing != nil {
 			trailing()
 		}
@@ -49,7 +53,7 @@ func (a *App) settingsPageHeader(title, subtitle string, trailing func()) {
 func (a *App) settingsSectionHead(title string, trailing func()) {
 	p := a.settingsPalette()
 	ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(0, 2)).Children(func() {
-		ui.Text(title).Style(panelSection(p.Ink), s.Grow(1))
+		ui.Text(title).Style(s.FontSize(12), s.FontWeight(550), s.TextColor(p.Muted), s.Grow(1))
 		if trailing != nil {
 			trailing()
 		}
@@ -60,13 +64,13 @@ func (a *App) settingsSectionHead(title string, trailing func()) {
 func (a *App) settingsCard(children func()) {
 	p := a.settingsPalette()
 	a.settingsRows = 0
-	panelCard(ui.Column(), p).Style(s.Overflow(s.Clip)).Children(children)
+	panelCard(ui.Column(), p).Style(s.Width(s.Fill), s.Radius(9), s.Overflow(s.Clip)).Children(children)
 }
 
 // settingsSection pairs a section title, a card and an optional footnote.
 func (a *App) settingsSection(title, note string, children func()) {
 	p := a.settingsPalette()
-	ui.Column().Style(s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		a.settingsSectionHead(title, nil)
 		a.settingsCard(children)
 		if note != "" {
@@ -150,8 +154,8 @@ func uiIconPair(name string) []*ui.SVG {
 func (a *App) settingsInput(value *string, placeholder string, width float32) *ui.TextInputElement {
 	p := a.settingsPalette()
 	v := bindUI(value)
-	in := ui.TextInput(v).OnChange(func() { *value = v.Peek() })
-	in.Placeholder(placeholder).Style(s.FontSize(12.5), panelFieldStyle(p), s.Padding(5, 10))
+	in := panelTextInput(p, v).OnChange(func() { *value = v.Peek() })
+	in.Placeholder(placeholder).Style(s.FontSize(12.5), modalFieldStyle(p), s.Padding(5, 10))
 	if width > 0 {
 		in.Style(s.Width(width))
 	}
@@ -189,26 +193,28 @@ func (a *App) settingsAppearanceCard(label, mode, current string, writeErr *stri
 		border, width = p.Brand, 1.5
 	}
 	card := ui.Column().Style(s.Grow(1), s.Basis(0), s.Padding(8), s.Gap(8), s.Radius(10), s.Background(p.Surface), s.BorderWidth(width), s.BorderColor(border)).Label(label).Children(func() {
-		ui.Row().Style(s.Height(52), s.Radius(panelControlRadius), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
+		ui.Row().Style(s.Height(56), s.Radius(7), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(p.Hairline)).Children(func() {
 			preview := func(dark bool) {
-				ground, side, cardBg := hex(0xFFFFFF), hex(0xF0F1F4), hex(0xFFFFFF)
-				line := hexa(0x000000, 0.08)
+				look := Light()
 				if dark {
-					ground, side, cardBg = hex(0x1C1E22), hex(0x15161A), hex(0x24272D)
-					line = hexa(0xFFFFFF, 0.08)
+					look = Dark()
 				}
-				ui.Column().Style(s.Grow(1), s.Basis(0), s.Background(ground), s.Padding(5), s.Gap(4)).Children(func() {
-					ui.Row().Style(s.Gap(4)).Children(func() {
-						ui.Column().Style(s.Width(s.Percent(30)), s.Gap(3)).Children(func() {
-							for i := 0; i < 3; i++ {
-								ui.Box().Style(s.Height(4), s.Width(s.Fill), s.Radius(2), s.Background(side))
+				ui.Row().Style(s.Grow(1), s.Basis(0), s.Background(workspaceContentGround(look)), s.MinWidth(0)).Children(func() {
+					ui.Column().Style(s.Width(s.Percent(34)), s.Background(look.Drawer), s.Padding(6, 4), s.Gap(4)).Children(func() {
+						for i := 0; i < 3; i++ {
+							bg := look.SelectedRow
+							if i > 0 {
+								bg = hexaAlpha(look.Muted, .14)
 							}
-						})
-						ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
-							ui.Box().Style(s.Height(10), s.Width(s.Fill), s.Radius(3), s.Background(cardBg), s.BorderWidth(1), s.BorderColor(line))
-							ui.Box().Style(s.Height(10), s.Width(s.Fill), s.Radius(3), s.Background(cardBg), s.BorderWidth(1), s.BorderColor(line))
-							ui.Box().Style(s.Height(4), s.Width(s.Fill), s.Radius(2), s.Background(line))
-						})
+							ui.Box().Style(s.Width(s.Fill), s.Height(5), s.Radius(2), s.Background(bg))
+						}
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(6, 7), s.Gap(4)).Children(func() {
+						ui.Box().Style(s.Width(s.Percent(60)), s.Height(5), s.Radius(2), s.Background(look.Brand))
+						ui.Box().Style(s.Width(s.Percent(78)), s.Height(5), s.Radius(2), s.Background(look.Hairline))
+						ui.Box().Style(s.Width(s.Percent(65)), s.Height(5), s.Radius(2), s.Background(look.Hairline))
+						ui.Spacer()
+						ui.Box().Style(s.Width(s.Fill), s.Height(11), s.Radius(3), s.Background(look.Surface), s.BorderWidth(1), s.BorderColor(look.Hairline))
 					})
 				})
 			}
@@ -220,16 +226,22 @@ func (a *App) settingsAppearanceCard(label, mode, current string, writeErr *stri
 			}
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Text(label).Style(s.FontSize(12.5), s.TextColor(p.Ink), s.Grow(1))
-			ui.Box().Style(s.Width(16), s.Height(16), s.Radius(8), s.BorderWidth(1), s.BorderColor(p.Edge), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				if selected {
-					ui.Box().Style(s.Width(16), s.Height(16), s.Radius(8), s.Background(p.Brand), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						if svg := Chrome("check"); svg != nil {
-							ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(p.OnInk))
-						}
-					})
+			icon := "monitor"
+			if mode == "light" {
+				icon = "sun"
+			}
+			if mode == "dark" {
+				icon = "moon"
+			}
+			if svg := Chrome(icon); svg != nil {
+				ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(p.Muted))
+			}
+			ui.Text(label).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1))
+			if selected {
+				if svg := Chrome("check"); svg != nil {
+					ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(p.Brand))
 				}
-			})
+			}
 		})
 	})
 	card.OnClick(func() {
@@ -250,21 +262,23 @@ type settingsSearchEntry struct {
 // ponytail: flat keyword list, move to per-page metadata if settings grow much.
 func settingsSearchEntries() []settingsSearchEntry {
 	return []settingsSearchEntry{
-		{0, t("外观", "Appearance"), t("浅色、深色或跟随系统", "Light, dark or system")},
-		{0, t("群聊图标", "Group icon"), t("选择群聊图标配色", "Choose group icon colors")},
-		{0, t("状态栏图标", "Menu bar icon"), t("选择状态栏图标样式", "Choose menu bar icon style")},
-		{0, t("语言", "Language"), t("界面语言", "Interface language")},
-		{0, t("启动行为", "Startup"), t("默认 Agent、退出确认", "Default agent and quit confirmation")},
-		{0, t("软件更新", "Software Update"), t("更新源、检查更新", "Update source and check now")},
-		{1, "Agents", t("启用、路径与默认项", "Enable, path and defaults")},
-		{2, t("终端主题", "Terminal Theme"), t("Shell、字体、光标、滚动回看", "Shell, font, cursor, scrollback")},
-		{3, t("编辑器", "Editor"), t("字体、行号、保存行为", "Font, line numbers, save behavior")},
-		{4, t("语言服务", "Language Servers"), t("LSP、格式化器、手动安装", "LSP, formatters, manual install")},
-		{5, t("通知", "Notifications"), t("横幅、提示音、测试通知", "Banner, sound, test notification")},
-		{settingsPageIndex("im"), t("IM 设置", "IM Settings"), t("飞书 Feishu、机器人配置、扫码登录、连接状态", "Feishu, bot credentials, QR login and status")},
-		{7, "AI", t("模型、API 密钥、补全", "Model, API key, completion")},
-		{8, t("项目", "Projects"), t("扫描、忽略规则、远程 SSH", "Scan, ignore rules, remote SSH")},
-		{9, t("高级", "Advanced"), t("日志级别、数据目录、搜索路径", "Log level, data dir, search paths")},
+		{settingsPageIndex("general"), t("外观", "Appearance"), t("主题 浅色 深色 我的头像 启动行为 启动页 语言 软件更新 网络代理", "Theme light dark my avatar startup language update proxy")},
+		{settingsPageIndex("agents"), "Agents", t("Agent CLI 引擎 启用 安装 路径 参数 镜像 默认 Agent 默认项 Claude Codex OpenCode DeepSeek Antigravity", "Enable path default Agent installs and engines")},
+		{settingsPageIndex("terminal"), t("终端主题", "Terminal theme"), t("Shell 字体 光标 滚动回看", "Shell font cursor scrollback")},
+		{settingsPageIndex("editor"), t("编辑器", "Editor"), t("字号 字体 行号 缩进 保存", "Font line numbers indent save")},
+		{settingsPageIndex("lsp"), t("语言服务", "Language Servers"), t("LSP 格式化器 手动安装", "LSP formatters manual install")},
+		{settingsPageIndex("notifications"), t("通知与提醒", "Notifications & reminders"), t("免打扰 横幅 提示音 审批 测试通知 额度阈值", "Do not disturb banner sound approvals quota threshold test notification")},
+		{settingsPageIndex("im"), t("IM 设置", "IM Settings"), t("飞书 Feishu 机器人配置 扫码登录 连接状态 绑定 授权 同步", "Feishu bot credentials QR login connection status")},
+		{settingsPageIndex("chat"), t("聊天与协作", "Chat & Collaboration"), t("群聊 消息呈现 消息字号 头像 时间 执行记录 快捷发送 协作摘要 列表密度 预览", "Chat message style message text size avatar time execution send collaboration list density preview")},
+		{settingsPageIndex("ai"), "AI", t("模型 API 密钥 推理 补全", "Model API key completion inference")},
+		{settingsPageIndex("projects"), t("项目与 Git", "Projects & Git"), t("扫描 忽略规则 远程 SSH", "Scan ignore rules remote SSH")},
+		{settingsPageIndex("advanced"), t("高级", "Advanced"), t("日志级别 数据目录 搜索路径 诊断 重建索引", "Log level data dir search paths diagnostics index")},
+		{settingsPageIndex("daemon"), t("后台服务", "Background service"), t("启动 重启 Daemon 运行状态", "Start restart Daemon status")},
+		{settingsPageIndex("mesh"), t("工作空间 Mesh", "Workspace Mesh"), t("节点 组网 SSH 同步 服务器", "Node SSH sync server")},
+		{settingsPageIndex("pairing"), t("手机配对", "Phone pairing"), t("设备 权限 扫码 中继", "Device permission QR relay")},
+		{settingsPageIndex("quota"), t("订阅与额度", "Subscriptions & quota"), t("用量 余额 Token", "Usage credit token")},
+		{settingsPageIndex("tasks"), t("后台任务与日志", "Tasks & logs"), t("错误 任务 进度", "Error task progress")},
+		{settingsPageIndex("inbox"), t("通知中心", "Notification center"), t("告警 审批 追问", "Alert approval question")},
 	}
 }
 
@@ -276,7 +290,12 @@ func settingsSearchResults(query string) []settingsSearchEntry {
 	}
 	var out []settingsSearchEntry
 	for _, entry := range settingsSearchEntries() {
-		hay := strings.ToLower(entry.title + " " + entry.desc + " " + settingsPages[entry.page].title())
+		page := settingsPages[entry.page]
+		hay := strings.ToLower(entry.title + " " + entry.desc + " " + page.zh + " " + page.en + " " + settingsDisplayTitle(page))
+		// IM's brand is recognizable in either language regardless of UI locale.
+		if page.key == "im" {
+			hay += " 飞书 feishu 机器人 bot 扫码 qr"
+		}
 		if strings.Contains(hay, needle) {
 			out = append(out, entry)
 		}
@@ -330,10 +349,10 @@ func (a *App) settingsJSONDialog() {
 	}
 	body := string(data)
 	panelDialog(bindUI(&a.settingsJSONOpen), func(panel ui.Element) {
-		panel.Style(s.Width(dialogWidth(560, dialogFrame)), s.MaxWidth(s.Percent(100)), s.Height(s.Percent(90)), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
+		panel.Style(s.Width(dialogWidth(560, dialogFrame)), s.MaxWidth(s.Percent(100)), s.Height(dialogHeight(680, dialogFrame)), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
 		panel.Children(func() {
 			ui.Row().Style(s.Height(46), s.Padding(0, 14, 0, 14), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text("settings.json").Style(panelTitle(p.Ink))
+				ui.Text("settings.json").Style(desktopDialogTitle(p))
 				a.settingsPill(t("实时配置", "Live"), "accent")
 				ui.Spacer().Style(s.Grow(1))
 				a.settingsIconButton("copy", t("复制", "Copy"), "ghost").OnClick(func() {

@@ -269,7 +269,7 @@ func (h *Hub) acquireWorkspace(ctx context.Context, ch Channel, topic Topic, mem
 		return workspaceClaim{err: fmt.Errorf("工作区 %s 正在回滚，请稍后重试", baseDir)}
 	}
 	// Read-only turns and non-executing members never write the workspace.
-	if !member.Executes() || readOnly {
+	if !member.Executes() || readOnly || ch.IsCoordinator(member) {
 		return workspaceClaim{dir: baseDir}
 	}
 	// A paired device without git:write must not create isolated worktrees

@@ -1,6 +1,7 @@
 package com.codebay.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
@@ -22,11 +23,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
+import com.codebay.chat.core.MessageDto
 import com.codebay.chat.core.Loc
 import com.codebay.chat.core.ThemeMode
 import com.codebay.chat.core.ToolDto
 import com.codebay.chat.ui.AppAssets
 import com.codebay.chat.ui.CodeBayTheme
+import com.codebay.chat.ui.MessageEssentialToolStatus
 import com.codebay.chat.ui.ToolGroup
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -34,6 +37,33 @@ import org.junit.Test
 
 class ToolCardCheck {
     @get:Rule val rule = createComposeRule()
+
+    @Test
+    fun defaultFoldedPreservesEssentialOutcomesWithoutToolDetails() {
+        val tools = listOf(
+            ToolDto("Choose plan", "channel_question", "answered", output = "Option B", seq = 0),
+            ToolDto("Run command", "execute", "failed", command = "hidden diagnostic command", output = "hidden tool output", seq = 1),
+        )
+        rule.setContent {
+            AppAssets.init(LocalContext.current)
+            CodeBayTheme(ThemeMode.Dark) {
+                var expanded by remember { mutableStateOf(false) }
+                Column(Modifier.fillMaxSize().background(LocalPalette.current.chatBg).verticalScroll(rememberScrollState())) {
+                    MessageEssentialToolStatus(MessageDto(id = 8, status = "done", tools = tools))
+                    ToolGroup(8, tools, expanded, { expanded = !expanded }, { _, _ -> })
+                }
+            }
+        }
+        rule.onNodeWithTag("input-receipt-8-0").assertIsDisplayed()
+        rule.onNodeWithText("Option B").assertIsDisplayed()
+        rule.onNodeWithTag("execution-error-8").assertIsDisplayed()
+        rule.onNodeWithTag("tool-box").assertDoesNotExist()
+        rule.onNodeWithText("hidden diagnostic command").assertDoesNotExist()
+        rule.onNodeWithTag("tool-toggle").performClick()
+        rule.onNodeWithTag("tool-box").assertIsDisplayed()
+        rule.onNodeWithTag("tool-item-toggle-8-1").performScrollTo().performClick()
+        rule.onNodeWithText("hidden tool output").performScrollTo().assertIsDisplayed()
+    }
 
     @Test
     fun narrowMixedPhases() {

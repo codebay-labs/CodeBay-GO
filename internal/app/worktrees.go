@@ -342,16 +342,16 @@ func (a *App) newWorktreeDialog() {
 	p := a.palette
 	modalUI(&st.worktreeOpen, func() {
 		panelForm(380).Children(func() {
-			ui.Text(t("新建工作树", "New Worktree")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("新建工作树", "New Worktree"), t("关闭", "Close"), func() { st.worktreeOpen = false })
 			draft := bindUI(&st.worktreeName)
 			branchDraft := bindUI(&st.worktreeBranch)
 			var nameInput, branchInput *ui.TextInputElement
 			ui.Field(t("名称", "Name"), func() {
-				nameInput = ui.TextInput(draft).Placeholder("feat-login")
+				nameInput = panelTextInput(p, draft).Placeholder("feat-login")
 				nameInput.AutoFocus()
 			})
 			ui.Field(t("分支名", "Branch name"), func() {
-				branchInput = ui.TextInput(branchDraft).Placeholder("feat/login")
+				branchInput = panelTextInput(p, branchDraft).Placeholder("feat/login")
 			})
 			currentName := func() string { return strings.TrimSpace(draft.Get()) }
 			currentBranch := func() string { return strings.TrimSpace(branchDraft.Get()) }
@@ -384,10 +384,10 @@ func (a *App) newWorktreeDialog() {
 				branchInput.OnSubmit(submit)
 			}
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					st.worktreeOpen = false
 				})
-				create := panelPrimaryButton(t("创建工作树", "Create Worktree")).
+				create := dialogPrimaryButton(t("创建工作树", "Create Worktree")).
 					Disabled(func() bool { return currentName() == "" || currentBranch() == "" || root == "" })
 				create.OnClick(submit)
 			})
@@ -616,7 +616,7 @@ func (a *App) newWorktreeGroupDialogView() {
 	p := a.palette
 	modalUI(&form.open, func() {
 		panelForm(420).Children(func() {
-			ui.Text(t("新建工作树组", "New Worktree Group")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("新建工作树组", "New Worktree Group"), t("关闭", "Close"), func() { form.open = false })
 			ui.Text(t("一个需求横跨多个仓库：共用一条分支，各自检出放在同一个组目录里。",
 				"One task across several repositories: one branch, each checkout under one shared folder.")).
 				Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(2))
@@ -624,7 +624,7 @@ func (a *App) newWorktreeGroupDialogView() {
 			startDraft := bindUI(&form.start)
 			var nameInput, startInput *ui.TextInputElement
 			ui.Field(t("组名", "Group name"), func() {
-				nameInput = ui.TextInput(draft).Placeholder("feat/login")
+				nameInput = panelTextInput(p, draft).Placeholder("feat/login")
 				nameInput.AutoFocus()
 			})
 			ui.Text(t("组名同时是分支名和组目录名。",
@@ -639,7 +639,7 @@ func (a *App) newWorktreeGroupDialogView() {
 					Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.Ellipsis("…"))
 			})
 			ui.Field(t("起点", "Start from"), func() {
-				startInput = ui.TextInput(startDraft).Placeholder(t("留空 = 各仓库的 HEAD",
+				startInput = panelTextInput(p, startDraft).Placeholder(t("留空 = 各仓库的 HEAD",
 					"Empty = each repository's HEAD"))
 			})
 			choices := make([]*ui.Signal[bool], len(form.members))
@@ -698,10 +698,10 @@ func (a *App) newWorktreeGroupDialogView() {
 				startInput.OnSubmit(submit)
 			}
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					form.open = false
 				})
-				create := panelPrimaryButton(t("创建工作树组", "Create Group")).
+				create := dialogPrimaryButton(t("创建工作树组", "Create Group")).
 					Disabled(func() bool { return currentName() == "" || count() == 0 })
 				create.OnClick(submit)
 			})
@@ -863,8 +863,7 @@ func (a *App) removeWorktreeGroupDialogView() {
 	p := a.palette
 	modalUI(&groupRemoval.open, func() {
 		panelForm(420).Children(func() {
-			ui.Text(t("移除工作树组？", "Remove the worktree group?")).
-				Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("移除工作树组？", "Remove the worktree group?"), t("关闭", "Close"), func() { groupRemoval.open = false })
 			panelDialogList(p, a.scrollState("worktree-group-remove-details"), 280, 148, func() {
 				for _, line := range groupRemoval.details {
 					ui.Text(line).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(2))
@@ -874,7 +873,7 @@ func (a *App) removeWorktreeGroupDialogView() {
 				ui.Text(groupRemoval.warning).Style(s.FontSize(11), s.TextColor(p.Amber), s.MaxLines(3))
 			}
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					groupRemoval.open = false
 				})
 				dangerButton(t("确认移除", "Remove")).OnClick(func() {

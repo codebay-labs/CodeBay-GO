@@ -208,10 +208,11 @@ func (a *App) inlineEditDialogView() {
 	modalUI(&ie.open, func() {
 		panelForm(560).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-				ui.Text(t("AI 行内编辑", "AI Inline Edit")).Style(panelTitle(p.Ink))
+				ui.Text(t("AI 行内编辑", "AI Inline Edit")).Style(desktopDialogTitle(p), style.Grow(1))
 				ui.Text("⌘I").Style(style.Font(font.Family), style.FontSize(11), style.TextColor(p.Faint))
+				a.desktopTopButton("x", t("关闭", "Close"), false, a.closeInlineEdit)
 			})
-			promptInput := ui.TextInput(bindUI(&ie.prompt)).
+			promptInput := panelTextInput(p, bindUI(&ie.prompt)).
 				Placeholder(t("描述想做的修改，回车生成预览…", "Describe the change, press Enter to preview…")).
 				OnSubmit(func() {
 					if ie.hasDiff {
@@ -255,15 +256,15 @@ func (a *App) inlineEditDialogView() {
 			panelActions().Children(func() {
 				if ie.busy {
 					ui.Text(t("正在生成修改…", "Generating edit…")).Style(style.FontSize(11.5), style.TextColor(p.Muted))
-					ui.Button(t("取消", "Cancel")).OnClick(a.closeInlineEdit)
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(a.closeInlineEdit)
 					return
 				}
-				ui.Button(t("放弃", "Discard")).OnClick(a.closeInlineEdit)
+				dialogSecondaryButton(p, t("放弃", "Discard")).OnClick(a.closeInlineEdit)
 				if ie.hasDiff {
-					ui.Button(t("重新生成", "Regenerate")).OnClick(a.submitInlineEdit)
-					panelPrimaryButton(t("应用修改", "Apply")).OnClick(a.applyInlineEdit)
+					dialogSecondaryButton(p, t("重新生成", "Regenerate")).OnClick(a.submitInlineEdit)
+					dialogPrimaryButton(t("应用修改", "Apply")).OnClick(a.applyInlineEdit)
 				} else {
-					panelPrimaryButton(t("生成预览", "Preview")).OnClick(a.submitInlineEdit)
+					dialogPrimaryButton(t("生成预览", "Preview")).OnClick(a.submitInlineEdit)
 				}
 			})
 		})

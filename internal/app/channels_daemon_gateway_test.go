@@ -602,7 +602,7 @@ func TestChannelsDaemonGatewayControlFailClosedWithStaleClient(t *testing.T) {
 	}
 	emit(protocol.EventChannelApproval, acpservice.RequestEvent{
 		ID: key, ChannelAttempt: "turn-1", RequestID: 11,
-		Request: acp.PermissionRequest{ToolCall: acp.ToolCall{Title: "approve"}},
+		Request: acp.PermissionRequest{ToolCall: acp.ToolCall{Title: "approve"}, Options: []acp.PermissionOption{{OptionID: "allow", Kind: "allow_once"}}},
 	})
 	emit(protocol.EventChannelApproval, acpservice.ElicitEvent{
 		ID: key, ChannelAttempt: "turn-1", RequestID: 12,
@@ -652,13 +652,15 @@ func TestChannelsDaemonGatewayControlFailClosedWithStaleClient(t *testing.T) {
 		t.Fatalf("offline controls dropped pending cards: got %d", got)
 	}
 
-	// Once the daemon link is live again, approve proceeds and clears the card.
+	// The harness has no active provider request. Once the link is live
+	// again the stale approval reaches RPC and is rejected; keep it until
+	// an authoritative close event arrives.
 	a.daemonUnavailable = false
 	a.err = ""
 	a.channelApprove(ch.ID, top.ID, "member-1", "allow")
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if h.count(protocol.MethodAgentApprove) > beforeApprove && a.channels.sessions[key].request == nil {
+		if h.count(protocol.MethodAgentApprove) > beforeApprove && a.err != "" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -666,8 +668,12 @@ func TestChannelsDaemonGatewayControlFailClosedWithStaleClient(t *testing.T) {
 	if h.count(protocol.MethodAgentApprove) <= beforeApprove {
 		t.Fatal("channelApprove did not reach the daemon after the link recovered")
 	}
+	if a.channels.sessions[key].request == nil || a.err == "" {
+		t.Fatal("failed approval erased the pending request instead of reporting the error")
+	}
+	emit(protocol.EventChannelInputClosed, acpservice.ChannelInputClosedEvent{ID: key, ChannelAttempt: "turn-1", RequestID: 11, Outcome: "cancelled"})
 	if a.channels.sessions[key].request != nil {
-		t.Fatal("channelApprove did not clear the pending request")
+		t.Fatal("authoritative close did not clear the pending request")
 	}
 }
 

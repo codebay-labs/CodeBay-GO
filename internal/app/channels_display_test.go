@@ -14,6 +14,7 @@ import (
 
 func TestChannelIMSidebarOrderTimeAndHideInAll(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	a.settingsValues = map[string]any{"ui": map[string]any{"conversationPreviews": true}}
 	h := daemonFor(tst, a)
 	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
@@ -251,6 +252,7 @@ func TestChannelSidebarTopicOrderUsesPreviewTime(tst *testing.T) {
 
 func TestChannelIMHubMessageRestoresHiddenChannelAndReorders(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	a.settingsValues = map[string]any{"ui": map[string]any{"conversationPreviews": true}}
 	h := daemonFor(tst, a)
 	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {
@@ -325,6 +327,7 @@ func TestChannelIMHubMessageRestoresHiddenChannelAndReorders(tst *testing.T) {
 
 func TestChannelIMHiddenGroupKeepsOpenSubtopicsAndSearchUnhide(tst *testing.T) {
 	a, ch, _, _ := policyTestApp(tst, nil)
+	a.settingsValues = map[string]any{"ui": map[string]any{"conversationPreviews": true}}
 	h := daemonFor(tst, a)
 	mainTop, err := h.store.EnsureMainTopic(ch.ID)
 	if err != nil {

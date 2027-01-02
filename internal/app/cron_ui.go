@@ -713,7 +713,7 @@ func (a *App) cronTabTitle() {
 				Label(t("清除群聊筛选", "Clear channel filter")).Tooltip(t("点击查看全部群聊的定时任务", "Click to show scheduled tasks across all channels"))
 			chip.Style(s.Hover(s.Background(hexaAlpha(p.Brand, 0.20))))
 			chip.Children(func() {
-				ui.Text("# "+chName).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(p.Brand), s.SingleLine(true))
+				ui.Text("# "+chName).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(p.Brand), s.SingleLine(true), s.MaxWidth(110), s.Ellipsis("…")).Tooltip(chName)
 				if svg := Chrome("x"); svg != nil {
 					ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(p.Brand))
 				}
@@ -726,10 +726,10 @@ func (a *App) cronTabTitle() {
 			})
 		}
 		ui.Spacer()
-		a.headerButton("refresh", t("刷新任务列表", "Refresh scheduled tasks"), false, func() {
+		a.desktopTopButton("refresh", t("刷新任务列表", "Refresh scheduled tasks"), false, func() {
 			a.refreshCronJobs()
 		})
-		panelPrimaryButton(t("+ 新建定时任务", "+ New Task")).Style(s.Height(26), s.FontSize(11.5), s.NoShrink(true)).OnClick(func() {
+		panelPrimaryButton(t("+ 新建定时任务", "+ New Task")).Style(s.Height(toolButtonSize), s.FontSize(11.5), s.NoShrink(true)).OnClick(func() {
 			a.openCreateCronModal(st.cron.filterChannelID)
 		})
 	})
@@ -1213,24 +1213,15 @@ func (a *App) cronJobModalContent() {
 			}
 
 			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.MaxHeight(dialogHeight(680, dialogInsets)), s.Gap(12)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Box().Style(s.Width(26), s.Height(26), s.Radius(7), s.Background(hexaAlpha(p.Brand, 0.14)), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-						if svg := Chrome("clock"); svg != nil {
-							ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(p.Brand))
-						}
-					})
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-						ui.Text(title).Style(panelTitle(p.Ink))
-						ui.Text(t("到达时间后由后台守护进程自动投递至目标群聊", "Automatically delivered to the target channel by the local daemon")).Style(s.FontSize(11), s.TextColor(p.Muted))
-					})
-				})
+				a.desktopDialogHeader(title, t("关闭", "Close"), func() { open.Set(false) })
+				ui.Text(t("到达时间后由后台守护进程自动投递至目标群聊", "Automatically delivered to the target channel by the local daemon")).Style(s.FontSize(11), s.TextColor(p.Muted))
 
 				ui.ScrollView().TrackScroll(a.scrollState("cron-modal")).Key("cron-modal-scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(12), s.Padding(2, 0)).Children(func() {
 						// Name.
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 							ui.Text(t("任务名称", "Task name")).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(p.Muted))
-							nameInput := ui.TextInput(bindUI(&st.cron.modalName)).
+							nameInput := panelTextInput(p, bindUI(&st.cron.modalName)).
 								Placeholder(t("例如：每日代码变更早报", "e.g. Daily Git Digest"))
 							nameInput.AutoFocus()
 							nameInput.OnSubmit(submit)
@@ -1252,7 +1243,7 @@ func (a *App) cronJobModalContent() {
 									}
 								})
 							})
-							ui.TextInput(bindUI(&st.cron.modalSchedule)).
+							panelTextInput(p, bindUI(&st.cron.modalSchedule)).
 								Placeholder("0 9 * * *").
 								OnSubmit(submit).
 								Style(s.Width(s.Fill), s.Font(homeMonoFont))
@@ -1409,7 +1400,7 @@ func (a *App) cronJobModalContent() {
 									})
 								}
 							})
-							ui.TextArea(bindUI(&st.cron.modalPrompt)).
+							panelTextArea(p, bindUI(&st.cron.modalPrompt)).
 								Placeholder(t("输入到达触发时间后自动发送给群聊的指令…", "Enter the prompt to deliver when this schedule fires…")).
 								Style(s.Height(92), s.Width(s.Fill), s.FontSize(12))
 						})
@@ -1446,7 +1437,7 @@ func (a *App) cronJobModalContent() {
 				})
 
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						st.cron.modalOpen = false
 						open.Set(false)
 					})
@@ -1455,7 +1446,7 @@ func (a *App) cronJobModalContent() {
 						if saving {
 							lbl = t("保存中…", "Saving…")
 						}
-						panelPrimaryButton(lbl).Disabled(saving).OnClick(func() {
+						dialogPrimaryButton(lbl).Disabled(saving).OnClick(func() {
 							submit()
 						})
 					})
@@ -1475,10 +1466,10 @@ func (a *App) cronJobModalContent() {
 		open := ui.NewSignal(true)
 		panelDialog(open, func(panel ui.Element) {
 			panelForm(380).Children(func() {
-				ui.Text(t("删除定时任务", "Delete Scheduled Task")).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(t("删除定时任务", "Delete Scheduled Task"), t("关闭", "Close"), func() { open.Set(false) })
 				ui.Textf(t("确认删除定时任务「%s」？删除后将不再按计划触发，已投递到群聊的历史消息不受影响。", "Delete scheduled task \"%s\"? Future triggers will stop; messages already delivered to channels stay intact."), st.cron.confirmDeleteName).Style(s.FontSize(12), s.TextColor(p.Muted))
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						st.cron.confirmDeleteID = ""
 						open.Set(false)
 					})

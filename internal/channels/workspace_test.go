@@ -515,3 +515,15 @@ func TestSearchTopicMessageIDs(t *testing.T) {
 		t.Fatalf("#id search = %v err=%v, want [%d]", got, err, mErr.ID)
 	}
 }
+
+// workerChannel converts a legacy lead fixture into a specialist-only group
+// for scenarios exercising execution, not coordination.
+func workerChannel(t *testing.T, h *Hub, ch Channel) Channel {
+	t.Helper()
+	ch.LeadMemberID = ""
+	out, err := h.store.UpdateChannel(ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}

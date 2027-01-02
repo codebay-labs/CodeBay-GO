@@ -135,7 +135,11 @@ func (a *App) agentComposerView(tab *Tab) {
 					a.newWorktreeChip(treeIcon)
 					ui.Spacer()
 					if hint {
-						ui.Text(t("⌘K 快捷指令", "⌘K commands")).Style(style.FontSize(10.5), style.TextColor(p.Faint))
+						hintText := t("⌘K 快捷指令", "⌘K commands")
+						if a.mode() == workspace.Code {
+							hintText = t("⌥⌘K 快捷指令", "⌥⌘K commands")
+						}
+						ui.Text(hintText).Style(style.FontSize(10.5), style.TextColor(p.Faint))
 					}
 				})
 			})

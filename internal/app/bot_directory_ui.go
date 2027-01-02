@@ -263,7 +263,7 @@ func (a *App) botDirTabTitle() {
 		ui.Text(t("机器人档案", "Bot directory")).Style(s.FontSize(workspaceTitleFont), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true))
 		ui.Textf("%d", count).Style(s.FontSize(12), s.TextColor(p.Faint), s.SingleLine(true))
 		ui.Spacer()
-		panelPrimaryButton(t("+ 新建", "+ New")).Style(s.Height(26), s.FontSize(11.5), s.NoShrink(true)).OnClick(func() {
+		panelPrimaryButton(t("+ 新建", "+ New")).Style(s.Height(toolButtonSize), s.FontSize(11.5), s.NoShrink(true)).OnClick(func() {
 			a.openCreateProfileModal()
 		})
 	})
@@ -694,7 +694,7 @@ func (a *App) botDirModalsContent() {
 			open := ui.NewSignal(true)
 			panelDialog(open, func(panel ui.Element) {
 				panelForm(360).Children(func() {
-					ui.Textf(t("将「%s」加入群聊", "Add \"%s\" to a group"), entry.name).Style(panelTitle(p.Ink))
+					a.desktopDialogHeader(fmt.Sprintf(t("将「%s」加入群聊", "Add \"%s\" to a group"), entry.name), t("关闭", "Close"), func() { open.Set(false) })
 					watchUI(func() uint64 { return st.botDir.rev + st.revision }, func(uint64) {
 						joined := map[string]bool{}
 						for _, g := range a.botDirGroupsFor(entry) {
@@ -732,7 +732,7 @@ func (a *App) botDirModalsContent() {
 						})
 					})
 					panelActions().Children(func() {
-						ui.Button(t("完成", "Done")).OnClick(func() {
+						dialogPrimaryButton(t("完成", "Done")).OnClick(func() {
 							st.botDir.addGroupOpen = false
 							open.Set(false)
 						})
@@ -752,10 +752,10 @@ func (a *App) botDirModalsContent() {
 		open := ui.NewSignal(true)
 		panelDialog(open, func(panel ui.Element) {
 			panelForm(360).Children(func() {
-				ui.Text(t("删除机器人档案", "Delete Bot Profile")).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(t("删除机器人档案", "Delete Bot Profile"), t("关闭", "Close"), func() { open.Set(false) })
 				ui.Textf(t("确认删除「%s」？已加入群聊的成员将保留独立配置副本。", "Delete \"%s\"? Members already in group chats keep their own copy."), st.botDir.confirmDeleteName).Style(s.FontSize(12), s.TextColor(p.Muted))
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						st.botDir.confirmDeleteID = ""
 						open.Set(false)
 					})

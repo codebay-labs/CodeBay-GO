@@ -6,40 +6,12 @@ import (
 )
 
 func (a *App) settingsIMPage() {
-	tabs := []struct {
-		choice           settingsChoice
-		actions, content func()
-	}{
-		{settingsChoice{t("飞书", "Feishu"), "feishu"}, a.feishuSettingsActions, a.settingsFeishuPage},
-	}
-	choices := make([]settingsChoice, len(tabs))
-	for i, tab := range tabs {
-		choices[i] = tab.choice
-	}
-	selected := ui.NewSignal(choices[0].value)
-	ui.DynamicOn(selected.Get, func(key string) {
-		for _, tab := range tabs {
-			if tab.choice.value != key {
-				continue
-			}
-			ui.Column().Style(s.Gap(16)).Children(func() {
-				a.settingsPageHeader(t("IM 设置", "IM Settings"), "", nil)
-				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					a.settingsSegmented(choices, key, func(next string) {
-						if next != key {
-							selected.Set(next)
-						}
-					})
-					ui.Box().Style(s.Grow(1))
-					if tab.actions != nil {
-						tab.actions()
-					}
-				})
-				tab.content()
-			})
-			return
-		}
+	// Feishu is the only available integration; avoid a redundant one-item tab.
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Text(t("飞书", "Feishu")).Style(s.FontSize(14), s.FontWeight(550), s.TextColor(a.settingsPalette().Ink), s.Grow(1))
+		a.feishuSettingsActions()
 	})
+	a.settingsFeishuPage()
 }
 
 func (a *App) feishuSettingsActions() {
@@ -48,5 +20,5 @@ func (a *App) feishuSettingsActions() {
 		label, tone := a.feishuConnStatus()
 		a.settingsPill(label, tone)
 	})
-	a.settingsSmallButton(t("刷新", "Refresh"), "plain").OnClick(a.feishuRefresh)
+	a.settingsIconButton("refresh", t("刷新", "Refresh"), "plain").OnClick(a.feishuRefresh)
 }

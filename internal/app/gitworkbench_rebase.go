@@ -135,8 +135,9 @@ func (a *App) wbRebaseModal() {
 	modalUI(&plan.open, func() {
 		panelForm(740).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(t("交互式变基", "Interactive Rebase")).Style(panelTitle(p.Ink), s.Grow(1))
+				ui.Text(t("交互式变基", "Interactive Rebase")).Style(desktopDialogTitle(p), s.Grow(1))
 				ui.Textf(t("%d 个提交", "%d commits"), len(plan.entries)).Style(s.FontSize(metaFont), s.TextColor(p.Faint))
+				a.desktopTopButton("x", t("关闭", "Close"), false, func() { plan.open = false; st.rebase = nil })
 			})
 			ui.Text(t("从旧到新重放选中的提交到 HEAD；支持调整顺序、改信息、合并与丢弃。",
 				"Replays commits from oldest to newest; reorder, reword, squash, fixup, or drop before starting.")).
@@ -151,7 +152,7 @@ func (a *App) wbRebaseModal() {
 				entry := &plan.entries[plan.selected]
 				if wbRebaseNeedsMessage(entry.Action) {
 					ui.Text(t("新提交信息", "New commit message")).Style(s.FontSize(metaFont), s.FontWeight(s.Bold), s.TextColor(p.Muted))
-					ui.TextArea(bindUI(&entry.Message)).Placeholder(t("提交信息", "Commit message")).Style(s.Width(s.Fill), s.Height(64), s.FontSize(listItemFont))
+					panelTextArea(p, bindUI(&entry.Message)).Placeholder(t("提交信息", "Commit message")).Style(s.Width(s.Fill), s.Height(64), s.FontSize(listItemFont))
 				} else {
 					ui.Text(t("选择改信息或合并后可编辑提交信息。", "Choose reword or squash to edit the commit message.")).
 						Style(s.FontSize(metaFont), s.TextColor(p.Faint))
@@ -183,11 +184,11 @@ func (a *App) wbRebaseModal() {
 					plan.err = ""
 				})
 				ui.Spacer()
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					plan.open = false
 					st.rebase = nil
 				})
-				panelPrimaryButton(t("开始变基", "Start Rebase")).Disabled(st.busy).OnClick(func() {
+				dialogPrimaryButton(t("开始变基", "Start Rebase")).Disabled(st.busy).OnClick(func() {
 					if err := wbRebasePlanError(plan); err != "" {
 						plan.err = err
 						return

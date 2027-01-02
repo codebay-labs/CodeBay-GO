@@ -201,3 +201,96 @@ func TestMeshGraphMultiNodeTheme(tst *testing.T) {
 		}
 	}
 }
+
+func TestMeshManagementEntryFromCrewAndStudio(tst *testing.T) {
+	settingsTestHome(tst)
+	a := homeTestApp(tst)
+	underlying := a.rpcFunc()
+	a.SetLocalRPC(func(ctx context.Context, method string, params, out any) error {
+		if method == protocol.MethodMeshTopology {
+			*out.(*protocol.MeshTopology) = protocol.MeshTopology{Active: true, LocalSlot: 1, Version: 2, Online: 1, Copies: 1, Nodes: []protocol.MeshTopologyNode{{Local: true, Slot: 1, HistoryKnown: true, HistoryReady: true, HistoryComplete: true}}}
+			return nil
+		}
+		return underlying(ctx, method, params, out)
+	})
+	for _, tc := range []struct {
+		mode          workspace.Mode
+		dark          bool
+		width, height float32
+	}{{workspace.Channels, false, 1120, 780}, {workspace.Code, true, 960, 700}} {
+		a.palette = PaletteFor("", tc.dark)
+		a.systemDark = tc.dark
+		a.navigate(tc.mode)
+		tt := ui.NewTester(a.View, tc.width, tc.height)
+		tt.SetDark(tc.dark)
+		tt.Frame()
+		chooseDesktopManagement(tst, tt, t("Mesh 组网", "Mesh network"))
+		if a.mode() != tc.mode || a.uiSt().machineMeshPage || !a.settingsOpen || a.settingsPage != settingsPageIndex("mesh") {
+			tst.Fatalf("Mesh entry did not reveal Settings destination: mode=%v page=%v settings=%v", a.mode(), a.uiSt().machineMeshPage, a.settingsPage)
+		}
+		settings := ui.NewTester(a.settingsWindowView, 1060, 940)
+		settings.SetDark(tc.dark)
+		settings.Frame()
+		waitUntil(tst, settings, func() bool {
+			tt.Frame()
+			return !a.uiSt().meshTopologyBusy && settings.HasText(t("组网拓扑", "Mesh topology"))
+		}, "Mesh settings topology")
+		if !settings.HasText(t("成员管理", "Member management")) {
+			tst.Fatalf("Mesh membership missing: %v", settings.Texts())
+		}
+		if _, ok := settings.Find(t("刷新拓扑", "Refresh topology")); !ok {
+			tst.Fatal("refresh unavailable")
+		}
+		if _, ok := settings.Find(t("手机配对", "Phone pairing")); !ok {
+			tst.Fatal("pairing unavailable")
+		}
+		a.closeSettings()
+		tt.Frame()
+		if a.mode() != tc.mode {
+			tst.Fatalf("Mesh close lost original mode, got %v want %v", a.mode(), tc.mode)
+		}
+	}
+}
+
+func TestMeshSettingsAndNoticeRoute(tst *testing.T) {
+	settingsTestHome(tst)
+	a := homeTestApp(tst)
+	underlying := a.rpcFunc()
+	a.SetLocalRPC(func(ctx context.Context, method string, params, out any) error {
+		if method == protocol.MethodMeshTopology {
+			*out.(*protocol.MeshTopology) = protocol.MeshTopology{Active: true, LocalSlot: 1, Online: 1, Nodes: []protocol.MeshTopologyNode{{Local: true, Slot: 1}}}
+			return nil
+		}
+		return underlying(ctx, method, params, out)
+	})
+	a.navigate(workspace.Channels)
+	a.settingsOpen = true
+	a.settingsPage = settingsPageIndex("projects")
+	tt := ui.NewTester(a.settingsWindowView, 1060, 940)
+	tt.Frame()
+	if err := tt.Click(t("打开组网", "Open mesh")); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if a.mode() != workspace.Channels || a.uiSt().machineMeshPage || !a.settingsOpen || a.settingsPage != settingsPageIndex("mesh") {
+		tst.Fatalf("Settings did not navigate to Mesh: mode=%v open=%v", a.mode(), a.settingsOpen)
+	}
+	waitUntil(tst, tt, func() bool { return !a.uiSt().meshTopologyBusy && tt.HasText(t("组网拓扑", "Mesh topology")) }, "Mesh settings route")
+	a.closeSettings()
+	if a.mode() != workspace.Channels {
+		tst.Fatal("return from Settings Mesh did not preserve Crew")
+	}
+	a.settingsValues[protocol.SettingMeshHosts] = stringListValue([]string{"dev-alpha"})
+	a.visitNotice(noticeTarget{kind: noticeMesh, host: "dev-alpha"})
+	if a.mode() != workspace.Channels || a.uiSt().machineMeshPage || !a.settingsOpen || a.settingsPage != settingsPageIndex("mesh") {
+		tst.Fatal("enrolled Mesh notice destination incorrect")
+	}
+	a.closeSettings()
+	a.visitNotice(noticeTarget{kind: noticeMesh, host: "dev-beta"})
+	if a.mode() != workspace.Projects || a.uiSt().machineMeshPage || a.uiSt().machineHost != "dev-beta" || a.studioReturnMode != workspace.Channels {
+		tst.Fatal("ordinary remote notice changed return anchor or opened Mesh")
+	}
+	if !a.meshRequested("dev-alpha") || a.meshRequested("dev-beta") {
+		tst.Fatal("navigation changed membership")
+	}
+}

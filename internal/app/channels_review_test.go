@@ -102,6 +102,11 @@ func TestChannelHistoryNavigation(t *testing.T) {
 	if _, ok := tt.Find(fmt.Sprintf("消息 #%d 操作", last.ID)); ok {
 		t.Fatal("duplicate message menu")
 	}
+	if err := tt.Hover(last.Text); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	click(fmt.Sprintf("消息操作 #%d", last.ID))
 	click(fmt.Sprintf("复制消息链接 #%d", last.ID))
 	if tt.Clipboard() != channelMessageLink(last) {
 		t.Fatal("wrong message link")
@@ -174,7 +179,7 @@ func TestChannelIndependentMCPPosts(t *testing.T) {
 			t.Fatalf("expected orphan %s to stay standalone, got %+v", action, orphan)
 		}
 	}
-	// Other collaboration events remain standalone status rows.
+	// Same-turn status reports fold under the reply; orphan evidence stays visible.
 	for _, action := range []string{"member_notify", "task_complete", "task_block", "verify_report", "task_request_decision"} {
 		m := channels.Message{ID: 1, TriggerID: 9, SenderID: "m", SenderType: channels.SenderMember, Status: channels.MessageDone}
 		post := m
@@ -182,8 +187,11 @@ func TestChannelIndependentMCPPosts(t *testing.T) {
 		post.Source = "channel_mcp"
 		post.WorkAction = action
 		post.Text = "证据 · 独立消息"
-		if rows := buildChannelDisplayRows([]channels.Message{m, post}); len(rows) != 2 {
+		if rows := buildChannelDisplayRows([]channels.Message{m, post}); len(rows) != 1 || len(rows[0].extraPosts) != 1 || !channelRowContainsMessage(rows[0], post.ID) {
 			t.Fatal(action)
+		}
+		if rows := buildChannelDisplayRows([]channels.Message{post}); len(rows) != 1 || rows[0].msg.ID != post.ID {
+			t.Fatal("lost orphan", action)
 		}
 	}
 }
@@ -239,18 +247,37 @@ func TestChannelSentQuote(t *testing.T) {
 		}
 	}
 	reply := "回复 @" + m.Label()
-	link, ok := tt.Find(fmt.Sprintf("复制消息链接 #%d", source.ID))
+	hoverSource := func() {
+		if err := tt.Hover("第一行 第二行"); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	hoverSource()
+	more := fmt.Sprintf("消息操作 #%d", source.ID)
+	first, ok := tt.Find(more)
 	if !ok {
-		t.Fatal("missing link button")
+		t.Fatal("missing message action rail")
 	}
 	var end float32
-	for _, label := range []string{"引用", "复制", fmt.Sprintf("复制消息链接 #%d", source.ID), reply} {
+	for _, label := range []string{more, "开启话题", "引用"} {
 		box, found := tt.Find(label)
-		if !found || box.W != link.W || box.H != link.H || box.Y != link.Y || box.X < end {
-			t.Fatalf("unexpected footer button %s: %v, link %v", label, box, link)
+		if !found || box.W != first.W || box.H != first.H || box.X != first.X || box.Y < end {
+			t.Fatalf("unexpected vertical rail button %s: %v, first %v", label, box, first)
 		}
-		end = box.X + box.W
+		end = box.Y + box.H
 	}
+	if err := tt.Click(more); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(fmt.Sprintf("复制消息链接 #%d", source.ID)) || !tt.HasText("复制") {
+		t.Fatal("missing accessible actions")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	hoverSource()
 	if err := tt.Click("引用"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
@@ -260,6 +287,7 @@ func TestChannelSentQuote(t *testing.T) {
 	}
 	*a.channels.draftPtr(top.ID) += " 继续"
 	a.sendChannelDraft(ch.ID, top.ID)
+	waitUntil(t, tt, func() bool { return a.channels.sendPending[top.ID] == nil }, "quoted message confirmed")
 	tt.Advance(250 * time.Millisecond)
 	title := fmt.Sprintf("引用 %s · #%d", m.Label(), source.ID)
 	if !tt.HasText(title) || !tt.HasText("第一行 第二行") || tt.HasText("取消引用") {
@@ -272,6 +300,11 @@ func TestChannelSentQuote(t *testing.T) {
 	if a.channels.highlightMsgID != source.ID {
 		t.Fatal("quote did not jump to original")
 	}
+	hoverSource()
+	if err := tt.Click(more); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click(reply); err != nil {
 		t.Fatal(err)
 	}

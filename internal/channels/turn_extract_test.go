@@ -99,3 +99,29 @@ func TestCompressionDoesNotSplitToolPhase(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLatestNarrationReplacesPreviousAndNeverReadsToolOutput(t *testing.T) {
+	msg := Message{Status: MessageStreaming}
+	msg.Tools = []ToolSummary{
+		{Name: "read", PhaseIdx: 1, Phase: "第一步检查代码", Output: "不可展示的原始工具输出"},
+		{Name: "edit", PhaseIdx: 2, Phase: "[[topic:feature|统一接口]]\n第二步修改实现"},
+		{Name: "late update", PhaseIdx: 1, Phase: "过期第一步"}, // out of order tool update
+		{Name: "silent", PhaseIdx: 3, Output: "raw terminal output"},
+	}
+	if got := TurnReadingText(msg); got != "第二步修改实现" {
+		t.Fatalf("fallback: %q", got)
+	}
+	msg.Text = "第三步跑测试"
+	if got := TurnReadingText(msg); got != msg.Text {
+		t.Fatalf("new output: %q", got)
+	}
+	msg.Status = MessageDone
+	msg.Text = "最终结果"
+	if got := TurnReadingText(msg); got != "最终结果" {
+		t.Fatalf("final: %q", got)
+	}
+	msg.Text = ""
+	if got := TurnReadingText(msg); got != "" {
+		t.Fatalf("terminal narration leaked: %q", got)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -53,91 +52,32 @@ func TestWindowGroundIsThePalettesDesk(t *testing.T) {
 	}
 }
 
-// TestFloatingSidebarAndBackdropArchitecture proves the activity rail sits on
-// the bottommost atmospheric backdrop while both the sidebar drawer and the
-// main workspace card float above it with top/bottom insets and a clean gap.
+// The unified sidebar starts at the window edge, contains its native title
+// row, and leaves a clean splitter gap before the content.
 func TestFloatingSidebarAndBackdropArchitecture(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		dark bool
-	}{
-		{name: "light", dark: false},
-		{name: "dark", dark: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			state := homeTestApp(t)
-			if tc.dark {
-				state.appearance = "dark"
-				state.systemDark = true
-				state.palette = PaletteFor("dark", true).onGround(state.terminalGround())
-			} else {
-				state.appearance = "light"
-				state.palette = PaletteFor("light", false).onGround(state.terminalGround())
-			}
-			tt := ui.NewTester(state.View, 1280, 820)
-			if tc.dark {
-				tt.SetDark(true)
-			}
-			tt.Frame()
-			img := tt.Image()
-			// The same backdrop on its own, with no panels or their shadows,
-			// gives the reference colour the rail must show through to.
-			backdrop := ui.NewTester(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(state.windowGround()), s.Align(s.Stretch)).
-					Draw(func(p *ui.Painter, r ui.Rect) { state.drawWindowBackdrop(p, r) })
-			}, 1280, 820)
-			if tc.dark {
-				backdrop.SetDark(true)
-			}
-			backdrop.Frame()
-			backdropImg := backdrop.Image()
-
-			drawerMidX := int(activityRailWidth + railWidth/2)
-			topMargin := homePixel(img, drawerMidX, 2)
-			botMargin := homePixel(img, drawerMidX, 817)
-			drawerBody := homePixel(img, drawerMidX, 600)
-			drawerStart := int(activityRailWidth + railCardGap)
-			if got := homePixel(img, drawerStart+2, 600); !homeNear(got, drawerBody) {
-				t.Fatalf("drawer at x=%d = %v, want its body %v", drawerStart+2, got, drawerBody)
-			}
-			if got := homePixel(img, drawerStart-1, 600); homeNear(got, drawerBody) {
-				t.Fatalf("drawer begins before x=%d: pixel there = %v matches body", drawerStart, got)
-			}
-			gapX := int(activityRailWidth + railWidth + homeColumnGap/2)
-			gapPx := homePixel(img, gapX, 600)
-			mainCard := homePixel(img, int(activityRailWidth+railWidth+homeColumnGap)+20, 600)
-
-			// The activity rail sits directly on the backdrop: its fill matches
-			// the ground beside it at every height, with no right border line.
-			for _, y := range []int{120, 400, 700} {
-				rail := homePixel(img, 6, y)
-				behind := homePixel(backdropImg, 6, y)
-				if !homeNear(rail, behind) {
-					t.Fatalf("rail at y=%d = %v, want backdrop behind it %v", y, rail, behind)
-				}
-			}
-			edge := homePixel(img, int(activityRailWidth)-1, 400)
-			inner := homePixel(img, int(activityRailWidth)-3, 400)
-			if !homeNear(edge, inner) {
-				t.Fatalf("rail right edge %v differs from its surface %v; divider line remains", edge, inner)
-			}
-
-			if homeNear(topMargin, drawerBody) {
-				t.Fatalf("drawer top margin %v matches drawer body %v; sidebar is not floating", topMargin, drawerBody)
-			}
-			if homeNear(botMargin, drawerBody) {
-				t.Fatalf("drawer bottom margin %v matches drawer body %v; sidebar is not floating", botMargin, drawerBody)
-			}
-			if homeNear(gapPx, mainCard) {
-				t.Fatalf("gap %v matches main card %v; backdrop is not visible between panels", gapPx, mainCard)
-			}
-			if !tc.dark && luminance(drawerBody) <= luminance(gapPx) {
-				t.Fatalf("light frosted drawer %v should lift brighter than backdrop %v", drawerBody, gapPx)
-			}
-			if !tc.dark && luminance(mainCard) <= luminance(drawerBody) {
-				t.Fatalf("light main card %v should read brighter than frosted drawer %v", mainCard, drawerBody)
-			}
-		})
+	for _, dark := range []bool{false, true} {
+		state := homeTestApp(t)
+		if dark {
+			state.appearance = "dark"
+			state.systemDark = true
+			state.palette = Dark()
+		} else {
+			state.appearance = "light"
+			state.palette = Light()
+		}
+		tt := ui.NewTester(state.View, 1280, 820)
+		tt.SetDark(dark)
+		tt.Frame()
+		img := tt.Image()
+		if !homeNear(homePixel(img, 6, 600), state.palette.Drawer) {
+			t.Fatal("sidebar does not start at window edge")
+		}
+		if !tt.HasText("Studio") {
+			t.Fatal("missing Studio mode header")
+		}
+		if rect, ok := tt.Find("调整侧边栏宽度"); !ok || rect.X < railWidth-2 || rect.X > railWidth+2 {
+			t.Fatalf("unexpected splitter: %+v", rect)
+		}
 	}
 }
 
@@ -152,7 +92,7 @@ func TestDrawerSplitResizesWithinBoundsAndResets(t *testing.T) {
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
 
-	gapX := activityRailWidth + railWidth + homeColumnGap/2
+	gapX := railWidth + homeColumnGap/2
 	// Drag right past the maximum bound.
 	tt.Press(ui.Point{X: gapX, Y: 400}, 0)
 	tt.MoveTo(ui.Point{X: gapX + 300, Y: 400})
@@ -163,7 +103,7 @@ func TestDrawerSplitResizesWithinBoundsAndResets(t *testing.T) {
 	}
 
 	// Drag left past the minimum bound.
-	gapX = activityRailWidth + state.railWidth + homeColumnGap/2
+	gapX = state.railWidth + homeColumnGap/2
 	tt.Press(ui.Point{X: gapX, Y: 400}, 0)
 	tt.MoveTo(ui.Point{X: gapX - 400, Y: 400})
 	tt.Release(ui.Point{X: gapX - 400, Y: 400})
@@ -173,7 +113,7 @@ func TestDrawerSplitResizesWithinBoundsAndResets(t *testing.T) {
 	}
 
 	// Drag to an intermediate width.
-	gapX = activityRailWidth + state.railWidth + homeColumnGap/2
+	gapX = state.railWidth + homeColumnGap/2
 	tt.Press(ui.Point{X: gapX, Y: 400}, 0)
 	tt.MoveTo(ui.Point{X: gapX + 80, Y: 400})
 	tt.Release(ui.Point{X: gapX + 80, Y: 400})
@@ -183,7 +123,7 @@ func TestDrawerSplitResizesWithinBoundsAndResets(t *testing.T) {
 	}
 
 	// Gap still shows the neutral desk cleanly with no solid border line.
-	newGapX := int(activityRailWidth + state.railWidth + homeColumnGap/2)
+	newGapX := int(state.railWidth + homeColumnGap/2)
 	img := tt.Image()
 	gapPx := homePixel(img, newGapX, 600)
 	mainPx := homePixel(img, newGapX+20, 600)
@@ -263,11 +203,21 @@ func TestCollapsedRailKeepsCardInset(t *testing.T) {
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
 	img := tt.Image()
-	start := int(activityRailWidth + railCardGap)
-	edge := homePixel(img, start-1, 400)
-	card := homePixel(img, start+4, 400)
-	if homeNear(edge, card) {
-		t.Fatalf("collapsed card began before x=%d: edge %v matches card %v", start, edge, card)
+	// The Agent content card now reaches the leftmost usable window edge;
+	// only the system titlebar controls are reserved.
+	left := homePixel(img, 10, 400)
+	card := homePixel(img, 70, 400)
+	// A subtle home-ink gradient may vary at these two coordinates, but a
+	// separate rail surface has a materially different ground.
+	if int(max(left.R, card.R)-min(left.R, card.R)) > 12 || int(max(left.G, card.G)-min(left.G, card.G)) > 12 || int(max(left.B, card.B)-min(left.B, card.B)) > 12 {
+		t.Fatalf("collapsed left edge still reserved for a rail: %v != %v", left, card)
+	}
+	reveal, ok := tt.Find("展开侧边栏")
+	if !ok || reveal.X < 60 || reveal.X > 115 {
+		t.Error("collapsed mode has no titlebar reveal", reveal)
+	}
+	if _, ok := tt.Find("Crew · 消息"); ok {
+		t.Fatal("legacy rail still present")
 	}
 }
 
@@ -283,8 +233,8 @@ func TestPaneCollapseKeepsMainSubtreeAndAnimatesSmoothly(t *testing.T) {
 
 	// Capture settled card color and backdrop color.
 	imgOpen := tt.Image()
-	cardColor := homePixel(imgOpen, int(activityRailWidth+railWidth+homeColumnGap)+40, 600)
-	backdropColor := homePixel(imgOpen, int(activityRailWidth+railWidth+homeColumnGap/2), 600)
+	cardColor := homePixel(imgOpen, int(railWidth+homeColumnGap)+40, 600)
+	backdropColor := homePixel(imgOpen, int(railWidth+homeColumnGap/2), 600)
 	if homeNear(cardColor, backdropColor) {
 		t.Fatalf("setup invalid: card %v matches backdrop %v", cardColor, backdropColor)
 	}
@@ -297,8 +247,8 @@ func TestPaneCollapseKeepsMainSubtreeAndAnimatesSmoothly(t *testing.T) {
 	imgMid := tt.Image()
 	// Mid-slide, the main card should have moved left past its expanded left edge,
 	// while the collapsed left edge still shows the sliding drawer rather than the card.
-	midExpandedEdge := homePixel(imgMid, int(activityRailWidth+railWidth+homeColumnGap)-4, 600)
-	midCollapsedEdge := homePixel(imgMid, int(activityRailWidth+cardInset+6), 600)
+	midExpandedEdge := homePixel(imgMid, int(railWidth+homeColumnGap)-4, 600)
+	midCollapsedEdge := homePixel(imgMid, int(cardInset+6), 600)
 	if !homeNear(midExpandedEdge, cardColor) {
 		t.Fatalf("expected main card to slide left during rail collapse; pixel at old edge = %v, card = %v", midExpandedEdge, cardColor)
 	}
@@ -310,7 +260,7 @@ func TestPaneCollapseKeepsMainSubtreeAndAnimatesSmoothly(t *testing.T) {
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 	imgCollapsed := tt.Image()
-	collapsedCard := homePixel(imgCollapsed, int(activityRailWidth+cardInset+6), 600)
+	collapsedCard := homePixel(imgCollapsed, int(cardInset+6), 600)
 	if !homeNear(collapsedCard, cardColor) {
 		t.Fatalf("settled collapsed card = %v, want %v", collapsedCard, cardColor)
 	}
@@ -321,7 +271,7 @@ func TestPaneCollapseKeepsMainSubtreeAndAnimatesSmoothly(t *testing.T) {
 	tt.Advance(60 * time.Millisecond)
 	tt.Frame()
 	imgReopenMid := tt.Image()
-	reopenNearRail := homePixel(imgReopenMid, int(activityRailWidth+cardInset+6), 600)
+	reopenNearRail := homePixel(imgReopenMid, int(cardInset+6), 600)
 	if homeNear(reopenNearRail, cardColor) {
 		t.Fatalf("reopening drawer did not push main card right mid-animation: %v", reopenNearRail)
 	}
@@ -329,7 +279,7 @@ func TestPaneCollapseKeepsMainSubtreeAndAnimatesSmoothly(t *testing.T) {
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 	imgReopenSettled := tt.Image()
-	settledGap := homePixel(imgReopenSettled, int(activityRailWidth+railWidth+homeColumnGap/2), 600)
+	settledGap := homePixel(imgReopenSettled, int(railWidth+homeColumnGap/2), 600)
 	if homeNear(settledGap, cardColor) {
 		t.Fatalf("reopened drawer did not settle at railWidth: gap = %v, card = %v", settledGap, cardColor)
 	}

@@ -3,33 +3,46 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
+	"github.com/codebay-labs/codebay-go/internal/channels"
+	"github.com/codebay-labs/codebay-go/internal/htmlbundle"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
-
-	"github.com/codebay-labs/codebay-go/internal/channels"
 )
 
 func (a *App) loadTopicWork(id string) {
 	bundle, err := a.channelGW().WorkspaceBundle(id)
 	if err != nil {
+		if a.channels.dock.topicID == id {
+			a.channels.dock.workErr = err.Error()
+		}
 		a.err = err.Error()
 		return
 	}
+	a.applyTopicWork(id, bundle)
+}
+
+// Apply a previously fetched bundle on the window thread.
+func (a *App) applyTopicWork(id string, bundle channelWorkspaceBundle) {
 	w := bundle.Workspace
 	if a.channels.dock.topicID != id {
 		a.channels.dock.resetTopic(id, a.channels.activeID)
 	}
+	a.channels.dock.workErr = ""
 	a.channels.dock.work = w
 	if a.channels.pendingByTopic == nil {
 		a.channels.pendingByTopic = map[string]int{}
@@ -220,8 +233,8 @@ type channelDockTab struct {
 func (a *App) channelDockTabs(key string, selected int, tabs []channelDockTab, selectTab func(int)) {
 	p := a.palette
 	gap := float32(18)
-	if key == "topic" {
-		gap = 8
+	if key == "topic" || key == "thread" || key == "dm" {
+		gap = 0
 	}
 	ui.Row().Key(key+"-tabs").Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(gap), style.Padding(0, 10)).Children(func() {
 		for i, item := range tabs {
@@ -232,17 +245,26 @@ func (a *App) channelDockTabs(key string, selected int, tabs []channelDockTab, s
 			if item.showCount {
 				aria = fmt.Sprintf("%s %d", label, item.count)
 			}
-			tab := ui.Column().Key(fmt.Sprintf("%s-tab:%d", key, idx)).Label(aria).Style(style.MinWidth(0), style.Height(38))
+			tab := ui.Column().Key(fmt.Sprintf("%s-tab:%d", key, idx)).Label(aria).Style(style.MinWidth(0), style.Height(36), style.Radius(6))
+			if key == "topic" || key == "thread" || key == "dm" {
+				tab.Style(style.Grow(1), style.Basis(0))
+				if key != "thread" {
+					label = []string{t("概览", "Overview"), t("成果", "Results"), t("知识", "Knowledge")}[idx]
+				}
+			}
 			color := p.Muted
 			if active {
 				color = p.Ink
 			}
+			if !active {
+				tab.Style(style.Hover(style.Background(p.Hover)))
+			}
 			tab.Children(func() {
-				ui.Row().Style(style.Height(36), style.Align(style.Center), style.Gap(5)).Children(func() {
-					if key != "topic" || a.resolvedDockWidth() >= 270 {
+				ui.Row().Style(style.Height(34), style.Align(style.Center), style.Justify(style.Center), style.Gap(5)).Children(func() {
+					if key != "topic" && key != "thread" && key != "dm" {
 						ui.Icon(Chrome(item.icon)).Style(style.Width(14), style.Height(14), style.TextColor(color), style.NoShrink(true))
 					}
-					ui.Text(label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(color), style.SingleLine(true))
+					ui.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(color), style.SingleLine(true))
 					if item.alertDot {
 						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.NoShrink(true), style.Background(p.Amber))
 					}
@@ -283,7 +305,7 @@ func (a *App) workAuthorAvatar(memberID, author string) {
 	p := a.palette
 	if ch, ok := a.activeChannel(); ok {
 		if m, found := ch.MemberByID(memberID); found {
-			a.memberAgentAvatar(m.Avatar, m.AgentKind, 20, m.Enabled)
+			a.memberAgentAvatar(desktopMemberPortraitKey(m), m.AgentKind, 20, m.Enabled)
 			return
 		}
 	}
@@ -525,7 +547,11 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 		})
 	})
 
-	// 3. Task history timeline cards.
+	a.channelActivityTimeline(top, w)
+}
+
+func (a *App) channelActivityTimeline(top channels.Topic, w channels.Workspace) {
+	p := a.palette
 	ui.Column().Key("work-turns").Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
 		ui.Text(t("任务记录", "Task history")).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink))
 		if len(w.Turns) == 0 {
@@ -542,7 +568,7 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 						ui.Column().Key(fmt.Sprintf("turn-act:%d:%d", r.ID, i)).Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(4), style.Radius(panelRowRadius), style.Background(p.DrawerWell)).Children(func() {
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 								ui.Text(r.Author).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink))
-								a.workRefTag(fmt.Sprintf("#%d", r.ID))
+								a.workRefJumpTag(fmt.Sprintf("turn-source:%d:%d", r.ID, i), top.ID, r.ID)
 								ui.Box().Style(style.Grow(1))
 							})
 							ui.Text(r.Summary).Style(style.Width(style.Fill), style.FontSize(metaFont), style.TextColor(p.Muted), style.MaxLines(3)).Tooltip(r.Summary)
@@ -556,6 +582,9 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 					channels.MessageError:     t("失败", "Failed"),
 					channels.MessageCancelled: t("取消", "Cancelled"),
 				}[r.Status]
+				if status == "" {
+					status = t("未知", "Unknown")
+				}
 				statusTint := p.Muted
 				switch r.Status {
 				case channels.MessageDone:
@@ -576,7 +605,7 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 						a.workAuthorAvatar(r.Member, r.Author)
 						ui.Text(r.Author).Style(style.FontSize(listItemFont), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
-						a.workRefTag(fmt.Sprintf("#%d", r.ID))
+						a.workRefJumpTag(fmt.Sprintf("turn-source:%d:%d", r.ID, i), top.ID, r.ID)
 						ui.Box().Style(style.Grow(1))
 						a.workKindBadge(status, statusTint)
 					})
@@ -586,6 +615,8 @@ func (a *App) channelWorkspaceHistory(top channels.Topic, turns int) {
 					if r.Millis > 0 {
 						ui.Textf(t("%.1f 秒 · 工具 %d", "%.1fs · %d tools"), float64(r.Millis)/1000, r.Tools).
 							Style(style.FontSize(badgeFont), style.TextColor(p.Faint))
+					} else {
+						ui.Text(t("耗时未知", "Duration unknown")).Style(style.FontSize(badgeFont), style.TextColor(p.Faint))
 					}
 				})
 			}
@@ -732,8 +763,12 @@ func isArtifactPatch(f channels.Artifact) bool {
 	return ext == ".patch" || ext == ".diff"
 }
 
+func isArtifactSVG(f channels.Artifact) bool {
+	return strings.HasSuffix(strings.ToLower(f.Name), ".svg") || strings.HasPrefix(strings.ToLower(f.Mime), "image/svg+xml")
+}
+
 func isArtifactImage(f channels.Artifact) bool {
-	if strings.HasPrefix(strings.ToLower(f.Mime), "image/") {
+	if isArtifactSVG(f) || strings.HasPrefix(strings.ToLower(f.Mime), "image/") {
 		return true
 	}
 	_, ok := imageMime(f.Name)
@@ -774,6 +809,10 @@ func (d *channelDockState) resetFilePreview() {
 }
 
 func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
+	if isDeliverableHTML(f) {
+		a.openDeliverableHTML(topicID, f)
+		return
+	}
 	if f.SourceOnly || f.Size > 2*1024*1024 {
 		a.openDeliverableArtifact(topicID, f)
 		return
@@ -794,6 +833,10 @@ func (a *App) openArtifactPreview(topicID string, f channels.Artifact) {
 // The deliverable view may read a large or source-only artifact on demand.
 // Keep that potentially remote operation off the UI thread.
 func (a *App) openDeliverableArtifact(topicID string, f channels.Artifact) {
+	if isDeliverableHTML(f) {
+		a.openDeliverableHTML(topicID, f)
+		return
+	}
 	if a.channels == nil {
 		return
 	}
@@ -827,8 +870,21 @@ func (a *App) applyArtifactPreview(d *channelDockState, file channels.Artifact, 
 		return
 	}
 	d.previewArtifact = file
+	if isArtifactSVG(file) && len(data) <= 2<<20 {
+		// SVG may have been stored as text/plain by a legacy publisher.
+		// Parse it as an inert vector image, never as an executable page.
+		if src, srcErr := ui.ParseSVG(data); srcErr == nil {
+			w, h := ui.ImageSize(src)
+			if w > 0 && h > 0 && w <= 8192 && h <= 8192 {
+				d.previewImageSrc, d.previewImageRaw = src, data
+				d.previewImageW, d.previewImageH = int(w), int(h)
+				a.notifyChannelsUI()
+				return
+			}
+		}
+	}
 	if isArtifactImage(file) {
-		if cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data)); cfgErr == nil {
+		if cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data)); cfgErr == nil && cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width)*int64(cfg.Height) <= 24_000_000 {
 			if src, srcErr := ui.DecodeImage(data); srcErr == nil {
 				d.previewImageSrc = src
 				d.previewImageRaw = data
@@ -949,9 +1005,13 @@ func (a *App) channelArtifactPreviewModal() {
 						})
 					}
 					if d.previewImageSrc != nil {
-						a.workGhostAction("art-prev-copy-img", "copy", t("复制图片", "Copy image"), "", false, func() {
-							a.copyPreviewImage(c, d.previewImageRaw)
-						})
+						if isArtifactSVG(f) {
+							a.workGhostAction("art-prev-copy-svg", "copy", t("复制 SVG 源码", "Copy SVG source"), "", false, func() { c.WriteClipboard(string(d.previewImageRaw)) })
+						} else {
+							a.workGhostAction("art-prev-copy-img", "copy", t("复制图片", "Copy image"), "", false, func() {
+								a.copyPreviewImage(c, d.previewImageRaw)
+							})
+						}
 					} else if !loading && d.previewErr == "" && !d.previewBinary {
 						a.workGhostAction("art-prev-copy-text", "copy", t("复制内容", "Copy"), "", false, func() {
 							c.WriteClipboard(d.previewText)
@@ -1442,6 +1502,435 @@ func (a *App) channelWorkspaceContextPanel(top channels.Topic, w channels.Worksp
 					})
 				})
 			}
+		})
+	})
+}
+
+func (a *App) chatTaskSummaries(ch channels.Channel, top channels.Topic) map[int64]string {
+	if ch.IsDM() || !settingsBool(a.settingsValues, false, "ui", "showCollaborationSummary") || a.channels.dock.topicID != top.ID {
+		return nil
+	}
+	result := map[int64]string{}
+	for _, rel := range a.channels.dock.work.TaskRelations() {
+		if len(rel.Assignees) < 2 {
+			continue
+		}
+		result[rel.RootID] = fmt.Sprintf(t("协作 · %s · %s", "Team · %s · %s"), strings.Join(rel.Assignees, ", "), workLabel(rel.Status))
+	}
+	return result
+}
+
+func artifactThumbnailEligible(f channels.Artifact) bool {
+	return !f.SourceOnly && f.ID > 0 && f.Version > 0 && f.Digest != "" &&
+		f.Size > 0 && f.Size <= channels.MaxReplicatedArtifact &&
+		(isDeliverableHTML(f) || isArtifactImage(f) || strings.HasSuffix(strings.ToLower(f.Name), ".svg"))
+}
+
+func (a *App) channelArtifactThumbnails(channelID, topicID string, files []channels.Message, artifacts map[int64]channels.Artifact) map[int64]bool {
+	rendered := map[int64]bool{}
+	var visual []channels.Artifact
+	for _, msg := range files {
+		f := artifacts[msg.ID]
+		if artifactThumbnailEligible(f) && (!isDeliverableHTML(f) || a.win != nil) {
+			visual = append(visual, f)
+			if len(visual) == 2 {
+				break
+			}
+		}
+	}
+	if len(visual) == 0 {
+		return rendered
+	}
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Padding(5, 14, 0, 14), style.Align(style.Start)).Children(func() {
+		for _, f := range visual {
+			rendered[f.Message] = a.channelArtifactThumbnail(channelID, topicID, f)
+		}
+	})
+	return rendered
+}
+
+func (a *App) channelArtifactThumbnail(channelID, topicID string, f channels.Artifact) bool {
+	p := a.palette
+	key := fmt.Sprintf("%s:%s:%d:%d:%s", channelID, topicID, f.ID, f.Version, f.Digest)
+	c := &a.channels.artifactThumbs
+	e := c.acquire(key)
+	if e == nil {
+		return false
+	}
+	ui.OnCleanup(func() { c.release(key, e) })
+	rev := ui.NewSignal(e.rev)
+	ui.OnFrame(func(ui.Frame) bool {
+		if e.phase == "queued" && c.active < artifactThumbWorkers {
+			a.loadArtifactThumbnail(channelID, topicID, f, c, key, e)
+		}
+		rev.Set(e.rev)
+		return e.phase != "ready" && e.phase != "unavailable"
+	})
+	open := func() {
+		if isDeliverableHTML(f) {
+			a.openDeliverableHTML(topicID, f)
+		} else {
+			a.openArtifactPreview(topicID, f)
+		}
+	}
+	ui.Column().Key("artifact-thumb:"+key).Style(style.Grow(1), style.MinWidth(0), style.MaxWidth(420), style.Radius(10), style.Background(p.Raised), style.Gap(4)).Children(func() {
+		ui.DynamicOn(rev.Get, func(uint64) {
+			if e.phase == "rendering" && e.web != nil {
+				ui.WebView(e.web).Style(style.Width(style.Fill), style.Height(170))
+				ui.AfterFrame(func() {
+					if c.items[key] == e && e.phase == "rendering" && !e.loadStarted {
+						e.loadStarted = true
+						if err := e.web.Page().LoadURL(e.preview.URL); err != nil {
+							c.finish(e, nil)
+						}
+					}
+				})
+				return
+			}
+			if e.src != nil {
+				ui.ButtonBase().Label(t("预览 ", "Preview ")+f.Name).Style(style.Width(style.Fill), style.Height(170), style.Padding(0), style.Radius(10)).OnClick(open).Children(func() {
+					ui.Image(func() ui.ImageSource { return e.src }).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(10))
+				})
+				return
+			}
+			label := t("正在生成预览…", "Preparing preview…")
+			height := float32(170)
+			if e.phase == "unavailable" {
+				label = t("点击打开完整预览", "Open full preview")
+				height = 64
+			}
+			ui.ButtonBase().Style(style.Width(style.Fill), style.Height(height), style.Radius(10)).Label(label).OnClick(open).Children(func() {
+				ui.Text(label).Style(style.FontSize(12), style.TextColor(p.Muted))
+			})
+		})
+		ui.ButtonBase().Style(style.Width(style.Fill), style.Padding(6, 9), style.Radius(7), style.Hover(style.Background(p.Hover))).Label(f.Name).Tooltip(t("打开完整预览", "Open full preview")).OnClick(open).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Text(f.Name).Style(style.Grow(1), style.SingleLine(true), style.Ellipsis("…"), style.FontSize(12), style.TextColor(p.Ink))
+			})
+		})
+	})
+	return true
+}
+
+func (a *App) loadArtifactThumbnail(channelID, topicID string, f channels.Artifact, c *artifactThumbnailCache, key string, e *artifactThumbnail) {
+	e.phase = "fetching"
+	c.active++
+	gw := a.channelGW()
+	html := isDeliverableHTML(f)
+	// A headless tester has no native surface to snapshot.
+	if html && a.win == nil {
+		c.finish(e, nil)
+		return
+	}
+	go func() {
+		_, data, err := gw.readDeliverableArtifact(channelID, topicID, f)
+		var src ui.ImageSource
+		var pv *htmlbundle.Preview
+		if err == nil {
+			if html {
+				mime := f.Mime
+				if mime != htmlbundle.MIME {
+					mime = "text/html"
+				}
+				pv, err = htmlbundle.StartRenderedThumbnailPreview(data, mime)
+			} else {
+				svg := strings.HasSuffix(strings.ToLower(f.Name), ".svg") || strings.HasPrefix(f.Mime, "image/svg")
+				src = decodeArtifactThumbnail(data, svg)
+			}
+		}
+		a.post(func() {
+			if c.items[key] != e {
+				c.active--
+				if pv != nil {
+					pv.Close()
+				}
+				return
+			}
+			if err != nil || pv == nil {
+				c.finish(e, src)
+				return
+			}
+			if e.refs == 0 {
+				pv.Close()
+				c.active--
+				delete(c.items, key)
+				return
+			}
+			e.preview = pv
+			web, err := newThumbnailWebView(a.win, pv)
+			if err != nil {
+				c.finish(e, nil)
+				return
+			}
+			e.web, e.phase = web, "rendering"
+			e.rev++
+			var once sync.Once
+			web.Page().OnDidFinishLoad(func() {
+				once.Do(func() {
+					go func() {
+						// Wait for a script-driven document's first actual render;
+						// retry a blank or early snapshot within a strict deadline.
+						var bitmap ui.ImageSource
+						for _, settle := range []time.Duration{600 * time.Millisecond, 900 * time.Millisecond, 1400 * time.Millisecond} {
+							time.Sleep(settle)
+							if web.IsDestroyed() {
+								break
+							}
+							png, captureErr := web.CapturePage()
+							if captureErr == nil && nonBlankArtifactCapture(png) {
+								bitmap = decodeArtifactThumbnail(png, false)
+								if bitmap != nil {
+									break
+								}
+							}
+						}
+						a.post(func() {
+							if c.items[key] == e && e.phase == "rendering" {
+								c.finish(e, bitmap)
+							}
+						})
+					}()
+				})
+			})
+			time.AfterFunc(10*time.Second, func() {
+				a.post(func() {
+					if c.items[key] == e && e.phase == "rendering" {
+						c.finish(e, nil)
+					}
+				})
+			})
+		})
+	}()
+}
+
+// The selection is independent of the current conversation. Each read is bound
+// to the exact published version; changing files revokes the previous web origin.
+type deliverableDemo struct {
+	title              string
+	channelID, topicID string
+	file               channels.Artifact
+	entries            []channels.Artifact
+	loading            bool
+	err                string
+	preview            *htmlbundle.Preview
+	web                *mygo.WebView
+	image              ui.ImageSource
+	text               string
+	binary             bool
+	mobile             bool
+	load               func() ([]byte, string, error)
+	rev, generation    uint64
+	returnAnchor       *channelTimelineAnchor
+}
+
+func demoContainsArtifact(entries []channels.Artifact, f channels.Artifact) bool {
+	return slices.ContainsFunc(entries, func(e channels.Artifact) bool { return e.ID == f.ID && e.Version == f.Version })
+}
+
+func (d *deliverableDemo) versions() []channels.Artifact {
+	if d.file.ID == 0 {
+		return nil
+	}
+	var found []channels.Artifact
+	for _, f := range d.entries {
+		if f.ID == d.file.ID && !demoContainsArtifact(found, f) {
+			found = append(found, f)
+		}
+	}
+	if !demoContainsArtifact(found, d.file) {
+		found = append(found, d.file)
+	}
+	slices.SortFunc(found, func(x, y channels.Artifact) int { return y.Version - x.Version })
+	return found
+}
+
+func (d *deliverableDemo) files() []channels.Artifact {
+	var out []channels.Artifact
+	seen := map[int64]bool{}
+	for _, f := range d.entries {
+		if f.ID == 0 {
+			continue
+		}
+		if !seen[f.ID] {
+			if f.ID == d.file.ID {
+				f = d.file
+			}
+			seen[f.ID] = true
+			out = append(out, f)
+		}
+	}
+	if d.file.ID > 0 && !seen[d.file.ID] {
+		out = append(out, d.file)
+	}
+	return out
+}
+
+func (a *App) openDeliverableHTML(topicID string, f channelArtifact) {
+	if a.channels == nil {
+		return
+	}
+	anchor := a.captureChannelTimeline()
+	a.closeDeliverablePreview()
+	d := &deliverableDemo{returnAnchor: anchor, title: f.Name, channelID: a.deliverableChannelForTopic(topicID), topicID: topicID, file: f,
+		entries: append([]channels.Artifact(nil), a.channelGW().RenderArtifacts(topicID)...)}
+	if !demoContainsArtifact(d.entries, f) {
+		d.entries = append([]channels.Artifact{f}, d.entries...)
+	}
+	a.channels.dock.demo = d
+	a.loadDemoArtifact(d, f)
+	gw := a.channelGW()
+	// Fetch metadata only after a user explicitly opens the workspace. File
+	// contents are fetched independently on selection, never in a batch.
+	go func() {
+		files, err := gw.Artifacts(topicID, false)
+		a.post(func() {
+			if a.channels == nil || a.channels.dock.demo != d || err != nil {
+				return
+			}
+			d.entries = append([]channels.Artifact(nil), files...)
+			if !demoContainsArtifact(d.entries, d.file) {
+				d.entries = append([]channels.Artifact{d.file}, d.entries...)
+			}
+			d.rev++
+			a.notifyChannelsUI()
+		})
+	}()
+}
+
+func (a *App) loadDemoArtifact(d *deliverableDemo, f channels.Artifact) {
+	d.file, d.title = f, f.Name
+	gw := a.channelGW()
+	channelID, topicID := d.channelID, d.topicID
+	d.load = func() ([]byte, string, error) {
+		meta, data, err := gw.readDeliverableArtifact(channelID, topicID, f)
+		if err == nil && (meta.ID != f.ID || (f.Version > 0 && meta.Version != f.Version) || (f.Digest != "" && meta.Digest != f.Digest)) {
+			err = errors.New(t("成果版本校验失败", "Artifact version verification failed"))
+		}
+		mime := meta.Mime
+		if isDeliverableHTML(f) && mime != htmlbundle.MIME {
+			mime = "text/html"
+		}
+		return data, mime, err
+	}
+	a.loadDemoContent(d)
+}
+
+func artifactWorkspaceIcon(f channels.Artifact) string {
+	if isDeliverableHTML(f) {
+		return "file-code"
+	}
+	if isArtifactImage(f) || strings.HasSuffix(strings.ToLower(f.Name), ".svg") {
+		return "image"
+	}
+	return "file-text"
+}
+
+func (a *App) desktopArtifactPreviewWorkspace(d *deliverableDemo) {
+	p := a.palette
+	// This is the real middle workspace, not a dialog over the timeline.
+	ui.Column().Label(t("隔离 Demo 预览", "Isolated demo preview")).Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(0)).Children(func() {
+		watchUI(func() uint64 { return d.rev }, func(uint64) {
+			ui.Row().Style(style.Width(style.Fill), style.Height(lightsRowHeight), style.Padding(0, 14), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
+				a.desktopRevealControls()
+				a.desktopTopButton("chevron-left", t("关闭", "Close"), false, func() { a.backFromDeliverablePreview(d) }).Tooltip(t("返回原消息", "Back to conversation"))
+				ui.Text(d.title).Style(style.FontSize(16), style.FontWeight(550), style.TextColor(p.Ink), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				if versions := d.versions(); len(versions) > 0 {
+					label := fmt.Sprintf("v%d", d.file.Version)
+					if d.file.Version == versions[0].Version {
+						label += " " + t("最新", "Latest")
+					}
+					btn := ui.ButtonBase().Label(t("选择版本", "Select version")).Style(style.Height(29), style.Padding(0, 8), style.Radius(6), style.Gap(5), style.Align(style.Center), style.Background(p.Raised), style.Hover(style.Background(p.Hover)))
+					btn.Children(func() {
+						ui.Text(label).Style(style.FontSize(12), style.TextColor(p.Ink))
+						ui.Icon(Chrome("chevron-down")).Style(style.Width(12), style.Height(12), style.TextColor(p.Muted))
+					})
+					btn.PopoverMenuButton(func(menu *ui.Menu) {
+						for i, f := range versions {
+							f := f
+							caption := fmt.Sprintf("v%d", f.Version)
+							if i == 0 {
+								caption += " " + t("最新", "Latest")
+							}
+							menu.Item(caption).Checked(f.Version == d.file.Version).OnClick(func() {
+								if f.Version != d.file.Version {
+									a.loadDemoArtifact(d, f)
+								}
+							})
+						}
+					})
+				}
+				ui.Spacer()
+				if d.file.ID > 0 {
+					a.desktopTopButton("download", t("另存为", "Save as"), false, func() { a.saveTopicArtifact(d.topicID, d.file) })
+				}
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Height(39), style.Align(style.Center), style.Justify(style.Center), style.Gap(7)).Children(func() {
+				files := d.files()
+				i := slices.IndexFunc(files, func(f channels.Artifact) bool { return f.ID == d.file.ID })
+				a.desktopTopButton("chevron-left", t("上一份成果", "Previous artifact"), false, func() {
+					if i > 0 {
+						a.loadDemoArtifact(d, files[i-1])
+					}
+				}).Disabled(i <= 0)
+				if isDeliverableHTML(d.file) || d.file.ID == 0 {
+					a.desktopTopButton("monitor", t("桌面预览", "Desktop preview"), !d.mobile, func() { d.mobile = false; d.rev++; a.notifyChannelsUI() })
+					a.desktopTopButton("smartphone", t("手机预览", "Mobile preview"), d.mobile, func() { d.mobile = true; d.rev++; a.notifyChannelsUI() })
+				}
+				a.desktopTopButton("refresh", t("刷新预览", "Reload preview"), false, func() { a.loadDemoContent(d) }).Disabled(d.loading)
+				a.desktopTopButton("chevron-right", t("下一份成果", "Next artifact"), false, func() {
+					if i >= 0 && i+1 < len(files) {
+						a.loadDemoArtifact(d, files[i+1])
+					}
+				}).Disabled(i < 0 || i+1 >= len(files))
+			})
+			ground := mixColor(p.Drawer, p.Brand, .10)
+			ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(16), style.Background(ground), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				body := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Radius(9), style.Background(p.Surface), style.Overflow(style.Clip))
+				if d.mobile && (isDeliverableHTML(d.file) || d.file.ID == 0) {
+					body.Style(style.Width(375), style.MaxWidth(style.Percent(100)))
+				}
+				body.Children(func() {
+					switch {
+					case d.loading:
+						ui.Text(t("正在加载不可变成果…", "Loading immutable artifact…")).Style(style.Padding(20), style.TextColor(p.Muted))
+					case d.err != "":
+						ui.Text(d.err).Style(style.Padding(20), style.TextColor(p.Red), style.FontSize(13))
+						if d.preview != nil {
+							ui.Button(t("在浏览器打开隔离预览", "Open isolated preview in browser")).OnClick(func() {
+								if err := mygo.Shell.OpenExternal(d.preview.URL); err != nil {
+									a.notifyToast(ui.Toast{Title: err.Error(), Type: "error"})
+								}
+							})
+						}
+					case d.web != nil:
+						ui.WebView(d.web).Label(t("Demo 内容", "Demo content")).Style(style.Width(style.Fill), style.Height(style.Fill))
+					case d.preview != nil:
+						// The offscreen tester has no native browser surface. An
+						// actual window displays the real webview above.
+						ui.Text(t("隔离预览已准备就绪", "Isolated preview ready")).Style(style.Padding(16), style.TextColor(p.Muted))
+					case d.image != nil:
+						ui.Image(func() ui.ImageSource { return d.image }).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
+					case d.binary:
+						ui.Text(t("此文件类型无法直接预览，仍可下载。", "This file type cannot be previewed; you can download it.")).Style(style.Padding(20), style.TextColor(p.Muted))
+					default:
+						if editor.LanguageFor(d.title) != nil && !isMarkdownPath(d.title) {
+							editor.View(a.channelCodeEditor(d.title, d.text, nil)).Style(style.Width(style.Fill), style.Height(style.Fill))
+						} else {
+							ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("artifact-workspace-text:%s:%d:%d", d.topicID, d.file.ID, d.file.Version))).Style(style.Width(style.Fill), style.Grow(1), style.Padding(20)).Children(func() {
+								ui.Text(d.text).Style(style.FontSize(13), style.FontWeight(400), style.TextColor(p.Ink)).Selectable()
+							})
+						}
+					}
+				})
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Height(44), style.Padding(0, 14), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Icon(Chrome("shield-check")).Style(style.Width(15), style.Height(15), style.TextColor(p.Muted))
+				ui.Text(t("隔离预览 · 不可变版本", "Isolated preview · Immutable version")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+				if d.file.Message > 0 && d.topicID != "" {
+					a.workGhostAction("artifact-workspace-origin", "corner-down-right", t("定位原消息", "Locate original"), "", false, func() { a.returnToArtifactOrigin(d, false) })
+					a.workGhostAction("artifact-workspace-feedback", "reply", t("引用并反馈", "Quote and feedback"), "", true, func() { a.returnToArtifactOrigin(d, true) })
+				}
+			})
 		})
 	})
 }

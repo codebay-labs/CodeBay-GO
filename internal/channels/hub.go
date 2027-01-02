@@ -117,6 +117,7 @@ type memberLive struct {
 	createdTopics    int
 	finishing        bool
 	attempt          string
+	titleGeneration  string
 	lastAttempt      string
 	state            MemberState
 	activeMsgID      int64
@@ -150,6 +151,7 @@ type memberLive struct {
 	effectiveWorkDir string
 	worktreeBranch   string
 	workspaceOwner   string
+	coordinator      bool
 	caller           *protocol.CallerContext
 }
 
@@ -178,7 +180,6 @@ type Hub struct {
 	live       map[string]*memberLive // SessionKey(chID, topicID, memID) -> runtime
 	activeDirs map[string]dirActivity // hostDirKey -> active writer or rollback guard
 	paused     map[string]bool        // topicID -> auto-relay paused
-	autoTitles map[string]string      // topicID -> provisional title awaiting agent [[topic:...]] refinement
 	adapters   []ChannelAdapter
 	queueSeq   int
 }
@@ -187,24 +188,12 @@ type Hub struct {
 // outside internal locks whenever channel/topic state or messages update.
 func NewHub(store *Store, driver Driver, onChange func(channelID, topicID string)) *Hub {
 	return &Hub{
-		store:      store,
-		driver:     driver,
-		onChange:   onChange,
-		live:       map[string]*memberLive{},
-		paused:     map[string]bool{},
-		autoTitles: map[string]string{},
+		store:    store,
+		driver:   driver,
+		onChange: onChange,
+		live:     map[string]*memberLive{},
+		paused:   map[string]bool{},
 	}
-}
-
-// MarkTopicAutoTitle marks topicID so the first responding ACP member is asked
-// to emit a hidden [[topic:kind|title]] tag that refines provisionalTitle.
-func (h *Hub) MarkTopicAutoTitle(topicID, provisionalTitle string) {
-	if topicID == "" {
-		return
-	}
-	h.mu.Lock()
-	h.autoTitles[topicID] = provisionalTitle
-	h.mu.Unlock()
 }
 
 // SetOnEvent installs a fine-grained event callback. When set, stream deltas
@@ -1034,7 +1023,6 @@ func (h *Hub) closeTopicSessions(channelID string, topics []string, prefix strin
 	h.mu.Lock()
 	for _, id := range topics {
 		delete(h.paused, id)
-		delete(h.autoTitles, id)
 	}
 	for key := range h.live {
 		if strings.HasPrefix(key, prefix) {
@@ -1166,7 +1154,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			h.PostSystemNote(channelID, topicID, "自动接管已停止：话题状态或频道策略发生变化。")
 			return nil
 		}
-		if member.Remote != q.from.Remote || !sameDir(topic.EffectiveWorkDir(member), q.dir) ||
+		if ch.IsCoordinator(member) || member.Remote != q.from.Remote || !sameDir(topic.EffectiveWorkDir(member), q.dir) ||
 			effectiveIsolationMode(ch, topic) == IsolationWorktree {
 			h.PostSystemNote(channelID, topicID, "自动接管已停止：工作区已发生变化。")
 			return nil
@@ -1246,7 +1234,8 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	includeRoster := reset || !live.hasActiveSession || live.injectedRoster != rosterVer || live.injectedMember != member.ConfigVersion
 	mcpAttached := live.mcpAttached
 	injectProtocol := includeRoster || !live.mcpInjected || live.injectedMCP != mcpAttached
-	_, needTopicMeta := h.autoTitles[topicID]
+	titleGeneration := h.store.claimTopicAutoTitle(topicID)
+	needTopicMeta := titleGeneration != ""
 	skipped := make(map[int64]bool, len(live.skippedMsgIDs))
 	for id := range live.skippedMsgIDs {
 		skipped[id] = true
@@ -1262,6 +1251,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	}
 	attempt := newID("turn")
 	live.attempt = attempt
+	live.titleGeneration = titleGeneration
 	live.stage = stage
 	live.finishing = false
 	live.caller = cloneCaller(caller)
@@ -1281,6 +1271,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 	live.lastEventAt = time.Time{}
 	live.lastError = ""
 	live.workspaceOwner = ""
+	live.coordinator = ch.IsCoordinator(member)
 	h.mu.Unlock()
 
 	resumeSessionID, lastSeen, err := h.store.GetTopicMemberState(topicID, memberID)
@@ -1589,7 +1580,7 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 		return nil
 	}
 	var beforeTree string
-	if snapper := h.getSnapshotter(); snapper != nil && strings.TrimSpace(claim.dir) != "" {
+	if snapper := h.getSnapshotter(); snapper != nil && !ch.IsCoordinator(member) && strings.TrimSpace(claim.dir) != "" {
 		if tree := snapper.Capture(ctx, member.Remote, claim.dir); tree != "" {
 			beforeTree = tree
 			h.mu.Lock()
@@ -1610,7 +1601,11 @@ func (h *Hub) triggerMemberWithMessage(ctx context.Context, channelID, topicID, 
 			h.mu.Unlock()
 		}
 	}
-	h.beginTurnAudit(ctx, key, attempt, placeholder.ID, channelID, topicID, member, claim.dir, beforeTree, stage)
+	auditDir := claim.dir
+	if ch.IsCoordinator(member) {
+		auditDir = ""
+	}
+	h.beginTurnAudit(ctx, key, attempt, placeholder.ID, channelID, topicID, member, auditDir, beforeTree, stage)
 	if !h.IsActiveAttempt(key, attempt) {
 		return nil
 	}
@@ -1791,6 +1786,7 @@ func (h *Hub) OnStreamText(channelID, topicID, memberID, chunk string, replace b
 	msgID := m.activeMsgID
 	rawText := m.streamText.String()
 	tools := append([]ToolSummary(nil), m.tools...)
+	titleGeneration := m.titleGeneration
 	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
 	cleaned, _, _ = acp.ExtractNextHint(cleaned, true)
 	m.lastCleaned = cleaned
@@ -1799,7 +1795,7 @@ func (h *Hub) OnStreamText(channelID, topicID, memberID, chunk string, replace b
 	h.mu.Unlock()
 
 	if foundMeta {
-		h.applyAgentTopicMeta(topicID, autoTitle, autoKind)
+		h.applyAgentTopicMeta(topicID, titleGeneration, autoTitle, autoKind)
 	}
 
 	h.emitEvent(ChangeEvent{
@@ -1815,10 +1811,30 @@ func (h *Hub) OnStreamText(channelID, topicID, memberID, chunk string, replace b
 
 // OnToolUpdate records or updates a tool call summary on the member's active message.
 func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary) {
+	// ACP tool call IDs are provider-controlled. Never let an ordinary
+	// tool occupy the reserved input-receipt namespace.
+	if strings.HasPrefix(tool.CallID, "channel-input:") {
+		return
+	}
+	h.onToolUpdate(channelID, topicID, memberID, "", tool, false)
+}
+
+// OnInputUpdate attaches an explicit interaction receipt to the exact active
+// attempt, refusing a stale close or a duplicate reopening.
+func (h *Hub) OnInputUpdate(channelID, topicID, memberID, attempt string, tool ToolSummary, closing bool) {
+	// An old provider without attempt metadata may still show a pending
+	// card, but must never be attributed to a possibly newer history turn.
+	if attempt == "" || !strings.HasPrefix(tool.CallID, "channel-input:") || (!closing && !IsChannelInputTool(tool)) {
+		return
+	}
+	h.onToolUpdate(channelID, topicID, memberID, attempt, tool, closing)
+}
+
+func (h *Hub) onToolUpdate(channelID, topicID, memberID, attempt string, tool ToolSummary, closing bool) {
 	key := SessionKey(channelID, topicID, memberID)
 	h.mu.Lock()
 	m := h.live[key]
-	if m == nil || m.activeMsgID == 0 {
+	if m == nil || m.activeMsgID == 0 || (attempt != "" && m.attempt != attempt) {
 		h.mu.Unlock()
 		return
 	}
@@ -1826,6 +1842,16 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 	if tool.CallID != "" {
 		for i := range m.tools {
 			if m.tools[i].CallID == tool.CallID {
+				if IsChannelInputTool(m.tools[i]) {
+					if !closing || (m.tools[i].Status != "pending" && m.tools[i].Status != "closed") {
+						h.mu.Unlock()
+						return
+					}
+					// Preserve the original prompt, kind and request time.
+					previous := m.tools[i]
+					previous.Status, previous.Output, previous.EndedMs = tool.Status, tool.Output, tool.EndedMs
+					tool = previous
+				}
 				m.tools[i] = tool
 				updated = true
 				break
@@ -1833,11 +1859,16 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 		}
 	}
 	if !updated {
+		if closing {
+			h.mu.Unlock()
+			return
+		}
 		m.tools = append(m.tools, tool)
 	}
 	msgID := m.activeMsgID
 	rawText := m.streamText.String()
 	tools := append([]ToolSummary(nil), m.tools...)
+	titleGeneration := m.titleGeneration
 	cleaned, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(rawText)
 	cleaned, _, _ = acp.ExtractNextHint(cleaned, true)
 	m.lastCleaned = cleaned
@@ -1846,7 +1877,7 @@ func (h *Hub) OnToolUpdate(channelID, topicID, memberID string, tool ToolSummary
 	h.mu.Unlock()
 
 	if foundMeta {
-		h.applyAgentTopicMeta(topicID, autoTitle, autoKind)
+		h.applyAgentTopicMeta(topicID, titleGeneration, autoTitle, autoKind)
 	}
 
 	h.emitEvent(ChangeEvent{
@@ -1952,6 +1983,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 		h.failAttempt(channelID, topicID, memberID, attempt, warning, &finalText)
 		return
 	}
+	titleGeneration := m.titleGeneration
 	cleanedFinal, autoTitle, autoKind, foundMeta := ExtractTopicMetaTag(finalText)
 	cleanedFinal, nextHint, foundHint := acp.ExtractNextHint(cleanedFinal, false)
 	finalText = strings.TrimSpace(cleanedFinal)
@@ -1961,16 +1993,11 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	work.Tokens, work.Cost, work.Tools = tokens, cost, len(tools)
 	m.finishing = true
 	snapDir, snapper := m.effectiveWorkDir, h.snapshotter
+	coordinator := m.coordinator
 	h.mu.Unlock()
 
 	if foundMeta {
-		h.applyAgentTopicMeta(topicID, autoTitle, autoKind)
-	} else {
-		// Clear pending auto-title request after the first turn completes even if
-		// the agent omitted the tag, so later turns do not keep asking for it.
-		h.mu.Lock()
-		delete(h.autoTitles, topicID)
-		h.mu.Unlock()
+		h.applyAgentTopicMeta(topicID, titleGeneration, autoTitle, autoKind)
 	}
 
 	ch, err := h.store.GetChannel(channelID)
@@ -1986,7 +2013,7 @@ func (h *Hub) CompleteAttempt(ctx context.Context, channelID, topicID, memberID,
 	// Capture before releasing the active directory marker. Never hold the
 	// hub or publication mutex during local Git or remote I/O.
 	var afterTree string
-	if snapper != nil && strings.TrimSpace(snapDir) != "" {
+	if snapper != nil && !coordinator && strings.TrimSpace(snapDir) != "" {
 		afterTree = snapper.Capture(ctx, self.Remote, snapDir)
 	}
 	audit := h.captureTurnAudit(msgID, afterTree)
@@ -2337,31 +2364,16 @@ func (h *Hub) failAttempt(channelID, topicID, memberID, attempt, errMsg string, 
 	h.notifyEvent(ChangeEvent{Kind: ChangeMessage, ChannelID: channelID, TopicID: topicID, MemberID: memberID, MessageID: msgID, Reason: protocol.ReasonTurnFailed})
 }
 
-func (h *Hub) applyAgentTopicMeta(topicID, title string, kind TopicKind) {
-	if topicID == "" || title == "" {
+func (h *Hub) applyAgentTopicMeta(topicID, generation, title string, kind TopicKind) {
+	if topicID == "" || generation == "" || !validAutoTopicTitle(title) {
 		return
 	}
-	h.mu.Lock()
-	provisional, pending := h.autoTitles[topicID]
-	if !pending {
-		h.mu.Unlock()
-		return
-	}
-	delete(h.autoTitles, topicID)
-	h.mu.Unlock()
-
 	top, err := h.store.GetTopic(topicID)
-	if err != nil {
+	if err != nil || h.store.RequireExecutionOwner(top.ChannelID) != nil {
 		return
 	}
-	// Never overwrite a title the user already edited manually.
-	if provisional != "" && top.Title != provisional && top.Title != "默认对话" {
-		return
-	}
-	top.Title = title
-	top.Kind = NormalizeTopicKind(kind)
-	if _, err := h.store.UpdateTopic(top); err == nil {
-		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: top.ChannelID, TopicID: top.ID})
+	if changed, err := h.store.adoptTopicAutoTitle(topicID, generation, title, kind); err == nil && changed {
+		h.emitEvent(ChangeEvent{Kind: ChangeMeta, ChannelID: top.ChannelID, TopicID: topicID})
 	}
 }
 
@@ -2402,6 +2414,17 @@ func (h *Hub) notifyEvent(ev ChangeEvent) {
 	if onChange != nil {
 		onChange(ev.ChannelID, ev.TopicID)
 	}
+}
+
+// ExecutionPolicies is sent on every cold or warm turn to local and remote
+// executors. Coordinator restrictions are intentionally independent of topic
+// read-only mode so a lead can delegate write tasks to eligible specialists.
+func (r TurnRequest) ExecutionPolicies() []policy.Rule {
+	rules := CoordinatorPolicies(r.Channel, r.Member)
+	if r.ReadOnly {
+		rules = append(rules, ReadOnlyTurnPolicies(r.Member.Remote)...)
+	}
+	return rules
 }
 
 // ReadOnlyTurnPolicies returns hard prohibitions injected for a single

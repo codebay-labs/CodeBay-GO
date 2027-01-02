@@ -3938,6 +3938,60 @@
                               }
                             ]
                           },
+                          "input_receipt_count": {
+                            "type": "integer"
+                          },
+                          "input_receipts": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "properties": {
+                                    "command": {
+                                      "type": "string"
+                                    },
+                                    "detail": {
+                                      "type": "string"
+                                    },
+                                    "ended_ms": {
+                                      "type": "integer"
+                                    },
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "output": {
+                                      "type": "string"
+                                    },
+                                    "phase": {
+                                      "type": "string"
+                                    },
+                                    "phase_idx": {
+                                      "type": "integer"
+                                    },
+                                    "saved_tokens": {
+                                      "type": "integer"
+                                    },
+                                    "started_ms": {
+                                      "type": "integer"
+                                    },
+                                    "status": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "kind": {
                             "type": "string"
                           },
@@ -3953,6 +4007,9 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "progress_text": {
+                            "type": "string"
                           },
                           "retryable": {
                             "type": "boolean"
@@ -3973,6 +4030,9 @@
                             "type": "string"
                           },
                           "tool_count": {
+                            "type": "integer"
+                          },
+                          "tool_issue_count": {
                             "type": "integer"
                           },
                           "tool_names": {
@@ -4254,6 +4314,60 @@
                           }
                         ]
                       },
+                      "input_receipt_count": {
+                        "type": "integer"
+                      },
+                      "input_receipts": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "properties": {
+                                "command": {
+                                  "type": "string"
+                                },
+                                "detail": {
+                                  "type": "string"
+                                },
+                                "ended_ms": {
+                                  "type": "integer"
+                                },
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "output": {
+                                  "type": "string"
+                                },
+                                "phase": {
+                                  "type": "string"
+                                },
+                                "phase_idx": {
+                                  "type": "integer"
+                                },
+                                "saved_tokens": {
+                                  "type": "integer"
+                                },
+                                "started_ms": {
+                                  "type": "integer"
+                                },
+                                "status": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "kind": {
                         "type": "string"
                       },
@@ -4269,6 +4383,9 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "progress_text": {
+                        "type": "string"
                       },
                       "retryable": {
                         "type": "boolean"
@@ -4289,6 +4406,9 @@
                         "type": "string"
                       },
                       "tool_count": {
+                        "type": "integer"
+                      },
+                      "tool_issue_count": {
                         "type": "integer"
                       },
                       "tool_names": {

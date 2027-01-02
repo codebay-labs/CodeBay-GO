@@ -79,6 +79,11 @@ func New(opts Options) (*Service, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	// Best-effort correction of unmistakable legacy path-only titles.
+	// A title repair failure must not prevent the daemon from starting.
+	if _, err := store.RepairLegacyPathTopicTitles(); err != nil {
+		fmt.Fprintln(os.Stderr, "channel topic title repair:", err)
+	}
 	svc := &Service{
 		store:     store,
 		agents:    opts.Agents,
@@ -314,6 +319,7 @@ func (s *Service) Register(reg *rpc.Registry) {
 	reg.RegisterWithMeta(protocol.MethodChannelsMessagesList, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.messagesList)
 	reg.RegisterWithMeta(protocol.MethodChannelsMessagesPage, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.messagesPage)
 	reg.RegisterWithMeta(protocol.MethodChannelsMessageTools, rpc.ScopedMeta(false, true, protocol.ScopeChatRead), s.messagesTools)
+	reg.RegisterWithMeta(protocol.MethodChannelsInputReceipts, rpc.LocalOnlyMeta(false, true), s.inputReceipts)
 	reg.RegisterWithMeta(protocol.MethodChannelsFilePreview, rpc.ScopedMeta(false, true, protocol.ScopeFilesRead), s.filePreview)
 	reg.RegisterWithMeta(protocol.MethodChannelsSend, rpc.ScopedMeta(true, false, protocol.ScopeChatSend), s.send)
 	reg.RegisterWithMeta(protocol.MethodChannelsSideStart, rpc.ScopedMeta(true, false, protocol.ScopeRuntimeControl), s.sideStart)
@@ -580,11 +586,8 @@ func (s *Service) topicCreate(_ context.Context, raw json.RawMessage) (any, erro
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	out, err := s.store.CreateTopic(p.Topic)
+	out, err := s.store.CreateTopic(p.Topic, p.AutoTitle)
 	if err == nil {
-		if p.AutoTitle && s.hub != nil {
-			s.hub.MarkTopicAutoTitle(out.ID, out.Title)
-		}
 		s.emitMeta(out.ChannelID, out.ID)
 	}
 	return out, err
@@ -598,11 +601,8 @@ func (s *Service) topicUpdate(_ context.Context, raw json.RawMessage) (any, erro
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, err
 	}
-	out, err := s.store.UpdateTopic(p.Topic)
+	out, err := s.store.UpdateTopic(p.Topic, p.AutoTitle)
 	if err == nil {
-		if p.AutoTitle && s.hub != nil {
-			s.hub.MarkTopicAutoTitle(out.ID, out.Title)
-		}
 		s.emitMeta(out.ChannelID, out.ID)
 	}
 	return out, err

@@ -220,26 +220,30 @@ type wireContext struct {
 
 // wireMessage decodes only the message fields exposed to the phone.
 type wireMessage struct {
-	SenderID     string            `json:"sender_id"`
-	ID           int64             `json:"id"`
-	SenderType   string            `json:"sender_type"`
-	Source       string            `json:"source"`
-	SenderName   string            `json:"sender_name"`
-	SenderHandle string            `json:"sender_handle"`
-	SenderRemote string            `json:"sender_remote"`
-	Text         string            `json:"text"`
-	Status       string            `json:"status"`
-	CreatedAt    time.Time         `json:"created_at"`
-	Tools        []json.RawMessage `json:"tools"`
-	ToolCount    int               `json:"tool_count"`
-	Images       []json.RawMessage `json:"images"`
-	Mentions     []string          `json:"mentions"`
-	TriggerID    int64             `json:"trigger_id"`
-	DurationMs   int64             `json:"duration_ms"`
-	WorkAction   string            `json:"work_action"`
-	DispatchMode string            `json:"dispatch_mode"`
-	Hop          int               `json:"hop"`
-	Context      json.RawMessage   `json:"context"`
+	SenderID          string            `json:"sender_id"`
+	ID                int64             `json:"id"`
+	SenderType        string            `json:"sender_type"`
+	Source            string            `json:"source"`
+	SenderName        string            `json:"sender_name"`
+	SenderHandle      string            `json:"sender_handle"`
+	SenderRemote      string            `json:"sender_remote"`
+	Text              string            `json:"text"`
+	ProgressText      string            `json:"progress_text"`
+	Status            string            `json:"status"`
+	CreatedAt         time.Time         `json:"created_at"`
+	Tools             []json.RawMessage `json:"tools"`
+	ToolCount         int               `json:"tool_count"`
+	InputReceipts     []json.RawMessage `json:"input_receipts"`
+	InputReceiptCount int               `json:"input_receipt_count"`
+	ToolIssueCount    int               `json:"tool_issue_count"`
+	Images            []json.RawMessage `json:"images"`
+	Mentions          []string          `json:"mentions"`
+	TriggerID         int64             `json:"trigger_id"`
+	DurationMs        int64             `json:"duration_ms"`
+	WorkAction        string            `json:"work_action"`
+	DispatchMode      string            `json:"dispatch_mode"`
+	Hop               int               `json:"hop"`
+	Context           json.RawMessage   `json:"context"`
 }
 
 type wireMessagePage struct {
@@ -630,6 +634,19 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 		createdAt = w.CreatedAt.UnixMilli()
 	}
 	tools, toolNames, toolCount := sanitizeTools(w.Tools, w.ToolCount)
+	var receipts []Tool
+	for _, raw := range w.InputReceipts {
+		if len(receipts) >= 8 {
+			break
+		}
+		var wt wireTool
+		if json.Unmarshal(raw, &wt) != nil || (wt.Kind != "channel_permission" && wt.Kind != "channel_question") {
+			continue
+		}
+		if t, ok := sanitizeTool(wt); ok {
+			receipts = append(receipts, t)
+		}
+	}
 	images := sanitizeImages(w.Images)
 	mentions := sanitizeMentions(w.Mentions)
 	context := sanitizeContext(w.Context)
@@ -644,34 +661,42 @@ func sanitizeMessage(w wireMessage) MessageInfo {
 	}
 	kind := mapMessageKind(w.SenderType)
 	status := mapMessageStatus(w.Status)
+	progressText := ""
+	if status == "running" && kind == "member" && strings.TrimSpace(w.Text) == "" {
+		progressText = clipChatText(strings.TrimSpace(w.ProgressText), 2048, false)
+	}
 	rawStatus := strings.ToLower(strings.TrimSpace(w.Status))
 	editable := kind == "user" && strings.TrimSpace(w.Source) == "codebay_ui" && rawStatus == "done" &&
 		(strings.TrimSpace(w.Text) != "" || len(images) > 0)
 	retryable := kind == "member" && (rawStatus == "error" || rawStatus == "failed" || rawStatus == "cancelled" || rawStatus == "canceled")
 	deletable := rawStatus == "error" || rawStatus == "failed"
 	return MessageInfo{
-		SenderID:     w.SenderID,
-		ID:           w.ID,
-		Sender:       sender,
-		SenderRemote: strings.TrimSpace(w.SenderRemote),
-		Kind:         kind,
-		Text:         w.Text,
-		Status:       status,
-		Editable:     editable,
-		Retryable:    retryable,
-		Deletable:    deletable,
-		CreatedAt:    createdAt,
-		ToolNames:    toolNames,
-		Tools:        tools,
-		ToolCount:    toolCount,
-		Images:       images,
-		Mentions:     mentions,
-		TriggerID:    triggerID,
-		DurationMs:   durationMs,
-		WorkAction:   sanitizeWorkAction(w.WorkAction),
-		DispatchMode: sanitizeDispatchMode(w.DispatchMode),
-		Hop:          hop,
-		Context:      context,
+		SenderID:          w.SenderID,
+		ID:                w.ID,
+		Sender:            sender,
+		SenderRemote:      strings.TrimSpace(w.SenderRemote),
+		Kind:              kind,
+		Text:              w.Text,
+		ProgressText:      progressText,
+		Status:            status,
+		Editable:          editable,
+		Retryable:         retryable,
+		Deletable:         deletable,
+		CreatedAt:         createdAt,
+		ToolNames:         toolNames,
+		Tools:             tools,
+		ToolCount:         toolCount,
+		InputReceipts:     receipts,
+		InputReceiptCount: max(len(receipts), w.InputReceiptCount),
+		ToolIssueCount:    max(0, w.ToolIssueCount),
+		Images:            images,
+		Mentions:          mentions,
+		TriggerID:         triggerID,
+		DurationMs:        durationMs,
+		WorkAction:        sanitizeWorkAction(w.WorkAction),
+		DispatchMode:      sanitizeDispatchMode(w.DispatchMode),
+		Hop:               hop,
+		Context:           context,
 	}
 }
 

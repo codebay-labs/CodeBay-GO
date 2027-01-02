@@ -256,9 +256,7 @@ func TestPairingPopoverStartsWithConfiguredPortShowsQRAndStopsOnEscape(tst *test
 		return nil
 	}
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing QR active")
 	select {
 	case port := <-startedPort:
@@ -323,7 +321,7 @@ func TestPairingPopoverClosePathsStopService(tst *testing.T) {
 		{
 			name: "click outside",
 			close: func(_ *testing.T, tt *ui.Tester, _ *App) {
-				tt.ClickAt(ui.Point{X: 900, Y: 400})
+				tt.ClickAt(ui.Point{X: 1150, Y: 400})
 			},
 		},
 	}
@@ -342,9 +340,7 @@ func TestPairingPopoverClosePathsStopService(tst *testing.T) {
 				return nil
 			}
 			tt := newPairingTester(a)
-			if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-				tst.Fatal(err)
-			}
+			a.openPairingPopover()
 			waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing QR active")
 			tc.close(tst, tt, a)
 			waitUntil(tst, tt, func() bool { return stops.Load() >= 1 }, "stop RPC")
@@ -378,9 +374,20 @@ func TestPairingPopoverMutualExclusionWithDaemonAndQuota(tst *testing.T) {
 	qs.loading[""] = true
 	tt := newPairingTester(a)
 
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
+	if err := tt.Click(t("管理与设置", "Management & settings")); err != nil {
 		tst.Fatal(err)
 	}
+	tt.Frame()
+	if err := tt.Click(t("手机配对", "Mobile pairing")); err != nil {
+		tst.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.settingsOpen || a.settingsPage != settingsPageIndex("pairing") || st.open || starts.Load() != 0 {
+		tst.Fatal("public pairing entry must route to settings without an invite")
+	}
+	// Exercise the retained invitation controller explicitly, independent from the settings entry.
+	a.closeSettings()
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qr != nil }, "pairing active")
 
 	a.toggleDaemonPopover()
@@ -441,9 +448,7 @@ func TestPairingStaleStartDoesNotOverwriteNewQR(tst *testing.T) {
 		return nil
 	}
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool {
 		select {
 		case <-firstEntered:
@@ -515,9 +520,7 @@ func TestPairingStaleRefreshDoesNotOverwriteNewQR(tst *testing.T) {
 		return nil
 	}
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qrPayload == oldPayload }, "initial QR")
 	if err := tt.Click(t("刷新二维码", "Refresh QR")); err != nil {
 		tst.Fatal(err)
@@ -574,9 +577,7 @@ func TestPairingPopoverPollingTransitions(tst *testing.T) {
 		}
 	}
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return snapshots.Load() >= 1 && st.snap.PairedDevices == 1 && st.qr != nil }, "active snapshot poll")
 	joined := strings.Join(tt.Texts(), "\n")
 	if !strings.Contains(joined, t("有效期剩余", "Expires in")) {
@@ -631,9 +632,7 @@ func TestPairingPopoverPortValidationAndApply(tst *testing.T) {
 		return activePairSnapshot(payload, 120000, 0), nil
 	}
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qrPayload == payloadA }, "initial default-port QR")
 
 	portsMu.Lock()
@@ -644,7 +643,7 @@ func TestPairingPopoverPortValidationAndApply(tst *testing.T) {
 	}
 
 	scrollToPort := func() {
-		tt.Scroll(ui.Point{X: 260, Y: 620}, 0, 600)
+		tt.Scroll(ui.Point{X: 640, Y: 620}, 0, 600)
 		tt.Frame()
 	}
 	for _, bad := range []string{"0", "70000"} {
@@ -720,9 +719,7 @@ func TestPairingRefreshFallsBackToStart(tst *testing.T) {
 		return daemonPairingSnapshot{}, protocol.Errorf(protocol.CodeInvalidRequest, "pairing not running")
 	}
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.qrPayload == payloadA }, "initial QR")
 	if err := tt.Click(t("刷新二维码", "Refresh QR")); err != nil {
 		tst.Fatal(err)
@@ -744,9 +741,7 @@ func TestPairingPopoverSanitizesStartError(tst *testing.T) {
 		return daemonPairingSnapshot{}, protocol.Errorf(protocol.CodeInternal, "secret payload=%s /opt/example/code token=abc", payload)
 	}
 	tt := newPairingTester(a)
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.errMsg != "" }, "start error")
 	tt.Frame()
 	if st.qr != nil || st.qrPayload != "" {
@@ -826,7 +821,7 @@ func TestPairingPopoverUnpairDevice(tst *testing.T) {
 			tst.Fatal(err)
 		}
 	}
-	click(t("手机配对", "Phone pairing"))
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.snap.PairedDevices == 1 }, "paired device")
 	tt.Frame()
 	click(t("取消配对", "Unpair"))
@@ -887,7 +882,7 @@ func TestPairingPopoverGroupsSamePeerAndUnpairsOne(tst *testing.T) {
 			tst.Fatal(err)
 		}
 	}
-	click(t("手机配对", "Phone pairing"))
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && st.snap.PairedDevices == 2 }, "paired devices")
 	tt.Frame()
 	joined := strings.Join(tt.Texts(), "\n")
@@ -963,7 +958,7 @@ func TestPairingPermissionsRPC(tst *testing.T) {
 			tst.Fatal(err)
 		}
 	}
-	click(t("手机配对", "Phone pairing"))
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && len(st.snap.Devices) == 1 }, "paired")
 	click(t("权限", "Permissions"))
 	waitUntil(tst, tt, func() bool { return st.snap.Devices[0].HasScope("chat:read") }, "grants")
@@ -996,9 +991,7 @@ func TestPairingScopesConflictReload(tst *testing.T) {
 	defer ln.Close()
 	tt := newPairingTester(a)
 	st.scopeID, st.scopeBusy = "stale", "stale"
-	if err := tt.Click(t("手机配对", "Phone pairing")); err != nil {
-		tst.Fatal(err)
-	}
+	a.openPairingPopover()
 	waitUntil(tst, tt, func() bool { return st.open && !st.loading && len(st.snap.Devices) == 1 }, "open")
 	if st.scopeID != "" || st.scopeBusy != "" {
 		tst.Fatal("stale permissions on open")
@@ -1017,5 +1010,54 @@ func TestPairingScopesConflictReload(tst *testing.T) {
 	a.closePairingPopover()
 	if st.scopeID != "" || st.scopeBusy != "" {
 		tst.Fatal("stale permissions on close")
+	}
+}
+
+func TestSettingsPairingOwnsExplicitInviteAndReadOnlyManagement(tst *testing.T) {
+	a := newPairingTestApp(tst)
+	st := a.pairingState()
+	st.pollInterval = time.Hour
+	var starts, stops, reads atomic.Int32
+	snapshot := activePairSnapshot(testPairPayload("fixture"), 120000, 1)
+	snapshot.Devices = []chatbridge.PairedDevice{{ID: "fixture-phone", Peer: "Fixture phone"}}
+	st.snapshotFn = func(context.Context) (daemonPairingSnapshot, error) { reads.Add(1); return snapshot, nil }
+	st.startFn = func(context.Context, int) (daemonPairingSnapshot, error) { starts.Add(1); return snapshot, nil }
+	st.stopFn = func(context.Context) error { stops.Add(1); return nil }
+	a.openSettingsPage("pairing")
+	tt := ui.NewTester(a.SettingsViewForRender(), 1060, 720)
+	tt.Frame()
+	waitUntil(tst, tt, func() bool { return tt.HasText("Fixture phone") }, "overview reads devices")
+	if starts.Load() != 0 || st.open {
+		tst.Fatal("overview created a pairing invitation")
+	}
+	if err := tt.Click(t("权限与解除配对", "Permissions & unpair")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return st.settingsOwner && st.open && !st.loading }, "settings management opened")
+	if starts.Load() != 0 || st.inviteRequested || st.qr != nil || st.snap.Code != "" || st.snap.Payload != "" {
+		tst.Fatal("management opened or exposed an invitation")
+	}
+	if !a.settingsOpen || !tt.HasText(t("尚未生成邀请", "No invitation generated")) {
+		tst.Fatalf("management not rendered in settings: %v", tt.Texts())
+	}
+	a.closeSettingsPairingPopover()
+	tt.Frame()
+	if stops.Load() != 0 {
+		tst.Fatal("read-only close revoked existing pairing")
+	}
+	if err := tt.Click(t("打开配对 · 生成二维码", "Open pairing · Generate QR")); err != nil {
+		tst.Fatal(err)
+	}
+	waitUntil(tst, tt, func() bool { return starts.Load() == 1 && st.settingsOwner && st.open && st.qr != nil }, "explicit invite rendered in settings")
+	main := ui.NewTester(func() { a.pairingPopover() }, 1060, 720)
+	main.Frame()
+	if main.HasText(t("复制配对链接", "Copy pairing link")) {
+		tst.Fatal("duplicate pairing controller on main window")
+	}
+	a.closeSettings()
+	tt.Frame()
+	waitUntil(tst, tt, func() bool { return stops.Load() == 1 && !st.open }, "settings close revoked invite")
+	if st.qr != nil || st.invite != "" || st.snap.Payload != "" {
+		tst.Fatal("closing settings retained an invite")
 	}
 }

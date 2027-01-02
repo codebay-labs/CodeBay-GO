@@ -500,5 +500,9 @@ func (w Workspace) requestReview(ch Channel, self Member, r *WorkTurn) {
 			}
 		}
 	}
-	r.addRequest(owner, fmt.Sprintf("Review assignment #%d and reply #%d independently. Verify results and report unfinished work.", assignment.ID, r.ID))
+	if ch.IsCoordinator(owner) {
+		r.addRequest(owner, fmt.Sprintf("Summarize confirmed progress from assignment #%d and reply #%d. Report open issues; delegate any further work, do not execute verification yourself.", assignment.ID, r.ID))
+	} else {
+		r.addRequest(owner, fmt.Sprintf("Review assignment #%d and reply #%d independently. Verify results and report unfinished work.", assignment.ID, r.ID))
+	}
 }

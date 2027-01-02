@@ -138,6 +138,7 @@ const (
 	MethodFeishuRPCV3                      = "feishu.rpc.v3"
 	MethodFeishuRPCV4                      = "feishu.rpc.v4"
 	MethodChannelsPreviews                 = "channels.previews"
+	MethodChannelsInputReceipts            = "channels.input_receipts"
 	MethodChannelsList                     = "channels.list"
 	MethodChannelsGet                      = "channels.get"
 	MethodChannelsCreate                   = "channels.create"

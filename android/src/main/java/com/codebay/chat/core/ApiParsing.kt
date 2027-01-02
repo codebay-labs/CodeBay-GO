@@ -160,6 +160,13 @@ object ApiParsing {
             editable = (item.editable ?: false),
             retryable = (item.retryable ?: false),
             deletable = (item.deletable ?: false),
+            progressText = item.progress_text.orEmpty(),
+            toolWindowLoaded = parsedTools.isNotEmpty(),
+            inputReceipts = item.input_receipts?.mapIndexedNotNull { index, row ->
+                parseTool(row, -1 - index)?.takeIf(TurnPresentation::isInputReceipt)
+            },
+            inputReceiptCount = item.input_receipt_count?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt(),
+            toolIssueCount = item.tool_issue_count?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt(),
         )
     }
 

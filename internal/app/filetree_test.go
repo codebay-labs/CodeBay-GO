@@ -279,6 +279,11 @@ func TestFileTreeMakesFilesInTheReadingLayout(tst *testing.T) {
 	tester := ui.NewTester(state.View, 1280, 820)
 	tester.Frame()
 
+	if err := tester.Click(t("资源管理器", "Explorer")); err != nil {
+		tst.Fatal(err)
+	}
+	tester.Frame()
+
 	newFile := t("新建文件…", "New File…")
 	if err := tester.RightClick("internal"); err != nil {
 		tst.Fatal(err)

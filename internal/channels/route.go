@@ -59,7 +59,7 @@ func Arbitrate(in RouteInput) (Route, bool) {
 	var allowed []Member
 	var blocked []Blocked
 	for _, m := range in.Channel.Members {
-		if !m.Enabled || !m.Executes() {
+		if !m.Enabled || !m.Executes() || in.Channel.IsCoordinator(m) {
 			continue
 		}
 		if rule := policy.Check(in.Channel.Policies, m.Remote, []policy.Capability{in.Need}, ""); rule != nil {
@@ -195,7 +195,7 @@ func uniqueHost(members []Member, host string) bool {
 // reroute always wins over the computed order.
 func RerouteFor(ch Channel, from Member, rule policy.Rule, in RouteInput) (Route, bool) {
 	if handle := strings.TrimSpace(rule.Reroute); handle != "" {
-		if m, ok := ch.MemberByHandle(handle); ok && m.Enabled {
+		if m, ok := ch.MemberByHandle(handle); ok && m.Enabled && !ch.IsCoordinator(m) {
 			return Route{
 				Member: m,
 				Why:    "频道策略指定由 " + m.Label() + " 承担" + becauseOf(rule),

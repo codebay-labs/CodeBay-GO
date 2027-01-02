@@ -43,7 +43,7 @@ func TestChannelRulePersistenceAndDispatch(t *testing.T) {
 	}
 	h.SendUserMessage(ctx, ch.ID, top.ID, "验证改动")
 	first, _ = d.pop()
-	if !strings.Contains(first.Prompt, ch.Collaboration.Instructions) || strings.Contains(first.Prompt, "验收附带日志") || strings.Contains(first.Prompt, promptLeadWarmHint) {
+	if !strings.Contains(first.Prompt, ch.Collaboration.Instructions) || strings.Contains(first.Prompt, "验收附带日志") || !strings.Contains(first.Prompt, promptLeadWarmHint) {
 		t.Fatal("stale rules", first.Prompt)
 	}
 	call := channelmcp.Call{Name: "member_dispatch", Args: channelmcp.Args{Target: "role:build", Text: "编译"}}

@@ -76,9 +76,9 @@ func (a *App) projectDialogsView() {
 		open := ui.NewSignal(true)
 		panelDialog(open, func(panel ui.Element) {
 			panelForm(420).Children(func() {
-				ui.Text(t("重命名项目", "Rename project")).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(t("重命名项目", "Rename project"), t("关闭", "Close"), func() { open.Set(false) })
 				draft := bindUI(&st.renameDraft)
-				input := ui.TextInput(draft).Placeholder(t("输入项目名称", "Enter project name"))
+				input := panelTextInput(p, draft).Placeholder(t("输入项目名称", "Enter project name"))
 				input.AutoFocus()
 				input.Style(s.Width(s.Fill))
 				submit := func() {
@@ -90,10 +90,10 @@ func (a *App) projectDialogsView() {
 				}
 				input.OnSubmit(submit)
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						open.Set(false)
 					})
-					panelPrimaryButton(t("重命名", "Rename")).Disabled(func() bool {
+					dialogPrimaryButton(t("重命名", "Rename")).Disabled(func() bool {
 						return strings.TrimSpace(draft.Get()) == ""
 					}).OnClick(submit)
 				})
@@ -108,7 +108,7 @@ func (a *App) projectDialogsView() {
 	if st.remoteOpen {
 		modalUI(&st.remoteOpen, func() {
 			panelForm(420).Children(func() {
-				ui.Text(t("添加远程项目", "Add remote project")).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(t("添加远程项目", "Add remote project"), t("关闭", "Close"), func() { st.remoteOpen = false })
 				submit := func() {
 					if a.commitRemoteProject() {
 						st.remoteOpen = false
@@ -122,10 +122,10 @@ func (a *App) projectDialogsView() {
 					}
 				})
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						st.remoteOpen = false
 					})
-					panelPrimaryButton(t("添加", "Add")).OnClick(submit)
+					dialogPrimaryButton(t("添加", "Add")).OnClick(submit)
 				})
 			})
 		})
@@ -133,17 +133,17 @@ func (a *App) projectDialogsView() {
 	if st.addChoiceOpen {
 		modalUI(&st.addChoiceOpen, func() {
 			panelForm(420).Children(func() {
-				ui.Text(t("添加项目", "Add project")).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(t("添加项目", "Add project"), t("关闭", "Close"), func() { st.addChoiceOpen = false })
 				ui.Text(t("项目在哪里？", "Where does the project live?")).Style(s.FontSize(listItemFont))
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						st.addChoiceOpen = false
 					})
 					ui.Button(t("本地项目…", "Local project…")).OnClick(func() {
 						st.addChoiceOpen = false
 						a.pickProject()
 					})
-					panelPrimaryButton(t("远程项目（SSH）…", "Remote project (SSH)…")).OnClick(func() {
+					dialogPrimaryButton(t("远程项目（SSH）…", "Remote project (SSH)…")).OnClick(func() {
 						st.addChoiceOpen = false
 						a.beginRemoteProject()
 					})
@@ -155,7 +155,7 @@ func (a *App) projectDialogsView() {
 		open := ui.NewSignal(true)
 		panelDialog(open, func(panel ui.Element) {
 			panelForm(420).Children(func() {
-				ui.Text(t("项目设置", "Project Settings")).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(t("项目设置", "Project Settings"), t("关闭", "Close"), func() { open.Set(false) })
 				submit := func() {
 					if a.commitProjectSettings() {
 						open.Set(false)
@@ -173,10 +173,10 @@ func (a *App) projectDialogsView() {
 					}
 				})
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						open.Set(false)
 					})
-					panelPrimaryButton(t("保存", "Save")).OnClick(submit)
+					dialogPrimaryButton(t("保存", "Save")).OnClick(submit)
 				})
 			})
 		})
@@ -190,10 +190,10 @@ func (a *App) projectDialogsView() {
 		open := ui.NewSignal(true)
 		panelDialog(open, func(panel ui.Element) {
 			panelForm(420).Children(func() {
-				ui.Text(t("移除项目", "Remove project")).Style(panelTitle(p.Ink))
+				a.desktopDialogHeader(t("移除项目", "Remove project"), t("关闭", "Close"), func() { open.Set(false) })
 				ui.Textf(t("移除「%s」？会关闭它的标签页并清掉本地会话索引；磁盘文件不动，远程项目也只是断开，服务器 daemon 不受影响。", "Remove \"%s\"? Its tabs close and the local session index is cleared; files on disk stay, and a remote project only disconnects — the server daemon is untouched."), st.removeName).Style(s.FontSize(listItemFont))
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						open.Set(false)
 					})
 					dangerButton(t("移除", "Remove")).OnClick(func() {
@@ -222,15 +222,15 @@ func (a *App) projectForm(onSubmit func()) {
 	savedPr, hasSaved := a.project(st.settingsID)
 	isLocalEdit := st.settingsID != "" && hasSaved && strings.TrimSpace(savedPr.Remote) == ""
 	panelFormScroll(a.scrollState("project-form:"+st.settingsID), 460, 120, func() {
-		ui.Text(t("名称", "Name")).Style(s.FontSize(12))
-		nameInput := ui.TextInput(bindUI(&st.setName)).Placeholder(t("例如：api-server（留空使用目录名）", "e.g. api-server (optional)"))
+		ui.Text(t("名称", "Name")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+		nameInput := panelTextInput(p, bindUI(&st.setName)).Placeholder(t("例如：api-server（留空使用目录名）", "e.g. api-server (optional)"))
 		nameInput.Label(t("名称", "Name"))
 		nameInput.AutoFocus()
 		nameInput.Style(s.Width(s.Fill))
 		nameInput.OnSubmit(onSubmit)
 		if isLocalEdit {
-			ui.Text(t("项目目录（绝对路径）", "Project directory (absolute path)")).Style(s.FontSize(12))
-			pathInput := ui.TextInput(bindUI(&st.setPath)).Placeholder(t("例如：/path/to/project", "e.g. /path/to/project"))
+			ui.Text(t("项目目录（绝对路径）", "Project directory (absolute path)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+			pathInput := panelTextInput(p, bindUI(&st.setPath)).Placeholder(t("例如：/path/to/project", "e.g. /path/to/project"))
 			pathInput.Label(t("项目目录", "Project directory"))
 			pathInput.Style(s.Width(s.Fill))
 			pathInput.OnSubmit(onSubmit)
@@ -239,9 +239,9 @@ func (a *App) projectForm(onSubmit func()) {
 				ui.Text("SSH  ·  "+st.setHost).Style(s.FontSize(12), s.TextColor(p.Muted))
 			} else {
 				hosts := a.readSSHConfigHosts()
-				ui.Text(t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).Style(s.FontSize(12))
+				ui.Text(t("SSH 目标（user@host，可带 :端口，或用 ~/.ssh/config 的 Host 别名）", "SSH destination (user@host, optional :port, or a ~/.ssh/config alias)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 				hostSig := bindUI(&st.setHost)
-				hostInput := ui.TextInput(hostSig).Placeholder(t("用户名@主机:端口 或 SSH 别名", "user@host:port or SSH alias"))
+				hostInput := panelTextInput(p, hostSig).Placeholder(t("用户名@主机:端口 或 SSH 别名", "user@host:port or SSH alias"))
 				hostInput.Label(t("SSH 目标", "SSH destination"))
 				hostInput.Style(s.Width(s.Fill))
 				hostInput.OnSubmit(onSubmit)
@@ -250,8 +250,8 @@ func (a *App) projectForm(onSubmit func()) {
 					st.setHost = h
 				}, a.scrollState("project-form-ssh-hosts:"+st.settingsID))
 			}
-			ui.Text(t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).Style(s.FontSize(12))
-			pathInput := ui.TextInput(bindUI(&st.setPath)).Placeholder(t("例如：/home/dev/my-app", "e.g. /home/dev/my-app"))
+			ui.Text(t("服务器上的项目绝对路径（开启共享时也是挂载点）", "Absolute project path on the server (also the mount point when sharing is on)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+			pathInput := panelTextInput(p, bindUI(&st.setPath)).Placeholder(t("例如：/home/dev/my-app", "e.g. /home/dev/my-app"))
 			pathInput.Label(t("项目路径", "Project path"))
 			pathInput.Style(s.Width(s.Fill))
 			pathInput.OnSubmit(onSubmit)
@@ -263,10 +263,10 @@ func (a *App) projectForm(onSubmit func()) {
 				if !shared {
 					return
 				}
-				ui.Text(t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).Style(s.FontSize(12))
+				ui.Text(t("Mac 本地文件夹（你平时编辑的地方）", "Mac folder (where you edit)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.TextInput(bindUI(&st.setMirror)).Placeholder(t("选择或输入本地目录路径", "Select or enter local folder path")).Style(s.Grow(1))
-					ui.Button(t("选择…", "Choose…")).Style(s.NoShrink(true)).OnClick(func() {
+					panelTextInput(p, bindUI(&st.setMirror)).Placeholder(t("选择或输入本地目录路径", "Select or enter local folder path")).Style(s.Grow(1))
+					ui.Button(t("选择…", "Choose…")).Style(panelPlainStyle(p), s.Height(panelControlHeight), s.NoShrink(true)).OnClick(func() {
 						a.pickMirrorFolder()
 					})
 				})
@@ -294,7 +294,7 @@ func (a *App) projectForm(onSubmit func()) {
 						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 							ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(tint), s.NoShrink(true))
 							ui.Text(label+" · "+detail).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Grow(1), s.MaxLines(2)).Tooltip(label + " · " + detail)
-							ui.Button(t("重新挂载", "Remount")).Style(s.NoShrink(true)).OnClick(func() {
+							ui.Button(t("重新挂载", "Remount")).Style(panelPlainStyle(p), s.Height(panelControlHeight), s.NoShrink(true)).OnClick(func() {
 								a.remountProjectVFS(pr)
 							})
 						})
@@ -302,8 +302,8 @@ func (a *App) projectForm(onSubmit func()) {
 				}
 			}
 		}
-		ui.Text(t("Git 仓库路径（可选，留空自动扫描）", "Git repository paths (optional; empty to auto-scan)")).Style(s.FontSize(12))
-		ui.TextArea(bindUI(&st.setGitRepos)).
+		ui.Text(t("Git 仓库路径（可选，留空自动扫描）", "Git repository paths (optional; empty to auto-scan)")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+		panelTextArea(p, bindUI(&st.setGitRepos)).
 			Placeholder(t("每行一个相对路径或绝对路径，例如：\nbackend/api\nfrontend/web", "One relative or absolute path per line, e.g.:\nbackend/api\nfrontend/web")).
 			Style(s.Width(s.Fill), s.Height(64), s.FontSize(12))
 		ui.Textf(t("留空时自动扫描最多 %d 层子目录；填写后仅使用指定仓库。", "When empty, auto-scans up to %d folder levels; when set, only uses the listed repos."), a.gitScanMaxDepth()).

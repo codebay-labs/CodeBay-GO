@@ -286,8 +286,11 @@ func TestChannelApprovalSnackbarDirectApprove(t *testing.T) {
 	if err := tt.Click("允许一次"); err != nil {
 		t.Fatalf("allow button: %v", err)
 	}
-	if n := len(a.channelApprovalsForTopic(ch.ID, "t1")); n != 0 {
-		t.Fatalf("pending approval not cleared after snackbar allow: %d", n)
+	// The stub returns an RPC error. A failed click must not erase the
+	// permission request or falsely represent it as accepted.
+	waitForCondition(t, tt, func() bool { return tt.HasText("stub control plane") }, "failed approval response")
+	if n := len(a.channelApprovalsForTopic(ch.ID, "t1")); n != 1 {
+		t.Fatalf("failed snackbar approval was lost: %d", n)
 	}
 }
 

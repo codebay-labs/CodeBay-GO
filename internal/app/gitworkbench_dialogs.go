@@ -63,7 +63,7 @@ func (a *App) openWBPushModal(preselectRepoKeys []string) {
 		commitFilesBusy: map[string]bool{},
 	}
 	for _, repo := range st.repos {
-		if repo.root == "" || repo.branch == "" {
+		if (len(preselect) > 0 && !preselect[repo.key()]) || repo.root == "" || repo.branch == "" {
 			continue
 		}
 		defRemote := "origin"
@@ -206,10 +206,10 @@ func (a *App) wbPushModal() {
 				if svg := Chrome("arrow-up"); svg != nil {
 					ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.Brand))
 				}
-				ui.Text(t("推送提交", "Push Commits")).Style(panelTitle(p.Ink))
+				ui.Text(t("推送提交", "Push Commits")).Style(desktopDialogTitle(p))
 				ui.Text("⌘⇧K").Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
 				ui.Spacer()
-				a.iconButton("x", t("关闭", "Close"), func() {
+				a.desktopTopButton("x", t("关闭", "Close"), false, func() {
 					dlg.open = false
 					st.push = nil
 				})
@@ -269,7 +269,7 @@ func (a *App) wbPushModal() {
 										}
 									})
 									ui.Text(":").Style(style.FontSize(metaFont), style.TextColor(p.Faint))
-									ui.TextInput(bindUI(&e.targetBranch)).Placeholder(t("目标分支", "Target branch")).Style(style.FontSize(actionFont), style.Width(92))
+									panelTextInput(p, bindUI(&e.targetBranch)).Placeholder(t("目标分支", "Target branch")).Style(style.FontSize(actionFont), style.Width(92))
 								})
 								if e.isNewRemoteBranch {
 									ui.Row().Style(style.PaddingStart(20)).Children(func() {
@@ -409,7 +409,7 @@ func (a *App) wbPushModal() {
 						}
 					})
 				} else {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						dlg.open = false
 						st.push = nil
 					})
@@ -425,7 +425,7 @@ func (a *App) wbPushModal() {
 				if dlg.forceWithLease {
 					btn = dangerButton(pushLabel)
 				} else {
-					btn = panelPrimaryButton(pushLabel)
+					btn = dialogPrimaryButton(pushLabel)
 				}
 				btn.Disabled(dlg.busy || checkedRepos == 0).OnClick(func() {
 					a.wbExecutePush(dlg)
@@ -657,10 +657,10 @@ func (a *App) wbUpdateModal() {
 				if svg := Chrome("arrow-down"); svg != nil {
 					ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.Green))
 				}
-				ui.Text(t("更新项目", "Update Project")).Style(panelTitle(p.Ink))
+				ui.Text(t("更新项目", "Update Project")).Style(desktopDialogTitle(p))
 				ui.Text("⌘T").Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
 				ui.Spacer()
-				a.iconButton("x", t("关闭", "Close"), closeOrCancel)
+				a.desktopTopButton("x", t("关闭", "Close"), false, closeOrCancel)
 			})
 			ui.Box().Style(style.Height(1), style.Background(p.Separator))
 
@@ -801,12 +801,12 @@ func (a *App) wbUpdateModal() {
 							}
 						})
 						lbl := fmt.Sprintf(t("正在拉取 (%d/%d)…", "Pulling (%d/%d)…"), dlg.done, dlg.total)
-						panelPrimaryButton(lbl).Disabled(true)
+						dialogPrimaryButton(lbl).Disabled(true)
 						return
 					}
-					ui.Button(t("取消", "Cancel")).OnClick(closeOrCancel)
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(closeOrCancel)
 					lbl := fmt.Sprintf(t("更新 %d 仓库", "Update %d Repos"), checked)
-					panelPrimaryButton(lbl).Disabled(checked == 0).OnClick(func() {
+					dialogPrimaryButton(lbl).Disabled(checked == 0).OnClick(func() {
 						a.wbExecuteUpdate(dlg)
 					})
 				})
@@ -1034,7 +1034,7 @@ func (a *App) wbBranchesCapsule() {
 	}
 	ahead, behind := a.wbTotalDrift()
 
-	btn := ui.Row().Style(style.Height(toolButtonSize), style.Padding(0, 9), style.Gap(5), style.Radius(panelControlRadius), style.Background(p.Chip), style.Align(style.Center)).Label(t("分支管理", "Git Branches"))
+	btn := ui.Row().Style(style.Height(20), style.Padding(0, 4), style.Gap(4), style.Radius(5), style.Background(style.Transparent), style.Align(style.Center)).Label(t("分支管理", "Git Branches"))
 	btn.Style(style.Hover(style.Background(p.ChipHover)))
 	btn.Children(func() {
 		if svg := Chrome("git-branch"); svg != nil {
@@ -1178,7 +1178,7 @@ func wbRepoFilter(p Palette, scroll *ui.ScrollState, repos []*wbRepo, state wbRe
 				style.Gap(4),
 			).Children(func() {
 				panelSearchRow(p, func() {
-					input := ui.TextInput(state.search).Placeholder(t("搜索项目…", "Filter projects…")).Style(
+					input := panelTextInput(p, state.search).Placeholder(t("搜索项目…", "Filter projects…")).Style(
 						style.FontSize(listItemFont),
 						style.Grow(1),
 						style.MinWidth(0),
@@ -1273,7 +1273,7 @@ func (a *App) wbBranchesPopoverBody() {
 			if pickerOpen {
 				return
 			}
-			ui.TextInput(bindUI(&st.branchesQuery)).Placeholder(t("搜索本地 / 远程分支…", "Search local / remote branches…")).Style(style.FontSize(listItemFont), style.Width(style.Fill))
+			panelTextInput(p, bindUI(&st.branchesQuery)).Placeholder(t("搜索本地 / 远程分支…", "Search local / remote branches…")).Style(style.FontSize(listItemFont), style.Width(style.Fill))
 
 			ui.DynamicOn(repoFilter.selected.Get, func(selected string) {
 				watchUI(func() string { return strings.ToLower(strings.TrimSpace(st.branchesQuery)) }, func(q string) {
@@ -1512,12 +1512,12 @@ func (a *App) wbNewBranchModal() {
 			if len(dlg.repos) > 1 {
 				title = fmt.Sprintf(t("在 %d 个仓库新建分支", "New Branch in %d Repos"), len(dlg.repos))
 			}
-			ui.Text(title).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(title, t("关闭", "Close"), func() { dlg.open = false; st.newBranch = nil })
 			if dlg.startPoint != "" {
 				ui.Text(t("起点：", "Start point: ")+wbShortHash(dlg.startPoint)).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
 			}
 			draft := bindUI(&dlg.name)
-			input := ui.TextInput(draft).Placeholder("feat/your-branch")
+			input := panelTextInput(p, draft).Placeholder("feat/your-branch")
 			input.AutoFocus()
 			input.Style(style.Width(style.Fill))
 			ui.Checkbox(bindUI(&dlg.checkout), t("创建后立即检出", "Checkout branch after creation")).Style(style.FontSize(actionFont))
@@ -1526,11 +1526,11 @@ func (a *App) wbNewBranchModal() {
 			}
 			currentName := func() string { return strings.TrimSpace(draft.Get()) }
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.newBranch = nil
 				})
-				create := panelPrimaryButton(t("创建", "Create")).Disabled(func() bool { return currentName() == "" || st.busy })
+				create := dialogPrimaryButton(t("创建", "Create")).Disabled(func() bool { return currentName() == "" || st.busy })
 				submit := func() {
 
 					name := currentName()
@@ -1633,7 +1633,7 @@ func (a *App) wbNewTagModal() {
 	p := a.palette
 	modalUI(&dlg.open, func() {
 		panelForm(380).Children(func() {
-			ui.Text(t("新建标签", "New Tag")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("新建标签", "New Tag"), t("关闭", "Close"), func() { dlg.open = false; st.newTag = nil })
 			ui.Textf("%s · %s", dlg.repo.displayName(), wbShortHash(dlg.revision)).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Faint))
 			draft := bindUI(&dlg.name)
 			currentName := func() string { return strings.TrimSpace(draft.Get()) }
@@ -1650,17 +1650,17 @@ func (a *App) wbNewTagModal() {
 					return err
 				})
 			}
-			input := ui.TextInput(draft).Placeholder("v1.0.0")
+			input := panelTextInput(p, draft).Placeholder("v1.0.0")
 			input.AutoFocus()
 			input.Style(style.Width(style.Fill))
 			input.OnSubmit(submit)
-			ui.TextArea(bindUI(&dlg.message)).Placeholder(t("标签说明（留空创建轻量标签）", "Tag message (leave empty for lightweight tag)")).Style(style.Height(60), style.FontSize(listItemFont), style.Width(style.Fill))
+			panelTextArea(p, bindUI(&dlg.message)).Placeholder(t("标签说明（留空创建轻量标签）", "Tag message (leave empty for lightweight tag)")).Style(style.Height(60), style.FontSize(listItemFont), style.Width(style.Fill))
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.newTag = nil
 				})
-				panelPrimaryButton(t("创建标签", "Create Tag")).Disabled(func() bool { return currentName() == "" || st.busy }).OnClick(submit)
+				dialogPrimaryButton(t("创建标签", "Create Tag")).Disabled(func() bool { return currentName() == "" || st.busy }).OnClick(submit)
 			})
 		})
 	})
@@ -1729,7 +1729,7 @@ func (a *App) wbRollbackModal() {
 	p := a.palette
 	modalUI(&dlg.open, func() {
 		panelForm(460).Children(func() {
-			ui.Text(t("回滚改动", "Rollback Changes")).Style(panelTitle(p.Red))
+			a.desktopDialogHeader(t("回滚改动", "Rollback Changes"), t("关闭", "Close"), func() { dlg.open = false; st.rollback = nil })
 			ui.Text(t("已跟踪文件将恢复到 HEAD，未跟踪（?）文件将被永久删除，均无法撤销。", "Tracked files will be restored to HEAD; untracked (?) files will be permanently deleted. This cannot be undone.")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted), style.MaxLines(2))
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(t("选择要回滚的改动", "Changes to Roll Back")).Style(style.FontSize(sectionTitleFont), style.FontWeight(style.Bold), style.TextColor(p.Muted))
@@ -1769,7 +1769,7 @@ func (a *App) wbRollbackModal() {
 				}
 			}
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.rollback = nil
 				})
@@ -1955,7 +1955,7 @@ func (a *App) wbStashModal() {
 	p := a.palette
 	modalUI(&dlg.open, func() {
 		panelForm(420).Children(func() {
-			ui.Text(t("贮藏改动", "Stash Changes")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("贮藏改动", "Stash Changes"), t("关闭", "Close"), func() { dlg.open = false; st.stashDialog = nil })
 			if len(dlg.repos) > 1 {
 				cur := dlg.repos[dlg.repoIndex]
 				btn := ui.Button(fmt.Sprintf("%s (%d)", cur.displayName(), len(cur.changes))).Style(style.FontSize(11), style.Width(style.Fill))
@@ -1970,7 +1970,7 @@ func (a *App) wbStashModal() {
 			} else if len(dlg.repos) == 1 {
 				ui.Textf("%s · ⎇ %s", dlg.repos[0].displayName(), dlg.repos[0].branchLabel()).Style(style.FontSize(metaFont), style.TextColor(p.Muted))
 			}
-			messageInput := ui.TextInput(bindUI(&dlg.message)).Placeholder(t("贮藏说明（可选）", "Stash message (optional)"))
+			messageInput := panelTextInput(p, bindUI(&dlg.message)).Placeholder(t("贮藏说明（可选）", "Stash message (optional)"))
 			messageInput.AutoFocus()
 			messageInput.Style(style.Width(style.Fill))
 			submit := func() {
@@ -1995,11 +1995,11 @@ func (a *App) wbStashModal() {
 				ui.Text(dlg.err).Style(style.FontSize(metaFont), style.TextColor(p.Red), style.MaxLines(2))
 			}
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					dlg.open = false
 					st.stashDialog = nil
 				})
-				panelPrimaryButton(t("创建贮藏", "Create Stash")).Disabled(st.busy || len(dlg.repos) == 0).OnClick(submit)
+				dialogPrimaryButton(t("创建贮藏", "Create Stash")).Disabled(st.busy || len(dlg.repos) == 0).OnClick(submit)
 			})
 		})
 	})
@@ -2219,9 +2219,9 @@ func (a *App) wbConflictModalView() {
 	modalUI(&dlg.open, func() {
 		ui.Column().Style(style.Width(dialogWidth(940, dialogInsets)), style.Height(dialogHeight(560, dialogInsets)), style.Gap(8)).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(t("冲突三方合并", "3-Way Conflict Merge")).Style(panelTitle(p.Red))
+				ui.Text(t("冲突三方合并", "3-Way Conflict Merge")).Style(desktopDialogTitle(p))
 				ui.Text(dlg.repo.displayName()+" / "+dlg.change.Path).Style(style.Font(homeMonoFont), style.FontSize(metaFont), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
-				a.iconButton("x", t("关闭", "Close"), func() {
+				a.desktopTopButton("x", t("关闭", "Close"), false, func() {
 					dlg.open = false
 					st.conflictModal = nil
 				})
@@ -2281,7 +2281,7 @@ func (a *App) wbConflictModalView() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), panelCardStyle(p), style.BorderColor(p.Brand)).Children(func() {
 						ui.Text(t("合并结果（可编辑）", "Merged Result (Editable)")).Style(style.FontSize(actionFont), style.FontWeight(style.Bold), style.TextColor(p.Green), style.Padding(8, 10))
 						ui.Box().Style(style.Height(1), style.Background(p.Separator))
-						ui.TextArea(bindUI(&dlg.result)).Placeholder(t("合并结果…", "Merged result…")).Style(style.Font(homeMonoFont), style.FontSize(listItemFont), style.Grow(1), style.Width(style.Fill))
+						panelTextArea(p, bindUI(&dlg.result)).Placeholder(t("合并结果…", "Merged result…")).Style(style.Font(homeMonoFont), style.FontSize(listItemFont), style.Grow(1), style.Width(style.Fill))
 					})
 					// Theirs
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), panelCardStyle(p)).Children(func() {
@@ -2294,11 +2294,11 @@ func (a *App) wbConflictModalView() {
 				})
 
 				panelActions().Children(func() {
-					ui.Button(t("取消", "Cancel")).OnClick(func() {
+					dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 						dlg.open = false
 						st.conflictModal = nil
 					})
-					panelPrimaryButton(t("保存并标记已解决", "Save & Mark Resolved")).Disabled(st.busy).OnClick(func() {
+					dialogPrimaryButton(t("保存并标记已解决", "Save & Mark Resolved")).Disabled(st.busy).OnClick(func() {
 						repo, change, content := dlg.repo, dlg.change, dlg.result
 						dlg.open = false
 						st.conflictModal = nil

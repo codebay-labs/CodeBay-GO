@@ -327,8 +327,19 @@ type App struct {
 	// gitSearch filters the workbench's change list from the unified header.
 	gitSearch string
 	// projectMenuOpen drives the switcher's custom project list popover.
-	projectMenuOpen bool
-	openDirs        map[string]bool
+	projectMenuOpen     bool
+	projectMenuQuery    string
+	projectPickerIndex  int
+	studioLastMode      workspace.Mode
+	studioReturnMode    workspace.Mode
+	explorerExpanded    bool
+	studioFileViews     map[string]studioFileView
+	studioWorktreesOpen bool
+	desktopActionsOpen  bool
+	desktopActionsTitle string
+	desktopActionsList  []desktopAction
+	explorerRestored    bool
+	openDirs            map[string]bool
 	// fileClip is the tree's in-app copy: one entry waiting to be pasted into
 	// a folder of the same project. The OS clipboard carries files separately.
 	fileClip *fileClipEntry
@@ -2321,11 +2332,11 @@ func (a *App) workspaceView(dark bool) {
 		})
 		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() {
 			a.ensureWorkbench()
-			a.wbCommit(true)
+			a.wbOpenReview()
 		})
 		ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
 			a.ensureWorkbench()
-			a.wbCommit(false)
+			a.wbOpenReview()
 		})
 
 	case workspace.Code:
@@ -2387,7 +2398,7 @@ func (a *App) workspaceView(dark bool) {
 		a.jumpToPendingApproval(-1)
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
-		if st := a.pairingUI; st != nil && st.open {
+		if st := a.pairingUI; st != nil && st.open && !st.settingsOwner {
 			a.closePairingPopover()
 			return
 		}
@@ -2405,6 +2416,10 @@ func (a *App) workspaceView(dark bool) {
 		}
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if a.mode() == workspace.Channels && a.channels != nil && !a.channels.findOpen && a.channels.findHighlight {
+			a.closeChannelFind()
+			return
+		}
 		if tab := a.activeExpandedInspectorTab(); tab != nil {
 			tab.agentInspectorExpanded = false
 		}
@@ -2495,10 +2510,10 @@ func (a *App) workspaceView(dark bool) {
 	})
 	if !a.platformReady {
 		ui.Shortcut(ui.Cmd, ui.KeyK, func() {
-			a.setPaletteOpen(!a.paletteOpen)
-			a.paletteIndex = 0
+			a.openNavigationPalette()
 		})
 	}
+	ui.Shortcut(ui.Alt|ui.Cmd, ui.KeyK, func() { a.setPaletteOpen(!a.paletteOpen) })
 	ui.Shortcut(ui.Shift|ui.Cmd, ui.KeyG, func() {
 		a.switchMode(workspace.Git)
 	})
@@ -2509,6 +2524,10 @@ func (a *App) workspaceView(dark bool) {
 		Children(func() {
 			a.workspaceBody()
 		})
+	a.projectDialogs()
+	a.projectPickerDialog()
+	a.studioWorktreeDialog()
+	a.desktopActionSheetOverlay()
 	a.remotePasswordModal()
 	a.settingsOverlay()
 	a.paletteOverlay()

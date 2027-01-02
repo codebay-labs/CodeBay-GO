@@ -153,10 +153,33 @@ func normalizeMemberClasses(m *Member) {
 	m.ThoughtLevel = strings.TrimSpace(m.ThoughtLevel)
 }
 
-// MemberEffectivePolicies returns the hard prohibitions enforced on m's daemon.
+// IsCoordinator is a channel-local assignment, not a permanent profile role.
+// A DM uses LeadMemberID to identify its sole bot, not to designate a coordinator.
+func (c Channel) IsCoordinator(m Member) bool {
+	return !c.IsDM() && c.LeadMemberID != "" && m.ID == c.LeadMemberID
+}
+
+// CoordinatorPolicies are turn-scoped: switching leads must not leave stale
+// restrictions on the previous lead's warm session.
+func CoordinatorPolicies(ch Channel, m Member) []policy.Rule {
+	if !ch.IsCoordinator(m) {
+		return nil
+	}
+	var rules []policy.Rule
+	for _, cap := range policy.Capabilities {
+		rules = append(rules, policy.Rule{Remote: m.Remote, Deny: cap, CoordinatorOnly: true, Why: "主理人仅负责沟通、任务分配和进度汇报，请交给专业成员执行"})
+	}
+	return rules
+}
+
+func MemberEffectivePolicies(ch Channel, m Member) []policy.Rule {
+	return append(MemberConfiguredPolicies(ch, m), CoordinatorPolicies(ch, m)...)
+}
+
+// MemberConfiguredPolicies returns the persistent hard prohibitions enforced on m's daemon.
 // Judging members cannot run commands or modify files; design members are
 // restricted to docs/design paths and cannot run builds or installs.
-func MemberEffectivePolicies(ch Channel, m Member) []policy.Rule {
+func MemberConfiguredPolicies(ch Channel, m Member) []policy.Rule {
 	var rules []policy.Rule
 	for _, r := range ch.Policies {
 		if r.AppliesTo(m.Remote) {
@@ -165,7 +188,7 @@ func MemberEffectivePolicies(ch Channel, m Member) []policy.Rule {
 	}
 	peer := ""
 	for _, cand := range ch.Members {
-		if cand.Enabled && cand.Executes() && cand.ID != m.ID {
+		if cand.Enabled && cand.Executes() && cand.ID != m.ID && !ch.IsCoordinator(cand) {
 			peer = cand.Handle
 			break
 		}

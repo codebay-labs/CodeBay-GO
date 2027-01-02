@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -117,6 +118,19 @@ func TestMemberAvatarSource(t *testing.T) {
 	if src := st.avatarSource(key); src == nil || src != st.avatarSource(key) {
 		t.Fatal("local copy not cached")
 	}
+	// Legacy uploaded avatars resolve to a stable illustrated preset only
+	// when displayed on desktop; the original record stays compatible.
+	newKey := desktopPortraitKey(key)
+	if newKey == key || newKey != desktopPortraitKey(key) || st.avatarSource(newKey) == nil || st.avatarSource(newKey) == st.avatarSource(key) {
+		t.Fatal("desktop should replace the old photo with a valid stable preset", newKey)
+	}
+	if desktopMemberPortraitKey(channels.Member{Avatar: key}) != newKey {
+		t.Fatal("member and personal preset mapping diverged")
+	}
+	a := &App{settingsValues: map[string]any{"ui": map[string]any{"channelAvatar": key}}}
+	if a.myChannelAvatar() != newKey {
+		t.Fatal("personal avatar not replaced")
+	}
 	raw, err := json.Marshal(channels.Member{Avatar: key})
 	if err != nil || bytes.Contains(raw, []byte("photo:")) {
 		t.Fatal("local avatar in member JSON")
@@ -164,5 +178,29 @@ func TestPersonalChannelAvatar(tst *testing.T) {
 	click("使用默认")
 	if a.myChannelAvatar() != defaultChannelAvatar {
 		tst.Fatal("failed to restore default")
+	}
+}
+
+func TestPortraitGazeDirections(t *testing.T) {
+	sheet, err := jpeg.Decode(bytes.NewReader(portraitSheet))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 16 {
+		right, left := portraitTiles(sheet, i)
+		w, h := right.Bounds().Dx(), right.Bounds().Dy()
+		for y := range h {
+			for x := range w {
+				if right.RGBAAt(x, y) != left.RGBAAt(w-1-x, y) {
+					t.Fatalf("portrait %d not mirrored at %d,%d", i+1, x, y)
+				}
+			}
+		}
+	}
+	for i, right := range memberPortraits() {
+		left := directionalPortraits().left[i]
+		if left == nil || right == nil || left == right {
+			t.Fatalf("portrait %d has no separate cached direction", i+1)
+		}
 	}
 }

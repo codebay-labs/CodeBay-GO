@@ -2,6 +2,9 @@ package app
 
 import (
 	"fmt"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,13 +35,10 @@ func TestChannelIMSidebarFilterAndDMFromProfile(tst *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 
-	// Left sidebar header is "消息" and shows the bottom bot directory entry.
-	if !tt.HasText(t("消息", "Messages")) {
-		tst.Fatalf("expected Messages sidebar header; texts=%v", tt.Texts())
+	if !tt.HasText("Crew") {
+		tst.Fatal("missing Crew mode")
 	}
-	if err := tt.Click(t("机器人档案", "Bot directory")); err != nil {
-		tst.Fatalf("click bot directory: %v", err)
-	}
+	chooseDesktopManagement(tst, tt, t("机器人档案", "Bot directory"))
 	tt.Frame()
 	if !a.channels.profilesModalOpen || !tt.HasText("SoloBot") {
 		tst.Fatalf("expected bot directory modal with SoloBot; open=%v texts=%v", a.channels.profilesModalOpen, tt.Texts())
@@ -97,25 +97,23 @@ func TestChannelIMFeishuQuickGridPinnedAndTimeFormat(tst *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 
-	// Without manual pins, top grid shows "快捷访问".
-	if !tt.HasText(t("快捷访问", "Quick access")) {
-		tst.Fatalf("expected quick access grid header; texts=%v", tt.Texts())
+	// No redundant avatar grid remains before a conversation is pinned.
+	if tt.HasText(t("快捷访问", "Quick access")) {
+		tst.Fatal("obsolete quick access grid remains")
 	}
 
 	// Pinning switches the header to "置顶会话".
 	a.toggleChannelPinned(ch)
 	tt.Frame()
-	if !tt.HasText(t("置顶会话", "Pinned")) {
+	if !tt.HasText(t("置顶", "Pinned")) {
 		tst.Fatalf("expected pinned grid header after pinning; texts=%v", tt.Texts())
 	}
 
-	// Collapsing persists in channelsState.
-	a.channels.pinnedGridCollapsed = true
-	a.notifyChannelsUI()
-	tt.Frame()
-	if !a.channels.pinnedGridCollapsed {
-		tst.Fatalf("expected pinnedGridCollapsed=true")
+	// The pinned conversation remains accessible and is not repeated below.
+	if !tt.HasText(ch.Name) {
+		tst.Fatal("pinned conversation lost")
 	}
+
 }
 
 func TestChannelSidebarReflectsDMProfileRename(tst *testing.T) {
@@ -155,8 +153,8 @@ func TestChannelSidebarReflectsDMProfileRename(tst *testing.T) {
 	if old := countText(tt, "OldBotName"); old != 0 {
 		tst.Fatalf("old DM name still shown %d times after profile rename; texts=%v", old, tt.Texts())
 	}
-	if got := countText(tt, "NewBotName"); got < 2 {
-		tst.Fatalf("new DM name shown %d times, want it in both pinned grid and conversation list; texts=%v", got, tt.Texts())
+	if got := countText(tt, "NewBotName"); got != 1 {
+		tst.Fatalf("new DM name shown %d times, want one non-duplicated pinned row; texts=%v", got, tt.Texts())
 	}
 }
 
@@ -568,17 +566,18 @@ func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 	if !tt.HasText("已定位到慢查询") {
 		tst.Fatalf("expected thread reply inside drawer; texts=%v", tt.Texts())
 	}
-	if !tt.HasText(t("1 条话题回复", "1 thread replies")) {
+	if !tt.HasText(t("1 条回复", "1 replies")) {
 		tst.Fatalf("expected thread reply chip on main feed bubble; texts=%v", tt.Texts())
 	}
 
 	// Send a reply from the thread drawer composer and confirm it stays isolated from the main feed.
 	mainBefore := len(a.channels.messages[mainTop.ID])
 	*a.channels.draftPtr(thID) = "抽屉内追加一条排查记录"
+	tt.Frame()
 	if err := tt.Click(t("发送话题回复", "Send thread reply")); err != nil {
 		tst.Fatalf("click send thread reply: %v", err)
 	}
-	tt.Frame()
+	waitUntil(tst, tt, func() bool { return a.channels.sendPending[thID] == nil }, "thread send confirmed")
 	if got := len(a.channels.messages[mainTop.ID]); got != mainBefore {
 		tst.Fatalf("expected main feed message count to stay %d, got %d", mainBefore, got)
 	}
@@ -593,45 +592,44 @@ func TestChannelIMGroupTabsAndThreadDrawer(tst *testing.T) {
 		tst.Fatalf("expected sent reply inside thread topic %s; msgs=%+v", thID, a.channels.messages[thID])
 	}
 
-	// The open thread topic must appear directly in the left sidebar All list.
+	// Message threads remain accessible from their root, not as recent
+	// conversations. Only an explicitly expanded current thread is listed.
 	if tt.HasText(t("话题 (1)", "Topics (1)")) {
-		tst.Fatalf("expected mutual group/topics switcher removed; texts=%v", tt.Texts())
+		tst.Fatal(tt.Texts())
 	}
 	thTop, err := h.store.GetTopic(thID)
 	if err != nil {
 		tst.Fatal(err)
 	}
-	// Close the thread drawer so thTop.Title only appears in the main feed bubble
-	// and (while open) in the left sidebar All list.
-	a.channels.threadTopicID = ""
-	a.refreshChannelsCache(ch.ID, mainTop.ID)
+	a.closeThreadDrawer()
 	tt.Frame()
-	if got := countText(tt, thTop.Title); got != 2 {
-		tst.Fatalf("expected open topic %q in both sidebar All list and main feed (2), got %d; texts=%v", thTop.Title, got, tt.Texts())
+	if got := countText(tt, thTop.Title); got != 1 {
+		tst.Fatalf("thread title duplicated by recent/sidebar: %d", got)
 	}
-
-	// Mark the topic resolved: it must disappear from All (leaving only the main
-	// feed bubble) and remain visible under the Topics tab.
 	thTop.Status = channels.TopicResolved
 	if _, err := h.store.UpdateTopic(thTop); err != nil {
 		tst.Fatal(err)
 	}
 	a.refreshChannelsCache(ch.ID, mainTop.ID)
 	tt.Frame()
-	if got := countText(tt, thTop.Title); got != 1 {
-		tst.Fatalf("resolved topic %q should be hidden from sidebar All list (only main feed bubble left: 1), got %d; texts=%v", thTop.Title, got, tt.Texts())
-	}
 	if err := tt.Click(t("话题", "Topics")); err != nil {
-		tst.Fatalf("click sidebar topics tab: %v", err)
+		tst.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText(t("已完成 (1)", "Resolved (1)")) || !tt.HasText(thTop.Title) {
-		tst.Fatalf("expected resolved topic under sidebar Topics tab; texts=%v", tt.Texts())
+	if tt.HasText(t("已完成 (1)", "Resolved (1)")) {
+		tst.Fatal("closed message thread in ordinary topics")
 	}
-	if err := tt.Click(thTop.Title); err != nil {
-		tst.Fatalf("open resolved topic from sidebar Topics tab: %v", err)
+	if err := tt.Click(t("2 条回复", "2 replies")); err != nil {
+		tst.Fatal(err, tt.Texts())
 	}
 	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click(t("在主区展开话题", "Open thread in main pane")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+
 	if a.channels.activeTopicID != thID {
 		tst.Fatalf("expected activeTopicID=%q, got %q", thID, a.channels.activeTopicID)
 	}
@@ -844,22 +842,22 @@ func TestChannelSidebarAddButtonWellAndMenu(tst *testing.T) {
 			if !ok || r.W != 28 || r.H != 28 {
 				tst.Fatalf("missing compact add control: %+v found=%v", r, ok)
 			}
-			pixel := func() style.Color { return homePixel(tt.Image(), int(r.X)+5, int(r.Y+r.H/2)) }
-			if got := pixel(); !homeNear(got, a.palette.DrawerWell) {
-				tst.Fatalf("resting add fill = %v, want %v", got, a.palette.DrawerWell)
+			pixel := func() style.Color { return homePixel(tt.Image(), int(r.X)+2, int(r.Y+r.H/2)) }
+			if got := pixel(); !homeNear(got, a.palette.Drawer) {
+				tst.Fatalf("resting add fill = %v, want %v", got, a.palette.Drawer)
 			}
 			if err := tt.Hover(label); err != nil {
 				tst.Fatal(err)
 			}
 			tt.Frame()
-			if got := pixel(); !homeNear(got, a.palette.DrawerWellHover) {
-				tst.Fatalf("hover add fill = %v, want %v", got, a.palette.DrawerWellHover)
+			if got := pixel(); homeNear(got, a.palette.Drawer) {
+				tst.Fatalf("hover add fill did not change: %v", got)
 			}
 			if err := tt.Click(label); err != nil {
 				tst.Fatal(err)
 			}
 			tt.Frame()
-			if !tt.HasText(t("发起私聊…", "New direct message…")) || !tt.HasText(t("新建群聊", "New group chat")) {
+			if !tt.HasText(t("发起会话", "Start conversation")) || !tt.HasText(t("新建话题", "New topic")) || !tt.HasText(t("发起私聊", "New direct message")) || !tt.HasText(t("新建群聊", "New group chat")) {
 				tst.Fatal("add menu missing direct and group chat actions")
 			}
 			if err := tt.Click(t("新建群聊", "New group chat")); err != nil {
@@ -870,5 +868,131 @@ func TestChannelSidebarAddButtonWellAndMenu(tst *testing.T) {
 				tst.Fatal("new group action did not open editor")
 			}
 		})
+	}
+}
+
+func TestDesktopNewConversationAllPaths(tst *testing.T) {
+	a, ch, _, member := policyTestApp(tst, nil)
+	h := daemonFor(tst, a)
+	prof, err := h.store.CreateMemberProfile(channels.MemberProfile{Name: "设计助手", AgentKind: "claude", WorkDir: member.WorkDir, Avatar: "portrait:2"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	_, err = h.store.CreateMemberProfile(channels.MemberProfile{Name: "开发助手", AgentKind: "codex", WorkDir: member.WorkDir, Avatar: "portrait:1"})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	other, err := h.store.CreateChannel(channels.Channel{Name: "另一个群", ProjectKey: ch.ProjectKey})
+	if err != nil {
+		tst.Fatal(err)
+	}
+	a.refreshChannelsCache(ch.ID, ch.Topics[0].ID)
+	a.switchMode(workspace.Channels)
+	a.dockCollapsed = true
+	tt := ui.NewTester(a.View, 1440, 840)
+	tt.Frame()
+	click := func(label string) {
+		tst.Helper()
+		if err := tt.Click(label); err != nil {
+			tst.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+	}
+	show := func() {
+		click(t("新建群聊或私聊", "New chat"))
+		if !tt.HasText("发起会话") {
+			tst.Fatal(tt.Texts())
+		}
+	}
+	capture := os.Getenv("CODEBAY_SAGE_CAPTURE")
+	write := func(name string) {
+		if capture == "" {
+			return
+		}
+		f, e := os.Create(filepath.Join(capture, name+".png"))
+		if e != nil {
+			tst.Fatal(e)
+		}
+		defer f.Close()
+		if e = png.Encode(f, tt.Image()); e != nil {
+			tst.Fatal(e)
+		}
+	}
+	show()
+	write("soft9-round6-new-conversation")
+	if capture != "" {
+		a.appearance = "dark"
+		a.palette = Dark()
+		tt.SetDark(true)
+		a.refreshModel()
+		tt.Frame()
+		write("soft9-round6-new-conversation-dark")
+		a.appearance = "light"
+		a.palette = Light()
+		tt.SetDark(false)
+		a.refreshModel()
+		tt.Frame()
+	}
+	tt.Resize(760, 520)
+	tt.Frame()
+	if r, ok := tt.Find("发起会话"); !ok || r.X < 80 || r.X+r.W > 740 || r.Y < 24 {
+		tst.Fatal("narrow dialog overflow", r)
+	}
+	tt.Resize(1440, 840)
+	tt.Frame()
+	rect, ok := tt.Find("发起会话")
+	if !ok || rect.X < 400 || rect.Y < 100 {
+		tst.Fatal("conversation actions should be in a centered dialog", rect)
+	}
+	click("新建群聊")
+	if !a.channels.chModalOpen || !tt.HasText("并发写入隔离") {
+		tst.Fatal(tt.Texts())
+	}
+	write("soft9-round6-new-group")
+	a.channels.chModalName = "新建演示群"
+	a.channels.chModalProject = ch.ProjectKey
+	tt.Frame()
+	click("并发写入隔离")
+	click("强制 Worktree 隔离")
+	click("创建群聊")
+	if c, ok := a.activeChannel(); !ok || c.Name != "新建演示群" || c.IsolationMode != channels.IsolationWorktree {
+		tst.Fatal("new group did not persist", c.Name, c.IsolationMode)
+	}
+	show()
+	click("新建话题")
+	if !a.channels.topicModalOpen || !tt.HasText("所属群聊") {
+		tst.Fatal(tt.Texts())
+	}
+	write("soft9-round6-new-topic")
+	click("所属群聊")
+	click(other.Name)
+	if a.channels.topicModalChannelID != other.ID {
+		tst.Fatal("topic group selector failed")
+	}
+	a.channels.topicModalTitle = "演示话题"
+	tt.Frame()
+	click("创建话题")
+	if c, topic, ok := a.activeTopic(); !ok || c.ID != other.ID || topic.Title != "演示话题" {
+		tst.Fatal("wrong topic target", c.Name, topic.Title)
+	}
+	show()
+	click("发起私聊")
+	if a.channels.profilesModalOpen || !a.channels.desktopDMPickerOpen || !tt.HasText("选择私聊对象") {
+		tst.Fatal("expected dedicated picker", tt.Texts())
+	}
+	write("soft9-round6-new-dm")
+	tt.Type("设计助手")
+	tt.Frame()
+	if !tt.HasText("设计助手") || tt.HasText("开发助手") {
+		tst.Fatal("search should filter picker", tt.Texts())
+	}
+	click("与 设计助手")
+	if a.channels.desktopDMPickerOpen {
+		tst.Fatal("picker not dismissed")
+	}
+	if c, ok := a.activeChannel(); !ok || !c.IsDM() || c.DMProfileID != prof.ID {
+		tst.Fatal("wrong direct conversation")
 	}
 }

@@ -15,14 +15,26 @@ import (
 
 const meshRefreshInterval = 5 * time.Second
 
+// All Mesh entry points reveal the one Projects page. Flipping the page flag
+// alone is insufficient when Crew, Studio or the separate Settings window is active.
 func (a *App) openMeshTopology() {
+	if a.settingsOpen {
+		a.closeSettings()
+		a.showWindow()
+	}
 	st := a.uiSt()
 	st.machineMeshPage = true
+	if !a.projectModeActive() {
+		a.openStudioManager()
+	}
+
 	st.meshRequestEpoch++
 	st.meshTopologyBusy = false
 	st.meshTopology = nil
 	st.meshTopologyErr = ""
+	a.resetScrollState("mesh-topology")
 	a.fetchMeshTopology()
+	a.refreshModel()
 }
 
 func (a *App) fetchMeshTopology() {
@@ -117,11 +129,12 @@ func (a *App) meshTopologyPage(width float32) {
 		return true
 	})
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Height(topBarHeight), style.Padding(0, 14), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(lightsRowHeight), style.Padding(0, 14), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
+			a.desktopRevealControls()
 			ui.Text(t("项目管理", "Projects")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
 			ui.Icon(Chrome("chevron-right")).Style(style.Width(10), style.Height(10), style.TextColor(p.Faint))
 			ui.Text(t("工作空间组网", "Workspace mesh")).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-			a.iconButton("smartphone", t("手机配对设置", "Phone pairing"), a.openPairingPopover)
+			a.iconButton("smartphone", t("手机配对设置", "Phone pairing"), func() { a.openSettingsPage("pairing") })
 			a.iconButton("refresh", t("刷新拓扑", "Refresh topology"), a.fetchMeshTopology)
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.DrawerDivider))
@@ -141,10 +154,10 @@ func (a *App) meshTopologyPage(width float32) {
 	})
 	modalUI(&st.meshRemoveOpen, func() {
 		panelForm(390).Children(func() {
-			ui.Text(t("退出组网", "Leave mesh")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("退出组网", "Leave mesh"), t("关闭", "Close"), func() { st.meshRemoveOpen = false })
 			ui.Text(fmt.Sprintf(t("将 %s 移出工作空间？这不会删除远端历史。远端重新联网后才能确认撤销。", "Remove %s from this workspace? Its existing history is retained. Revocation reaches it when connectivity returns."), a.machineDisplayName(st.meshRemoveHost))).Style(style.FontSize(13), style.TextColor(p.Muted), style.Wrap(true))
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() { st.meshRemoveOpen = false })
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() { st.meshRemoveOpen = false })
 				dangerButton(t("确认退出", "Confirm leave")).OnClick(func() { host := st.meshRemoveHost; st.meshRemoveOpen = false; a.setMeshMembership(host, false) })
 			})
 		})
@@ -494,6 +507,14 @@ func meshObservedRoute(n protocol.MeshTopologyNode, p Palette) (string, style.Co
 }
 
 func (a *App) meshMembershipRow(host string, node protocol.MeshTopologyNode, known bool) {
+	a.meshMembershipRowWithLeave(host, node, known, func() {
+		st := a.uiSt()
+		st.meshRemoveHost = host
+		st.meshRemoveOpen = true
+	})
+}
+
+func (a *App) meshMembershipRowWithLeave(host string, node protocol.MeshTopologyNode, known bool, onLeave func()) {
 	p, st := a.palette, a.uiSt()
 	requested := a.meshRequested(host)
 	disabled := a.isMachineDisabled(host) || a.machineUnavailable(host)
@@ -524,7 +545,7 @@ func (a *App) meshMembershipRow(host string, node protocol.MeshTopologyNode, kno
 			return
 		}
 		if requested {
-			ui.Button(t("退出组网", "Leave mesh")).Disabled(st.meshActionHost != "").OnClick(func() { st.meshRemoveHost = host; st.meshRemoveOpen = true })
+			ui.Button(t("退出组网", "Leave mesh")).Disabled(st.meshActionHost != "").OnClick(onLeave)
 		} else {
 			ui.Button(t("加入组网", "Join mesh")).Disabled(st.meshActionHost != "").OnClick(func() { a.setMeshMembership(host, true) })
 		}

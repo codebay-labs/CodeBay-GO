@@ -281,10 +281,13 @@ func (a *App) remotePasswordModalView() {
 	p := a.palette
 	panelDialog(open, func(panel ui.Element) {
 		panelForm(380).Children(func() {
-			ui.Text(t("SSH 密码", "SSH password")).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(t("SSH 密码", "SSH password"), t("关闭", "Close"), func() {
+				a.cancelRemotePassword(host)
+				open.Set(false)
+			})
 			ui.Text(host).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Ellipsis("…"))
 			password := bindUI(a.remotePasswordDraft(host))
-			input := ui.TextInput(password).Placeholder(t("输入 SSH 密码", "Enter SSH password"))
+			input := panelTextInput(p, password).Placeholder(t("输入 SSH 密码", "Enter SSH password"))
 			input.Password(true)
 			input.AutoFocus()
 			input.Style(s.Width(s.Fill))
@@ -295,7 +298,7 @@ func (a *App) remotePasswordModalView() {
 			ui.Text(t("服务器只接受密码登录。密码仅发送给本机 daemon 用于本次连接。", "The server only accepts password login. The password is sent only to the local daemon for this connection.")).
 				Style(s.FontSize(metaFont), s.TextColor(p.Faint))
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					a.cancelRemotePassword(host)
 					open.Set(false)
 				})
@@ -304,7 +307,7 @@ func (a *App) remotePasswordModalView() {
 				if a.remotePasswordSubmitting(host) {
 					label = t("验证中…", "Checking…")
 				}
-				connect := panelPrimaryButton(label).Disabled(func() bool {
+				connect := dialogPrimaryButton(label).Disabled(func() bool {
 					return password.Get() == "" || a.remotePasswordSubmitting(host)
 				})
 				submit := func() {

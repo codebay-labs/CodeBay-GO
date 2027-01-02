@@ -62,17 +62,33 @@ func TestPreviewActionsFollowPaneWidth(tst *testing.T) {
 		tt.Resize(float32(width), 480)
 		tt.Frame()
 		tt.Frame()
-		if width == 280 && !tt.HasText(t("539 行", "539 lines")) {
-			tst.Fatal("compact file details", tt.Texts())
-		}
 		var prev ui.Rect
-		for index, label := range []string{t("换行", "Wrap"), t("在文件里搜索（⌘F）", "Find in file (⌘F)"), t("复制内容", "Copy content"), t("复制路径", "Copy Path"), t("刷新（重新读取磁盘）", "Reload from disk"), t("保存", "Save")} {
+		for index, label := range []string{t("文件操作", "File actions"), "Diff", t("保存", "Save")} {
 			box, ok := tt.Find(label)
-			if !ok || box.X < 0 || box.X+box.W > float32(width) || box.W != toolButtonSize || box.H != toolButtonSize || index > 0 && (box.Y != prev.Y || box.X < prev.X+prev.W) {
+			if !ok || box.X < 0 || box.X+box.W > float32(width) || box.W < 24 || box.H < 24 || index > 0 && (box.Y+box.H/2 != prev.Y+prev.H/2 || box.X < prev.X+prev.W) {
 				tst.Fatalf("width %d: %s at %v after %v", width, label, box, prev)
 			}
 			prev = box
 		}
+		if err := tt.Click(t("文件操作", "File actions")); err != nil {
+			tst.Fatal(err)
+		}
+		if !a.desktopActionsOpen {
+			tst.Fatal("file actions remained inaccessible")
+		}
+		for _, want := range []string{t("换行", "Wrap"), t("在文件里搜索（⌘F）", "Find in file (⌘F)"), t("复制内容", "Copy content"), t("复制路径", "Copy Path"), t("刷新（重新读取磁盘）", "Reload from disk")} {
+			found := false
+			for _, action := range a.desktopActionsList {
+				if action.label == want {
+					found = true
+				}
+			}
+			if !found {
+				tst.Fatal("missing file action", want)
+			}
+		}
+		a.desktopActionsOpen = false
+		tt.Frame()
 	}
 	a.previewSaveErr = "save failed"
 	tt.Frame()
@@ -82,7 +98,7 @@ func TestPreviewActionsFollowPaneWidth(tst *testing.T) {
 	a.previewSaveErr = ""
 	a.preview.Lines, a.preview.Bytes = 12, 400
 	tt.Frame()
-	if !tt.HasText(t("12 行 · 400 字节", "12 lines · 400 bytes")) {
-		tst.Fatal("stale file metadata", tt.Texts())
+	if !tt.HasText(t("保存", "Save")) {
+		tst.Fatal("metadata refresh displaced save", tt.Texts())
 	}
 }

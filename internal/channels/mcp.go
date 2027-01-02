@@ -478,7 +478,7 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 			if err := h.requireMCPCallerScope(h.activeTurnCaller(t), "artifact_read", "knowledge_artifact", protocol.ScopeWorkspaceRead, topic); err != nil {
 				return zero, err
 			}
-			if c.Name == "artifact_download" && m.Kind == MemberJudge {
+			if c.Name == "artifact_download" && (m.Kind == MemberJudge || ch.IsCoordinator(m)) {
 				return zero, errors.New("download requires an active workspace member")
 			}
 			file, data, err := s.readKnowledgeArtifact(cid, a.KnowledgeID)
@@ -498,7 +498,7 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 			return zero, err
 		}
 		if c.Name == "artifact_download" {
-			if m.Kind == MemberJudge || h.MemberStatus(cid, topic, mid).ActiveMsgID != t.Turn || t.Turn == 0 {
+			if (m.Kind == MemberJudge || ch.IsCoordinator(m)) || h.MemberStatus(cid, topic, mid).ActiveMsgID != t.Turn || t.Turn == 0 {
 				return zero, errors.New("download requires an active workspace member")
 			}
 			return channelmcp.Result{Data: data, Digest: file.Digest, Mime: file.Mime}, nil
@@ -543,7 +543,11 @@ func (h *Hub) channelTool(remote string, t channelmcp.Ticket, c channelmcp.Call)
 				continue
 			}
 			state := h.MemberStatus(cid, topic, p.ID)
-			people = append(people, map[string]any{"id": p.ID, "name": p.Label(), "handle": p.Handle, "role": p.Role, "skill_count": len(p.RecommendedSkills()), "skill_mode": p.EffectiveSkillMode(), "state": state.State, "queued": state.Queued, "unavailable_until": state.UnavailableUntil})
+			role := p.Role
+			if ch.IsCoordinator(p) {
+				role = "Coordinator: communication, delegation and progress only"
+			}
+			people = append(people, map[string]any{"id": p.ID, "name": p.Label(), "handle": p.Handle, "role": role, "coordinator": ch.IsCoordinator(p), "skill_count": len(p.RecommendedSkills()), "skill_mode": p.EffectiveSkillMode(), "state": state.State, "queued": state.Queued, "unavailable_until": state.UnavailableUntil})
 		}
 		return jsonResult(people)
 	case "workspace_get":
@@ -1123,8 +1127,11 @@ func (h *Hub) resolveTopicTargets(ch Channel, caller Member, targetTopicID, sour
 				return nil, errors.New("unknown or unavailable member")
 			}
 		}
-		if found.ID == caller.ID && targetTopicID == sourceTopicID {
+		if found.ID == caller.ID && (targetTopicID == sourceTopicID || ch.IsCoordinator(caller)) {
 			return nil, errors.New("cannot assign to yourself in the same topic")
+		}
+		if ch.IsCoordinator(found) {
+			return nil, errors.New("lead coordinates only; assign the topic to a specialist")
 		}
 		if seen[found.ID] {
 			continue
@@ -1372,7 +1379,11 @@ func (h *Hub) handleTopicManage(ch Channel, top Topic, caller Member, t channelm
 		if targetTop.IsMain && targetTop.Status == TopicResolved {
 			return zero, errors.New("cannot resolve the main channel feed topic")
 		}
-		updated, err := h.store.UpdateTopic(targetTop)
+		var autoTitle []bool
+		if strings.TrimSpace(a.Title) != "" || strings.TrimSpace(a.Kind) != "" {
+			autoTitle = []bool{false}
+		}
+		updated, err := h.store.UpdateTopic(targetTop, autoTitle...)
 		if err != nil {
 			return zero, err
 		}
@@ -1590,7 +1601,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 	}
 	switch c.Name {
 	case "artifact_publish", "change_publish":
-		if m.Kind == MemberJudge || c.Name == "change_publish" && (parent.ReadOnly || !m.Executes()) {
+		if (m.Kind == MemberJudge || ch.IsCoordinator(m)) || c.Name == "change_publish" && (parent.ReadOnly || !m.Executes()) {
 			return zero, errors.New("publication outside task scope")
 		}
 		if preflight {
@@ -1614,6 +1625,9 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		text = target.Label() + " · " + text
 		target = Member{}
 	case "verify_request", "member_ask", "member_assign":
+		if c.Name == "member_assign" && ch.IsCoordinator(target) {
+			return zero, errors.New("lead coordinates only; assign execution to a specialist, use ask for coordination")
+		}
 		r.DispatchMode = a.Mode
 		if r.DispatchMode == "assign_review" && (ch.RelayMode(w.Mode) == "once" || r.Hop+2 > ch.EffectiveMaxAutoHops()) {
 			return zero, errors.New("relay policy does not allow a return turn for review")
@@ -1647,7 +1661,7 @@ func (h *Hub) postTool(ch Channel, top Topic, m Member, t channelmcp.Ticket, c c
 		}
 		r.Trigger = a.ID
 		if c.Name == "verify_report" {
-			if assignment.PatchID == 0 || !m.Executes() || !(a.Status == "pass" || a.Status == "fail" || a.Status == "blocked") {
+			if assignment.PatchID == 0 || !m.Executes() || ch.IsCoordinator(m) || !(a.Status == "pass" || a.Status == "fail" || a.Status == "blocked") {
 				return zero, errors.New("expected a verification assignment and pass/fail/blocked")
 			}
 			r.Verdict = a.Status

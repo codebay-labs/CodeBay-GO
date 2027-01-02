@@ -82,28 +82,32 @@ type ContextUsage struct {
 
 // Message is the public message shape. Only whitelisted fields are exposed.
 type Message struct {
-	SenderID     string        `json:"sender_id,omitempty"`
-	ID           int64         `json:"id"`
-	Sender       string        `json:"sender"`
-	SenderRemote string        `json:"sender_remote,omitempty"`
-	Kind         string        `json:"kind"`
-	Text         string        `json:"text"`
-	Status       string        `json:"status"`
-	Editable     bool          `json:"editable,omitempty"`
-	Retryable    bool          `json:"retryable,omitempty"`
-	Deletable    bool          `json:"deletable,omitempty"`
-	CreatedAt    int64         `json:"created_at,omitempty"`
-	ToolNames    []string      `json:"tool_names,omitempty"`
-	Tools        []Tool        `json:"tools,omitempty"`
-	ToolCount    int           `json:"tool_count,omitempty"`
-	Images       []Image       `json:"images,omitempty"`
-	Mentions     []string      `json:"mentions,omitempty"`
-	TriggerID    int64         `json:"trigger_id,omitempty"`
-	DurationMs   int64         `json:"duration_ms,omitempty"`
-	WorkAction   string        `json:"work_action,omitempty"`
-	DispatchMode string        `json:"dispatch_mode,omitempty"`
-	Hop          int           `json:"hop,omitempty"`
-	Context      *ContextUsage `json:"context,omitempty"`
+	SenderID          string        `json:"sender_id,omitempty"`
+	ID                int64         `json:"id"`
+	Sender            string        `json:"sender"`
+	SenderRemote      string        `json:"sender_remote,omitempty"`
+	Kind              string        `json:"kind"`
+	Text              string        `json:"text"`
+	ProgressText      string        `json:"progress_text,omitempty"`
+	Status            string        `json:"status"`
+	Editable          bool          `json:"editable,omitempty"`
+	Retryable         bool          `json:"retryable,omitempty"`
+	Deletable         bool          `json:"deletable,omitempty"`
+	CreatedAt         int64         `json:"created_at,omitempty"`
+	ToolNames         []string      `json:"tool_names,omitempty"`
+	Tools             []Tool        `json:"tools,omitempty"`
+	ToolCount         int           `json:"tool_count,omitempty"`
+	InputReceipts     []Tool        `json:"input_receipts,omitempty"`
+	InputReceiptCount int           `json:"input_receipt_count,omitempty"`
+	ToolIssueCount    int           `json:"tool_issue_count,omitempty"`
+	Images            []Image       `json:"images,omitempty"`
+	Mentions          []string      `json:"mentions,omitempty"`
+	TriggerID         int64         `json:"trigger_id,omitempty"`
+	DurationMs        int64         `json:"duration_ms,omitempty"`
+	WorkAction        string        `json:"work_action,omitempty"`
+	DispatchMode      string        `json:"dispatch_mode,omitempty"`
+	Hop               int           `json:"hop,omitempty"`
+	Context           *ContextUsage `json:"context,omitempty"`
 }
 
 type groupsResponse struct {
@@ -200,28 +204,32 @@ type TopicInfo struct {
 
 // MessageInfo is the sanitized view of one message.
 type MessageInfo struct {
-	SenderID     string
-	ID           int64
-	Sender       string
-	SenderRemote string
-	Kind         string
-	Text         string
-	Status       string
-	Editable     bool
-	Retryable    bool
-	Deletable    bool
-	CreatedAt    int64
-	ToolNames    []string
-	Tools        []Tool
-	ToolCount    int
-	Images       []Image
-	Mentions     []string
-	TriggerID    int64
-	DurationMs   int64
-	WorkAction   string
-	DispatchMode string
-	Hop          int
-	Context      *ContextUsage
+	SenderID          string
+	ID                int64
+	Sender            string
+	SenderRemote      string
+	Kind              string
+	Text              string
+	ProgressText      string
+	Status            string
+	Editable          bool
+	Retryable         bool
+	Deletable         bool
+	CreatedAt         int64
+	ToolNames         []string
+	Tools             []Tool
+	ToolCount         int
+	InputReceipts     []Tool
+	InputReceiptCount int
+	ToolIssueCount    int
+	Images            []Image
+	Mentions          []string
+	TriggerID         int64
+	DurationMs        int64
+	WorkAction        string
+	DispatchMode      string
+	Hop               int
+	Context           *ContextUsage
 }
 
 // MessagePage is one ascending page of sanitized messages.

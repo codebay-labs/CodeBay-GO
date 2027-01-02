@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	daemonPopoverWidth float32 = 392
-	daemonPopoverMaxH  float32 = 520
+	daemonPopoverWidth float32 = 490
+	daemonPopoverMaxH  float32 = 540
 )
 
 type daemonRemoteHostStatus struct {
@@ -588,8 +588,8 @@ func (snap daemonSnapshot) connectedHosts() int {
 }
 
 type daemonIndicator struct {
-	glyph, tip string
-	ink        style.Color
+	glyph, tip, caption string
+	ink                 style.Color
 }
 
 func (a *App) daemonIndicator() daemonIndicator {
@@ -598,17 +598,19 @@ func (a *App) daemonIndicator() daemonIndicator {
 	label, _ := a.daemonStatusPill(st)
 	connected := snap.connectedHosts()
 	p := a.palette
-	mark := daemonIndicator{"ellipsis", t("后台服务", "Daemon") + " · " + label, p.RailToolGlyph}
+	mark := daemonIndicator{glyph: "ellipsis", tip: t("后台服务", "Daemon") + " · " + label, caption: t("工作区", "Workspace"), ink: p.RailToolGlyph}
 	switch {
 	case st.restarting || (!snap.Probed && st.loading):
-		mark.glyph = "refresh"
+		mark.glyph, mark.caption = "refresh", t("正在连接", "Connecting")
 	case a.agentDisconnected || (snap.Probed && !snap.Running):
-		mark.glyph, mark.ink = "x", mixColor(p.RailToolGlyph, p.Red, 0.48)
+		mark.glyph, mark.ink, mark.caption = "x", mixColor(p.RailToolGlyph, p.Red, 0.48), t("后台服务离线", "Daemon offline")
 	case !snap.Probed:
-	case snap.NeedsRestart || snap.Err != "" || connected < len(snap.RemoteHosts):
-		mark.glyph, mark.ink = "alert", mixColor(p.RailToolGlyph, p.Amber, 0.48)
+	case snap.NeedsRestart || snap.Err != "":
+		mark.glyph, mark.ink, mark.caption = "alert", mixColor(p.RailToolGlyph, p.Amber, 0.48), label
+	case connected < len(snap.RemoteHosts):
+		mark.glyph, mark.ink, mark.caption = "alert", mixColor(p.RailToolGlyph, p.Amber, 0.48), t("远端连接异常", "Remote connection issue")
 	default:
-		mark.glyph, mark.ink = "check", mixColor(p.RailToolGlyph, p.Green, 0.48)
+		mark.glyph, mark.ink, mark.caption = "check", mixColor(p.RailToolGlyph, p.Green, 0.48), t("工作区已连接", "Workspace connected")
 	}
 	if n := len(snap.RemoteHosts); n > 0 {
 		mark.tip += fmt.Sprintf(" · SSH %d/%d", connected, n)
@@ -622,7 +624,7 @@ func (a *App) daemonRailButton() {
 		open, dark bool
 	}
 	watchUI(func() railState {
-		return railState{a.daemonIndicator(), a.daemonState().open, a.palette.Dark}
+		return railState{a.daemonIndicator(), a.daemonState().open || (a.settingsOpen && a.settingsPage == settingsPageIndex("daemon")), a.palette.Dark}
 	}, func(v railState) { a.daemonRailButtonView(v.mark) })
 }
 
@@ -634,7 +636,7 @@ func (a *App) daemonRailButtonView(mark daemonIndicator) {
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Shadow: true}),
 	).Label(t("后台服务", "Daemon"))
 	a.railTooltip(btn, mark.tip)
-	if a.daemonState().open {
+	if a.daemonState().open || (a.settingsOpen && a.settingsPage == settingsPageIndex("daemon")) {
 		btn.Style(style.Background(p.RailToolHover))
 	}
 	btn.Style(style.Hover(style.Background(p.RailToolHover)))
@@ -644,7 +646,7 @@ func (a *App) daemonRailButtonView(mark daemonIndicator) {
 		}
 	})
 	btn.OnClick(func() {
-		a.toggleDaemonPopover()
+		a.openSettingsPage("daemon")
 	})
 }
 
@@ -683,41 +685,30 @@ func (a *App) daemonPopover() {
 		cancel = ctx.After(delay, poll)
 		ui.OnCleanup(func() { cancel() })
 	})
-	watchUI(a.daemonPopoverKey, func(string) {
-		st := a.daemonState()
-		if !st.open {
-			return
+	watchUI(func() bool { return a.daemonState().open }, func(show bool) {
+		if show {
+			a.daemonPopoverView(a.daemonState())
 		}
-		a.daemonPopoverView(st)
 	})
 }
 
 func (a *App) daemonPopoverView(st *daemonUIState) {
 	p := a.palette
-	ui.Overlay(func() {
-		panel := ui.Column().Key("daemon-popover").Style(
-			style.Position(style.Absolute),
-			style.Left(activityRailWidth+10), style.Bottom(14),
-			style.Width(dialogWidth(daemonPopoverWidth, activityRailWidth+24)),
-			style.MaxHeight(dialogHeight(daemonPopoverMaxH, 28)),
-			floatingPanel(p),
-			style.Background(p.PopoverGround),
-			style.Overflow(style.Clip),
-		)
-		// Make the panel itself a hit target in gaps between interactive children.
-		panel.OnHover(func(bool) {})
-		panel.OverlayShortcut(0, ui.KeyEscape, func() {
+	open := ui.NewSignal(true)
+	ui.Watch(open.Get, func(v, _ bool) {
+		if !v {
 			st.open = false
 			st.confirmRestart = false
-		})
-		panel.Children(func() {
+		}
+	})
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		desktopModalBackdrop(back)
+		panel.Key("daemon-popover").Style(style.Width(dialogWidth(daemonPopoverWidth, 48)), style.MaxHeight(dialogHeight(daemonPopoverMaxH, 48)), desktopDialogSurface(p), style.Overflow(style.Clip))
+		a.desktopDialogHeader(t("后台服务", "Daemon"), t("关闭", "Close"), func() { open.Set(false) })
+		watchUI(a.daemonPopoverKey, func(string) {
 			a.daemonPopoverBody(st)
 			a.daemonRestartConfirm(st)
 			a.daemonPopoverFooter(st)
-		})
-		panel.OnPressOutside(func() {
-			st.open = false
-			st.confirmRestart = false
 		})
 	})
 }
@@ -776,19 +767,15 @@ func daemonClock(start int64) string {
 func (a *App) daemonPopoverHeader(st *daemonUIState) {
 	p, snap := a.palette, st.snap
 	label, color := a.daemonStatusPill(st)
-	bg := statusCardColor(p)
-	accent := p.Brand
-	ui.Row().Style(style.Width(style.Fill), style.MinHeight(114), style.Padding(14, 16), panelCardStyle(p), style.Background(bg), style.Overflow(style.Clip), style.Align(style.Center)).Children(func() {
-		badge := Chrome("daemon-badge")
-		ui.Icon(badge).Style(style.Position(style.Absolute), style.Right(-40), style.Top(-39), style.Width(176), style.Height(176), style.TextColor(mixColor(bg, accent, 0.12)))
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(64), style.Padding(4, 2, 5, 2), style.Align(style.Center)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Gap(6)).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Text(t("后台服务", "Daemon")).Style(panelTitle(p.Ink))
+
 				ink := color
 				if !p.Dark {
 					ink = mixColor(color, hex(0), 0.32)
 				}
-				ui.Row().Style(style.Align(style.Center), style.Gap(5), style.Padding(3, 8), style.Radius(12), style.Background(daemonTint(color, 0.17))).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(5), style.Padding(0), style.Radius(6)).Children(func() {
 					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(color))
 					ui.Text(label).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(ink))
 				})
@@ -805,20 +792,20 @@ func (a *App) daemonPopoverHeader(st *daemonUIState) {
 				tick()
 				ui.OnCleanup(func() { cancel() })
 			}
-			ui.Text(clock).Style(style.FontSize(26), style.FontWeight(600), style.TextColor(p.Ink), style.SingleLine(true)).Tooltip(formatDaemonUptime(snap.StartedAt, time.Now()))
+			ui.Text(clock).Style(style.FontSize(20), style.FontWeight(550), style.TextColor(p.Ink), style.SingleLine(true)).Tooltip(formatDaemonUptime(snap.StartedAt, time.Now()))
 			caption := t("运行时长", "Uptime")
 			if snap.Running && snap.PID > 0 {
 				caption += fmt.Sprintf("   ·   PID %d", snap.PID)
 			}
 			ui.Text(caption).Style(style.FontSize(11), style.TextColor(p.Muted))
 		})
-		btn := ui.ButtonBase().Style(style.Width(34), style.Height(34), style.Align(style.Center), style.Justify(style.Center), panelPrimaryStyle(p)).Label(t("刷新状态", "Refresh status")).Tooltip(t("重新检测 Daemon 状态", "Re-check daemon status"))
+		btn := ui.ButtonBase().Style(style.Width(28), style.Height(28), style.Align(style.Center), style.Justify(style.Center), style.Radius(6), style.Hover(style.Background(p.Hover))).Label(t("刷新状态", "Refresh status")).Tooltip(t("重新检测 Daemon 状态", "Re-check daemon status"))
 		btn.Children(func() {
 			watchUI(func() bool { return st.loading || st.restarting }, func(busy bool) {
 				if busy {
-					ui.Spinner().Style(style.FontSize(18), style.TextColor(p.primaryInk()))
+					ui.Spinner().Style(style.FontSize(14), style.TextColor(p.Muted))
 				} else {
-					ui.Icon(Chrome("refresh")).Style(style.Width(21), style.Height(21), style.TextColor(p.primaryInk()))
+					ui.Icon(Chrome("refresh")).Style(style.Width(16), style.Height(16), style.TextColor(p.Muted))
 				}
 			})
 		})
@@ -827,7 +814,7 @@ func (a *App) daemonPopoverHeader(st *daemonUIState) {
 	if !snap.Running {
 		return
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Padding(12, 0), panelCardStyle(p), style.Background(bg), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(7, 0), style.Align(style.Center)).Children(func() {
 		for i, item := range []struct {
 			label string
 			count int
@@ -840,7 +827,7 @@ func (a *App) daemonPopoverHeader(st *daemonUIState) {
 				ui.Box().Style(style.Width(1), style.Height(26), style.Background(p.Hairline))
 			}
 			ui.Column().Style(style.Width(0), style.Grow(1), style.Align(style.Center), style.Gap(3)).Children(func() {
-				ui.Textf("%d", item.count).Style(style.FontSize(18), style.FontWeight(600), style.TextColor(p.Ink))
+				ui.Textf("%d", item.count).Style(style.FontSize(16), style.FontWeight(550), style.TextColor(p.Ink))
 				ui.Text(item.label).Style(style.FontSize(11), style.TextColor(p.Muted))
 			})
 		}
@@ -875,14 +862,14 @@ func (a *App) daemonInfoRow(label, value string, valueColor style.Color, tip str
 func (a *App) daemonPopoverBody(st *daemonUIState) {
 	p := a.palette
 	snap := st.snap
-	maxH := daemonPopoverMaxH - 58
-	reserved := float32(28 + 58)
+	maxH := daemonPopoverMaxH - 136
+	reserved := float32(48 + 136)
 	if st.confirmRestart {
 		maxH -= 132
 		reserved += 132
 	}
 	ui.ScrollView().TrackScroll(a.scrollState("daemon-popover")).Style(style.Width(style.Fill), style.MaxHeight(dialogHeight(maxH, reserved))).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 0, 12), style.Gap(9)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 2), style.Gap(8)).Children(func() {
 			a.daemonPopoverHeader(st)
 			if st.actionErr != "" {
 				a.daemonBanner(st.actionErr, p.Red)
@@ -899,8 +886,7 @@ func (a *App) daemonPopoverBody(st *daemonUIState) {
 			// Remote SSH bridge status card.
 			if len(snap.RemoteHosts) > 0 {
 				ui.Column().Style(
-					style.Width(style.Fill), style.Padding(panelCardPadY, panelCardPadX), style.Gap(10),
-					panelCardStyle(p),
+					style.Width(style.Fill), style.Padding(8, 2), style.Gap(7),
 				).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
 						ui.Icon(Chrome("terminal")).Style(style.Width(14), style.Height(14), style.TextColor(p.Muted))
@@ -938,8 +924,7 @@ func (a *App) daemonPopoverBody(st *daemonUIState) {
 
 			// Process & version card.
 			ui.Column().Style(
-				style.Width(style.Fill), style.Padding(panelCardPadY, panelCardPadX), style.Gap(7),
-				panelCardStyle(p),
+				style.Width(style.Fill), style.Padding(5, 2), style.Gap(7),
 			).Children(func() {
 				daemonVer := t("未运行", "Stopped")
 				daemonVerColor := p.Red
@@ -954,7 +939,7 @@ func (a *App) daemonPopoverBody(st *daemonUIState) {
 					daemonVer = "—"
 					daemonVerColor = p.Muted
 				}
-				btn := ui.ButtonBase().Style(style.Width(style.Fill), style.Height(24), style.Gap(7), style.Align(style.Center)).Label(t("服务详情", "Service details"))
+				btn := ui.ButtonBase().Style(style.Width(style.Fill), style.Height(28), style.Gap(7), style.Radius(6), style.Hover(style.Background(p.Hover)), style.Align(style.Center)).Label(t("服务详情", "Service details"))
 				btn.Children(func() {
 					ui.Text(t("服务详情", "Service details")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.Ink))
 					ui.Spacer()
@@ -1019,7 +1004,7 @@ func (a *App) daemonRestartConfirm(st *daemonUIState) {
 	p := a.palette
 	snap := st.snap
 	active := snap.TerminalSessions + snap.AgentSessions + snap.ChannelRunning
-	ui.Column().Style(style.Width(style.Fill), style.Padding(0, 12, 0, 12)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(0)).Children(func() {
 		ui.Column().Style(
 			style.Width(style.Fill), style.Padding(panelCardPadY, panelCardPadX), style.Gap(8),
 			panelCardStyle(p), style.Background(daemonTint(p.Amber, 0.10)),
@@ -1028,7 +1013,7 @@ func (a *App) daemonRestartConfirm(st *daemonUIState) {
 			msg := fmt.Sprintf(t("当前有 %d 个活跃会话或运行中任务，重启会中断它们，是否继续？", "%d active sessions or running tasks will be interrupted. Restart anyway?"), active)
 			ui.Text(msg).Style(style.FontSize(actionFont), style.TextColor(p.Ink))
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).Style(style.FontSize(actionFont)).OnClick(func() { st.confirmRestart = false })
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() { st.confirmRestart = false })
 				confirmBtn := dangerButton(t("确认重启", "Confirm restart")).Style(style.FontSize(actionFont))
 				confirmBtn.OnClick(func() {
 					a.executeDaemonRestart(false)
@@ -1041,9 +1026,9 @@ func (a *App) daemonRestartConfirm(st *daemonUIState) {
 func (a *App) daemonPopoverFooter(st *daemonUIState) {
 	p := a.palette
 	snap := st.snap
-	ui.Row().Style(style.Width(style.Fill), style.Padding(12, 14), style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(0), style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 		logBtn := ui.ButtonBase().Style(
-			style.Height(panelControlHeight), style.Padding(0, 11), style.Gap(5), panelPlainStyle(p), style.Justify(style.Center), style.Align(style.Center),
+			style.Height(panelControlHeight), style.Padding(0, 10), style.Gap(5), style.Background(style.Transparent), style.Radius(panelControlRadius), style.Hover(style.Background(p.DrawerHover)), style.Justify(style.Center), style.Align(style.Center),
 		).Label(t("查看日志", "View log"))
 		logBtn.Children(func() {
 			ui.Icon(Chrome("note")).Style(style.Width(13), style.Height(13), style.TextColor(p.Muted))

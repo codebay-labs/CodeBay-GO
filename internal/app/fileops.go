@@ -208,18 +208,18 @@ func (a *App) fileOpDialog() {
 	}
 	modalUI(&st.fileOpen, func() {
 		panelForm(380).Children(func() {
-			ui.Text(title).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(title, t("关闭", "Close"), func() { st.fileOpen = false })
 			ui.Text(hint).Style(s.FontSize(metaFont), s.TextColor(p.Faint), s.MaxLines(2), s.Ellipsis("…"))
 
 			if st.fileForm != fileFormDelete {
-				ui.TextInput(draft).OnSubmit(commit).Placeholder(placeholder).AutoFocus().Style(s.Width(s.Fill))
+				panelTextInput(p, draft).OnSubmit(commit).Placeholder(placeholder).AutoFocus().Style(s.Width(s.Fill))
 
 			} else {
 				ui.Text(t("删除后不会进入废纸篓，也无法撤销。", "Deleted files do not go to the trash and cannot be restored.")).
 					Style(s.FontSize(11), s.TextColor(p.Red))
 			}
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					st.fileOpen = false
 				})
 				// One button, styled for the form: deleting reads as danger.
@@ -229,7 +229,7 @@ func (a *App) fileOpDialog() {
 				if st.fileForm == fileFormDelete {
 					dangerButton(action).Disabled(disabled).OnClick(commit)
 				} else {
-					panelPrimaryButton(action).Disabled(disabled).OnClick(commit)
+					dialogPrimaryButton(action).Disabled(disabled).OnClick(commit)
 				}
 
 			})

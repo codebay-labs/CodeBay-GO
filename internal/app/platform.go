@@ -32,7 +32,6 @@ var platform struct {
 	trayFlyout   *mygo.Window
 	trayClosedAt time.Time
 	trayTitle    string
-	trayIconID   string
 	quitting     bool
 	notified     map[string]bool
 	menuSig      string
@@ -251,7 +250,7 @@ func (a *App) menuBar() []*mygo.MenuItem {
 				a.win.Close()
 			}
 		},
-		palette: func() { a.setPaletteOpen(!a.paletteOpen) },
+		palette: a.openNavigationPalette,
 
 		toggleRail:   a.toggleRail,
 		toggleDock:   func() { a.dockCollapsed = !a.dockCollapsed },
@@ -300,7 +299,7 @@ func appMenuTemplate(act menuActions) []*mygo.MenuItem {
 			{Label: t("全选", "Select All"), Role: mygo.RoleSelectAll},
 		}},
 		{Label: t("视图", "View"), Submenu: []*mygo.MenuItem{
-			{Label: t("会话与文件", "Sessions and Files"), Accelerator: "Cmd+K", Click: click(act.palette)},
+			{Label: t("快速切换／搜索", "Quick switch / search"), Accelerator: "Cmd+K", Click: click(act.palette)},
 			{Label: t("显示/隐藏抽屉", "Show/Hide Drawer"), Accelerator: "Cmd+\\", Click: click(act.toggleRail)},
 			{Label: t("显示/隐藏右栏", "Show/Hide Dock"), Accelerator: "Alt+Cmd+R", Click: click(act.toggleDock)},
 			mygo.Separator(),
@@ -366,10 +365,9 @@ type trayTab struct {
 
 func (a *App) installTray() {
 	a.settingsLoadOnce()
-	icon := a.trayIcon()
 	opts := mygo.TrayOptions{
 		ID:             "codebay-go",
-		Icon:           icon.pngBytes(),
+		Icon:           trayIconPNG(),
 		IconIsTemplate: true,
 		ToolTip:        Name,
 	}
@@ -383,7 +381,6 @@ func (a *App) installTray() {
 	}
 	platform.tray = tray
 	platform.trayTitle = ""
-	platform.trayIconID = icon.id
 	platform.menuSig = a.trayFlyoutSignature()
 	if runtime.GOOS != "linux" {
 		tray.OnClick(a.toggleTrayFlyout)
@@ -636,7 +633,6 @@ func (a *App) syncPlatform() {
 	// a click reaches them; the sweep throttles itself.
 	a.refreshSessionLeases()
 	tabs := a.runs.List()
-	enabled, _, _ := a.notifications()
 	for _, tab := range tabs {
 		exited, code := tab.Exited()
 		if !exited || code == 0 {
@@ -647,10 +643,10 @@ func (a *App) syncPlatform() {
 			continue
 		}
 		platform.notified[key] = true
-		if enabled {
-			go a.notify(t("会话异常退出", "Session exited unexpectedly"),
-				fmt.Sprintf(t("%s 退出码 %d", "%s exited with code %d"), trayLabel(tab), code), tab.ID)
-		}
+		title := t("会话异常退出", "Session exited unexpectedly")
+		body := fmt.Sprintf(t("%s 退出码 %d", "%s exited with code %d"), trayLabel(tab), code)
+		a.recordReminder(noticeTarget{kind: noticeFailure, tab: tab.ID}, title, "", body, false)
+		a.refreshModel()
 	}
 	a.syncTrayIndicators()
 }
@@ -700,6 +696,17 @@ func (a *App) notify(title, body, tabID string) {
 // notifyDetailed delivers a system notification, sound, and background Dock /
 // taskbar nudge respecting the user's notification settings.
 func (a *App) notifyDetailed(title, subtitle, body, tabID string, urgent bool) {
+	kind := noticeDone
+	if urgent {
+		kind = noticeFailure
+	}
+	if a.reminderEnabled(kind) {
+		a.deliverDesktopNotification(title, subtitle, body, noticeTarget{tab: tabID}, urgent)
+	}
+}
+
+func (a *App) deliverDesktopNotification(title, subtitle, body string, target noticeTarget, urgent bool) {
+	tabID := target.tab
 	playSound, systemNotification := a.notificationChannels()
 	if a.notifyHook != nil {
 		a.notifyHook(title, subtitle, body, tabID, urgent)
@@ -728,10 +735,12 @@ func (a *App) notifyDetailed(title, subtitle, body, tabID string, urgent bool) {
 	})
 	n.OnClick(func() {
 		mygo.RunOnMain(func() {
-			if tabID != "" {
+			a.showWindow()
+			if target.kind != "" {
+				a.visitNotice(target)
+			} else if tabID != "" {
 				a.jumpToAgentTab(tabID)
 			}
-			a.showWindow()
 		})
 	})
 	if err := n.Show(); err != nil {
@@ -847,10 +856,8 @@ func (a *App) openLink(raw string) {
 	}()
 }
 
-// trayIconPNG draws the menu bar glyph, a ring with a center dot, as a black
-// template image macOS tints for light and dark bars.
-// trayIconPNG is the menu bar glyph: the Swift app's own template image, at the
-// Retina size mygo asks for.
+// trayIconPNG is the fixed outline-and-three-dot template glyph that macOS
+// tints for light and dark bars, at the Retina size mygo requests.
 func trayIconPNG() []byte { return menuBarIconPNG }
 
 // stopTab ends one session, as the tray row's Stop does: the tab closes and the

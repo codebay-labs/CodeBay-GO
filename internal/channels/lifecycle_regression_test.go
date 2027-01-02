@@ -29,8 +29,9 @@ func (s *lifecycleSnapshotter) Revert(context.Context, string, string, string) (
 
 func TestSnapshotCancelDuringCapture(t *testing.T) {
 	h, d, c, top, a, _ := team(t)
+	c = workerChannel(t, h, c)
 	h.SetSnapshotter(&lifecycleSnapshotter{onCapture: func() { h.CancelMember(c.ID, top.ID, a.ID) }})
-	if _, err := h.SendUserMessage(context.Background(), c.ID, top.ID, "start"); err != nil {
+	if _, err := h.SendUserMessageWithMentions(context.Background(), c.ID, top.ID, "start", []string{a.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := d.pop(); ok {
@@ -43,6 +44,7 @@ func TestSnapshotCancelDuringCapture(t *testing.T) {
 
 func TestSnapshotCapturedBeforeWorkspaceMarkerRelease(t *testing.T) {
 	h, d, c, top, a, b := team(t)
+	c = workerChannel(t, h, c)
 	ctx := context.Background()
 	b.WorkDir = a.WorkDir
 	if _, _, err := h.store.UpdateMember(b); err != nil {
@@ -51,7 +53,7 @@ func TestSnapshotCapturedBeforeWorkspaceMarkerRelease(t *testing.T) {
 	h.SetWorkspaceIsolator(&fakeIsolator{})
 	snap := &lifecycleSnapshotter{}
 	h.SetSnapshotter(snap)
-	if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "start"); err != nil {
+	if _, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "start", []string{a.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	first, _ := d.pop()
@@ -80,13 +82,14 @@ func TestSnapshotCapturedBeforeWorkspaceMarkerRelease(t *testing.T) {
 
 func TestRestoreRejectsActiveWriterInOtherTopic(t *testing.T) {
 	h, d, c, top, a, _ := team(t)
+	c = workerChannel(t, h, c)
 	ctx := context.Background()
 	a.WorkDir = t.TempDir()
 	if _, _, err := h.store.UpdateMember(a); err != nil {
 		t.Fatal(err)
 	}
 	h.SetSnapshotter(&fakeSnapshotter{})
-	msg, err := h.SendUserMessage(ctx, c.ID, top.ID, "first")
+	msg, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "first", []string{a.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +100,7 @@ func TestRestoreRejectsActiveWriterInOtherTopic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.SendUserMessage(ctx, c.ID, other.ID, "active elsewhere"); err != nil {
+	if _, err := h.SendUserMessageWithMentions(ctx, c.ID, other.ID, "active elsewhere", []string{a.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := d.pop(); !ok {
@@ -129,15 +132,16 @@ func TestRestoreRejectsActiveWriterInOtherTopic(t *testing.T) {
 
 func TestSnapshotFailureAbortsEdit(t *testing.T) {
 	h, d, c, top, a, _ := team(t)
+	c = workerChannel(t, h, c)
 	ctx := context.Background()
 	h.SetSnapshotter(&lifecycleSnapshotter{})
-	msg, err := h.SendUserMessage(ctx, c.ID, top.ID, "original")
+	msg, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "original", []string{a.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, _ := d.pop()
 	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
-	_, err = h.EditAndRerun(ctx, EditRequest{ChannelID: c.ID, TopicID: top.ID, MessageID: msg.ID, Original: msg.Text, Text: "new", ConfirmedThrough: first.MessageID, RevertWorkspace: true})
+	_, err = h.EditAndRerun(ctx, EditRequest{ChannelID: c.ID, TopicID: top.ID, MessageID: msg.ID, Original: msg.Text, Text: "@" + a.Handle + " new", ConfirmedThrough: first.MessageID, RevertWorkspace: true})
 	if err == nil || !strings.Contains(err.Error(), "fixture revert failure") {
 		t.Fatal("revert error lost", err)
 	}
@@ -268,6 +272,7 @@ func (s *partialRestore) Revert(_ context.Context, _, dir, tree string) (string,
 
 func TestSnapshotPartialFailureCompensates(t *testing.T) {
 	h, d, c, top, a, b := team(t)
+	c = workerChannel(t, h, c)
 	ctx := context.Background()
 	snap := &partialRestore{}
 	h.SetSnapshotter(snap)
@@ -282,14 +287,14 @@ func TestSnapshotPartialFailureCompensates(t *testing.T) {
 	}
 	h.OnTurnDone(ctx, c.ID, top.ID, a.ID, "done")
 	h.OnTurnDone(ctx, c.ID, top.ID, b.ID, "done")
-	_, err = h.EditAndRerun(ctx, EditRequest{ChannelID: c.ID, TopicID: top.ID, MessageID: msg.ID, Original: msg.Text, Text: "new", ConfirmedThrough: second.MessageID, RevertWorkspace: true})
+	_, err = h.EditAndRerun(ctx, EditRequest{ChannelID: c.ID, TopicID: top.ID, MessageID: msg.ID, Original: msg.Text, Text: "@" + a.Handle + " new", ConfirmedThrough: second.MessageID, RevertWorkspace: true})
 	if err == nil || len(snap.calls) != 3 || snap.calls[2] != a.WorkDir+":undo-first" {
 		t.Fatal(snap.calls, err)
 	}
 	if _, ok := d.pop(); ok {
 		t.Fatal("partial restore triggered work")
 	}
-	if _, err := h.SendUserMessage(ctx, c.ID, top.ID, "fresh"); err != nil {
+	if _, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "fresh", []string{a.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := d.pop(); !ok {
@@ -307,6 +312,7 @@ func TestRestoreRejectsLegacyLeaseAndSharedWriterInOtherTopic(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, d, c, top, a, _ := team(t)
+			c = workerChannel(t, h, c)
 			ctx := context.Background()
 			a.WorkDir = t.TempDir()
 			if _, _, err := h.store.UpdateMember(a); err != nil {
@@ -321,7 +327,7 @@ func TestRestoreRejectsLegacyLeaseAndSharedWriterInOtherTopic(t *testing.T) {
 				t.Fatalf("stored mode = %q, want normalized shared", updated.IsolationMode)
 			}
 			h.SetSnapshotter(&fakeSnapshotter{})
-			msg, err := h.SendUserMessage(ctx, c.ID, top.ID, "first")
+			msg, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "first", []string{a.ID}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +340,7 @@ func TestRestoreRejectsLegacyLeaseAndSharedWriterInOtherTopic(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := h.SendUserMessage(ctx, c.ID, other.ID, "active elsewhere"); err != nil {
+			if _, err := h.SendUserMessageWithMentions(ctx, c.ID, other.ID, "active elsewhere", []string{a.ID}, nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, ok := d.pop(); !ok {
@@ -379,6 +385,7 @@ func (s *blockingRevertSnapshotter) Revert(ctx context.Context, remote, dir, tre
 
 func TestRestoreInProgressRejectsNewSharedWrite(t *testing.T) {
 	h, d, c, top, a, _ := team(t)
+	c = workerChannel(t, h, c)
 	ctx := context.Background()
 	a.WorkDir = t.TempDir()
 	if _, _, err := h.store.UpdateMember(a); err != nil {
@@ -390,7 +397,7 @@ func TestRestoreInProgressRejectsNewSharedWrite(t *testing.T) {
 	}
 	snap := &blockingRevertSnapshotter{started: make(chan struct{}), release: make(chan struct{})}
 	h.SetSnapshotter(snap)
-	msg, err := h.SendUserMessage(ctx, c.ID, top.ID, "original")
+	msg, err := h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "original", []string{a.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +421,7 @@ func TestRestoreInProgressRejectsNewSharedWrite(t *testing.T) {
 		t.Fatal("restore did not start")
 	}
 
-	if _, err := h.SendUserMessage(ctx, c.ID, other.ID, "during rollback"); err != nil {
+	if _, err := h.SendUserMessageWithMentions(ctx, c.ID, other.ID, "during rollback", []string{a.ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := d.pop(); ok {
@@ -443,6 +450,7 @@ func TestRestoreInProgressRejectsNewSharedWrite(t *testing.T) {
 
 func TestStaleWorkspaceOwnerDoesNotClearNewClaim(t *testing.T) {
 	h, _, ch, top, a, _ := team(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
 	a.WorkDir = t.TempDir()
 	if _, _, err := h.store.UpdateMember(a); err != nil {

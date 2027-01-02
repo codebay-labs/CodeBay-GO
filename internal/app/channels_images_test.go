@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"image/color"
 	"image/jpeg"
 	"image/png"
@@ -71,8 +72,7 @@ func TestChannelComposerImageSend(t *testing.T) {
 	if err := tt.Click("发送"); err != nil {
 		t.Fatalf("send with only a picture not clickable: %v", err)
 	}
-	waitFor(t, func() bool { return len(drv.Turns()) == 1 }, "channel send turn")
-	tt.Frame()
+	waitUntil(t, tt, func() bool { return len(drv.Turns()) == 1 && state.channels.sendPending[top.ID] == nil }, "channel image send confirmed")
 	if turns := drv.Turns(); len(turns[0].Images) != 1 || turns[0].Images[0].Data != testPNGBase64 {
 		t.Fatalf("turn images = %+v, want the drafted picture", turns)
 	}
@@ -141,7 +141,7 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	widePNG := makeTestPNGBase64(tst, 40, 10, color.RGBA{R: 255, G: 0, B: 0, A: 255})
 	tallPNG := makeTestPNGBase64(tst, 10, 40, color.RGBA{R: 0, G: 120, B: 255, A: 255})
 	const caption = "这是一段比两张缩略图更宽的说明文本，用来确认上方图片严格靠右对齐而不是靠左对齐"
-	if _, err := h.store.AppendMessage(channels.Message{
+	msg, err := h.store.AppendMessage(channels.Message{
 		ChannelID:  ch.ID,
 		TopicID:    top.ID,
 		SenderType: channels.SenderUser,
@@ -151,7 +151,8 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 			{Data: tallPNG, MimeType: "image/png"},
 		},
 		Status: channels.MessageDone,
-	}); err != nil {
+	})
+	if err != nil {
 		tst.Fatal(err)
 	}
 	h.selectTopic(ch.ID, top.ID)
@@ -185,10 +186,22 @@ func TestChannelMessageImagesAboveTextAndUniformSize(tst *testing.T) {
 	if diff := img1.X - textRect.X; diff < -2 || diff > 2 {
 		tst.Fatalf("images should left-align with text inside bubble; got img1.X=%v textRect.X=%v", img1.X, textRect.X)
 	}
+	if err := tt.Hover(caption); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
 	quote, qOK := tt.Find(t("引用", "Quote"))
-	copyBtn, cOK := tt.Find(t("复制", "Copy"))
-	if !qOK || !cOK || quote.Y < textRect.Y+textRect.H || quote.Y != copyBtn.Y || quote.X >= copyBtn.X {
-		tst.Fatalf("expected quote and copy below message: text=%v quote=%v copy=%v", textRect, quote, copyBtn)
+	moreLabel := fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), msg.ID)
+	more, mOK := tt.Find(moreLabel)
+	if !qOK || !mOK || quote.X != more.X || quote.Y <= more.Y {
+		tst.Fatalf("expected quiet vertical message actions, quote=%v more=%v", quote, more)
+	}
+	if err := tt.Click(moreLabel); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(t("复制", "Copy")) {
+		tst.Fatal("copy action missing from message menu")
 	}
 }
 
@@ -206,6 +219,14 @@ func TestChannelCopySentMessage(tst *testing.T) {
 	a.switchMode(workspace.Channels)
 	tt := ui.NewTester(a.View, 1400, 860)
 	tt.Frame()
+	if err := tt.Hover(body); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(fmt.Sprintf(t("消息操作 #%d", "Message actions #%d"), msg.ID)); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click(t("复制", "Copy")); err != nil {
 		tst.Fatal(err)
 	}
@@ -216,6 +237,10 @@ func TestChannelCopySentMessage(tst *testing.T) {
 	if !tt.HasText(t("消息已复制", "Message copied")) {
 		tst.Fatalf("missing copy toast: %v", tt.Texts())
 	}
+	if err := tt.Hover(body); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click(t("引用", "Quote")); err != nil {
 		tst.Fatal(err)
 	}

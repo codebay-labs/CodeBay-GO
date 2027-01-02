@@ -2,6 +2,8 @@ package channels
 
 import (
 	"fmt"
+	"net/url"
+	"path"
 	"sort"
 	"strings"
 	"unicode"
@@ -197,7 +199,7 @@ const promptTopicMetaHintPrefix = "[First message in this topic]"
 
 // promptLeadWarmHint repeats the lead's dispatch duty on a warm session, where
 // the roster (and the full Lead Router block) is not re-injected.
-const promptLeadWarmHint = "[Lead Router] Route unaddressed follow-ups to the current owner. Cite the message ID without repeating the task."
+const promptLeadWarmHint = "[Lead Router] You are the coordinator only. Briefly communicate with the user, route tasks and follow-ups to specialists, track progress, and summarize confirmed results. Never execute concrete work, run commands, edit files, build, test, investigate implementation details, or publish deliverables yourself. Use channel collaboration tools; cite the original message. If no eligible specialist is available, say so and ask the user; never take over."
 
 // IsChannelSessionTitle reports whether an indexed agent session title matches
 // a CodeBay channel prompt header (fallback for sessions created before
@@ -211,7 +213,7 @@ func IsChannelSessionTitle(title string) bool {
 		strings.HasPrefix(trimmed, "[最新频道消息 / Recent Channel Messages]") ||
 		strings.HasPrefix(trimmed, "[系统提示] 这是本话题的首条消息") ||
 		strings.HasPrefix(trimmed, "[CodeBay Channel Instructions]") ||
-		strings.HasPrefix(trimmed, promptLeadWarmHint) ||
+		strings.HasPrefix(trimmed, "[Lead Router]") ||
 		strings.HasPrefix(trimmed, PromptContextHeader) ||
 		strings.HasPrefix(trimmed, "[Channel Rules]") ||
 		strings.HasPrefix(trimmed, "[Topic Protocol]") ||
@@ -273,7 +275,7 @@ func boundedTurnHistory(msgs []Message, work WorkTurn) []Message {
 
 func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, states map[string]MemberState, includeRoster, requestTopicMeta, includeRules bool, workspace string) string {
 	var b strings.Builder
-	isLead := ch.LeadMemberID != "" && self.ID == ch.LeadMemberID && ch.Collaboration.Mode != "direct"
+	isLead := ch.IsCoordinator(self)
 
 	if includeRoster {
 		b.WriteString(PromptContextHeader + "\n")
@@ -292,34 +294,39 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		b.WriteString("\n[Your Identity]\n")
 		fmt.Fprintf(&b, "- Name: %s (@%s)\n", self.Label(), NormalizeHandle(self.Handle))
 		fmt.Fprintf(&b, "- Environment: %s\n", formatEndpoint(self.Remote, self.WorkDir))
-		if role := strings.TrimSpace(self.Role); role != "" {
+		if role := strings.TrimSpace(self.Role); role != "" && !isLead {
 			fmt.Fprintf(&b, "- Responsibilities: %s\n", role)
 		}
-		switch self.EffectiveSkillMode() {
-		case SkillAuto:
+		switch {
+		case isLead:
+			b.WriteString("- Coordination only: use channel state, task records and member reports, not execution skills.\n")
+		case self.EffectiveSkillMode() == SkillAuto:
 			b.WriteString("- Discover skills in this environment and use them as needed.\n")
-		case SkillManual:
+		case self.EffectiveSkillMode() == SkillManual:
 			if len(self.Skills) > 0 {
 				fmt.Fprintf(&b, "- Prefer these installed skills: %s\n", strings.Join(self.Skills, ", "))
 			}
 		}
-		if role := NormalizeRoleKind(self.RoleKind); role != "" {
+		if isLead {
+			b.WriteString("- Role: coordinator (not an execution candidate)\n")
+		} else if role := NormalizeRoleKind(self.RoleKind); role != "" {
 			fmt.Fprintf(&b, "- Role: %s (%s)\n", role, NormalizeMemberKind(self.Kind))
 		}
 		if persona := strings.TrimSpace(self.Persona); persona != "" {
 			fmt.Fprintf(&b, "- Persona preferences (subject to channel rules and execution limits): %s\n", persona)
 		}
-		switch NormalizeMemberKind(self.Kind) {
-		case MemberDesign:
+		switch {
+		case isLead:
+		case NormalizeMemberKind(self.Kind) == MemberDesign:
 			b.WriteString("- " + DesignPersonaNote + "\n")
-		case MemberJudge:
+		case NormalizeMemberKind(self.Kind) == MemberJudge:
 			b.WriteString("- " + JudgePersonaNote + "\n")
 		}
 		// An un-@'d user message lands on the lead, and is usually a follow-up to
 		// work another member already owns. Left unsaid, the lead does the work
 		// itself and the owner never hears the new requirement.
 		if isLead {
-			b.WriteString("\n[Lead Router] You are the lead for unaddressed messages. Delegate to the owner, including busy teammates, and cite the original message ID.\n")
+			b.WriteString("\n" + promptLeadWarmHint + "\nFor new work use member_dispatch(assign_review) when a return report is useful and allowed; use followup for the existing owner. For progress requests, consult channel records first. Never claim success until actual member reports support it. Direct mode forbids delegation; ask the user to @ a specialist.\n")
 		}
 		// Prohibitions come after the persona on purpose: a persona is a soft
 		// preference and must never read as permission to cross a hard rule.
@@ -362,13 +369,15 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 				state = MemberIdle
 			}
 			fmt.Fprintf(&b, " | Status: %s", state)
-			if trade := NormalizeRoleKind(m.RoleKind); trade != "" {
+			if ch.IsCoordinator(m) {
+				b.WriteString(" | Role: coordinator (communication and routing only)")
+			} else if trade := NormalizeRoleKind(m.RoleKind); trade != "" {
 				fmt.Fprintf(&b, " | Role: %s", trade)
 			}
-			if role := strings.TrimSpace(m.Role); role != "" {
+			if role := strings.TrimSpace(m.Role); role != "" && !ch.IsCoordinator(m) {
 				fmt.Fprintf(&b, " — Responsibilities: %s", role)
 			}
-			if names := m.RecommendedSkills(); len(names) > 0 {
+			if names := m.RecommendedSkills(); len(names) > 0 && !ch.IsCoordinator(m) {
 				fmt.Fprintf(&b, " | Recommended skills: %d", len(names))
 				if m.EffectiveSkillMode() == SkillManual && len(names) <= 4 {
 					fmt.Fprintf(&b, " (%s)", strings.Join(names, ", "))
@@ -402,7 +411,7 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		b.WriteString(promptLeadWarmHint + "\n\n")
 	}
 	if requestTopicMeta {
-		b.WriteString(promptTopicMetaHintPrefix + " Start your reply with one hidden line [[topic:kind|title]]. Use feature, bug, investigate or general and a concise title (6-14 characters) in the user's language.\n\n")
+		b.WriteString(promptTopicMetaHintPrefix + " Start your reply with one hidden line [[topic:kind|title]]. Use feature, bug, investigate or general and a concise task title (6-14 characters) in the user's language; summarize the purpose, never use a URL, filesystem path, or repository tree fragment as the title.\n\n")
 	}
 	if includeRules {
 		if ch.IsDM() {
@@ -442,7 +451,9 @@ func buildTurnPrompt(ch Channel, topic Topic, self Member, delta []Message, stat
 		}
 		fmt.Fprintf(&b, "%s:\n%s\n\n", who, text)
 	}
-	if workspace != "" && ch.Collaboration.SharedWorkspaceEnabled() && ch.Collaboration.IncrementalReportEnabled() {
+	if isLead {
+		b.WriteString("Coordinate this request; keep the user informed briefly. Assign actual work to specialists.")
+	} else if workspace != "" && ch.Collaboration.SharedWorkspaceEnabled() && ch.Collaboration.IncrementalReportEnabled() {
 		fmt.Fprintf(&b, "As %s, handle only the triggering task. Use other messages for context. Report results, verification and open issues.", self.Label())
 	} else {
 		fmt.Fprintf(&b, "Respond to this task as %s.", self.Label())
@@ -464,7 +475,7 @@ func InferTopicMeta(text string, members []Member) (title string, kind TopicKind
 	return title, kind
 }
 
-const topicMetaScanLimit = 240
+const topicMetaScanLimit = 1024
 
 // removeTopicTag removes text[start:end] (a [[topic:...]] tag). If the tag
 // sits alone on a line, the whole line goes too, so the surrounding layout and
@@ -485,14 +496,29 @@ func removeTopicTag(text string, start, end int) string {
 
 // stripTopicMetaTags removes every [[topic:...]] metadata tag from text; used
 // before deriving fallback titles so raw protocol markup never reaches a title.
+func indexTopicMetaTag(text string) int {
+	const prefix = "[[topic:"
+	for offset := 0; offset < len(text); {
+		i := strings.Index(text[offset:], "[[")
+		if i < 0 {
+			return -1
+		}
+		idx := offset + i
+		if idx+len(prefix) <= len(text) && strings.EqualFold(text[idx:idx+len(prefix)], prefix) {
+			return idx
+		}
+		offset = idx + 1
+	}
+	return -1
+}
+
 func stripTopicMetaTags(text string) string {
 	for {
-		lower := strings.ToLower(text)
-		idx := strings.Index(lower, "[[topic:")
+		idx := indexTopicMetaTag(text)
 		if idx < 0 {
 			return text
 		}
-		rel := strings.Index(lower[idx:], "]]")
+		rel := strings.Index(text[idx:], "]]")
 		if rel < 0 {
 			return strings.TrimSpace(text[:idx])
 		}
@@ -507,9 +533,8 @@ func stripTopicMetaTags(text string) string {
 // is withheld so raw markup never flashes in UI.
 func ExtractTopicMetaTag(text string) (cleaned, title string, kind TopicKind, found bool) {
 	const prefix = "[[topic:"
-	lower := strings.ToLower(text)
-	idx := strings.Index(lower, prefix)
-	if idx < 0 || idx > topicMetaScanLimit {
+	idx := indexTopicMetaTag(text)
+	if idx < 0 || idx > topicMetaScanLimit || strings.Contains(text[:max(0, idx)], "```") {
 		trimmed := strings.TrimLeft(text, " \t\r\n")
 		lowerTrimmed := strings.ToLower(trimmed)
 		if len(lowerTrimmed) < len(prefix) && strings.HasPrefix(prefix, lowerTrimmed) && lowerTrimmed != "" {
@@ -517,7 +542,7 @@ func ExtractTopicMetaTag(text string) (cleaned, title string, kind TopicKind, fo
 		}
 		return text, "", TopicGeneral, false
 	}
-	relEnd := strings.Index(lower[idx:], "]]")
+	relEnd := strings.Index(text[idx:], "]]")
 	if relEnd < 0 {
 		// Incomplete tag still streaming (cap guard so malformed output doesn't hide forever).
 		tail := text[idx:]
@@ -538,8 +563,11 @@ func ExtractTopicMetaTag(text string) (cleaned, title string, kind TopicKind, fo
 	}
 	title = strings.TrimSpace(titlePart)
 	title = strings.Trim(title, `"'“”‘’《》【】[]`)
+	if !validAutoTopicTitle(title) {
+		return rest, "", TopicGeneral, false
+	}
 	title = truncateTitleRunes(title, 22)
-	if title == "" {
+	if !validAutoTopicTitle(title) {
 		return rest, "", TopicGeneral, false
 	}
 	switch strings.ToLower(strings.TrimSpace(kindPart)) {
@@ -635,7 +663,137 @@ func containsAny(s string, keys []string) bool {
 	return false
 }
 
+// A repository tree, absolute file path or standalone URL is context, not a
+// topic name. Keep issue IDs (and normal slash-containing prose) meaningful.
+func titlePathToken(token string) bool {
+	token = strings.Trim(token, "`'\"<>[]()，,。;；")
+	lower := strings.ToLower(token)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(token, "/") || strings.HasPrefix(token, "~/") ||
+		strings.HasPrefix(token, "./") || strings.HasPrefix(token, "../") ||
+		strings.Contains(token, "/-/") || strings.Contains(token, "\\") {
+		return true
+	}
+	if strings.Count(token, "/") >= 2 {
+		return true
+	}
+	if strings.Contains(token, "/") {
+		ext := path.Ext(strings.TrimSuffix(token, "…"))
+		return ext != "" && len(ext) < 12
+	}
+	return false
+}
+
+func titleIssueID(token string) string {
+	u, err := url.Parse(strings.Trim(token, "`'\"<>[]()，,。;；"))
+	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.Contains(u.Path, "/browse/") {
+		return path.Base(u.Path)
+	}
+	return ""
+}
+
+func titlePathOnly(title string) bool {
+	f := strings.Fields(title)
+	if len(f) == 0 {
+		return false
+	}
+	for _, word := range f {
+		if !titlePathToken(word) {
+			return false
+		}
+	}
+	return true
+}
+
+func validAutoTopicTitle(title string) bool {
+	title = strings.TrimSpace(title)
+	if title == "" || titlePathOnly(title) {
+		return false
+	}
+	switch strings.ToLower(title) {
+	case "新话题", "默认对话", "未命名话题", "new topic", "untitled", "default conversation":
+		return false
+	}
+	return true
+}
+
 func deriveTopicTitle(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// Preserve the traditional title behavior for ordinary requests; only
+	// path-prefixed beginnings need a richer first-line fallback.
+	first := strings.TrimSpace(strings.SplitN(s, "\n", 2)[0])
+	fields := strings.Fields(first)
+	if len(fields) == 0 || !titlePathToken(fields[0]) {
+		return legacyDeriveTopicTitle(s)
+	}
+	var pathContext string
+	var issue string
+	for _, line := range strings.SplitN(s, "\n", 10) {
+		line = strings.TrimSpace(line)
+		for {
+			toks := strings.Fields(line)
+			if len(toks) == 0 || !titlePathToken(toks[0]) {
+				break
+			}
+			token := toks[0]
+			if issue == "" {
+				issue = titleIssueID(token)
+			}
+			if pathContext == "" {
+				trimmed := strings.Trim(token, "`'\"<>[]()，,。;；")
+				if u, e := url.Parse(trimmed); e == nil && u.Host != "" {
+					trimmed = u.Path
+				}
+				trimmed = strings.TrimRight(trimmed, "/")
+				if repo, _, ok := strings.Cut(trimmed, "/-/"); ok {
+					trimmed = repo
+				}
+				pathContext = path.Base(strings.ReplaceAll(trimmed, "\\", "/"))
+				if pathContext == "." || pathContext == "/" {
+					pathContext = ""
+				}
+			}
+			line = strings.TrimSpace(strings.TrimPrefix(line, token))
+		}
+		if line == "" {
+			continue
+		}
+		for _, prefix := range []string{"你看看", "你看下", "你看一下", "请看一下", "看一下", "看看", "帮我看看", "帮我看下"} {
+			if strings.HasPrefix(line, prefix) {
+				line = strings.TrimSpace(strings.TrimPrefix(line, prefix))
+				break
+			}
+		}
+		// A long request often starts with the subject, then says "now
+		// we need ...". Prefer that subject over truncating the path.
+		for _, suffix := range []string{"，我们现在需要", ",我们现在需要", "，我们需要", "，现在需要", "，我现在需要"} {
+			if k := strings.Index(line, suffix); k > 0 {
+				line = strings.TrimSpace(line[:k])
+				break
+			}
+		}
+		line = strings.TrimSuffix(line, "的内容")
+		line = strings.TrimSuffix(line, "相关内容")
+		if issue != "" {
+			line = issue + " " + line
+		}
+		if title := legacyDeriveTopicTitle(line); validAutoTopicTitle(title) {
+			return title
+		}
+	}
+	if issue != "" {
+		return truncateTitleRunes(issue, 20)
+	}
+	if pathContext != "" {
+		return truncateTitleRunes(pathContext, 20)
+	}
+	return ""
+}
+
+func legacyDeriveTopicTitle(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""

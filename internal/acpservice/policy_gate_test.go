@@ -244,3 +244,37 @@ func TestDesignFilePermissionsAndWatchdog(t *testing.T) {
 		t.Fatalf("turn prohibition lost: %+v", rule)
 	}
 }
+
+func TestCoordinatorPolicyAllowsOnlyTrustedCollaboration(t *testing.T) {
+	var rules []policy.Rule
+	for _, cap := range policy.Capabilities {
+		rules = append(rules, policy.Rule{Remote: "vm", Deny: cap, CoordinatorOnly: true})
+	}
+	sess := &Session{policyHost: "vm", turnPolicies: rules, mcpAttached: true, autoApprove: true}
+	svc := &Service{}
+	for _, name := range []string{"member_dispatch", "task_report", "channel_messages", "workspace_get"} {
+		call := acp.ToolCall{Title: "mcp__codebay-channel__" + name, Kind: "other", RawInput: json.RawMessage(`{"text":"run go test and edit main.go"}`)}
+		if got := svc.policyRefusal(sess, call); got != nil {
+			t.Fatalf("collaboration %s blocked: %+v", name, got)
+		}
+	}
+	for _, call := range []acp.ToolCall{
+		{Title: "shell", Kind: "execute", RawInput: json.RawMessage(`{"command":"go test ./..."}`)},
+		{Title: "Edit", Kind: "edit", RawInput: json.RawMessage(`{"path":"main.go"}`)},
+		{Title: "mcp__codebay-channel__member_dispatch", Kind: "execute", RawInput: json.RawMessage(`{"command":"go test ./..."}`)},
+	} {
+		if got := svc.policyRefusal(sess, call); got == nil {
+			t.Fatalf("execution allowed: %+v", call)
+		}
+	}
+	call := acp.ToolCall{Title: "mcp__codebay-channel__member_dispatch", Kind: "other", RawInput: json.RawMessage(`{"text":"assign"}`)}
+	sess.mcpAttached = false
+	if svc.policyRefusal(sess, call) == nil {
+		t.Fatal("unattached MCP spoof allowed")
+	}
+	sess.mcpAttached = true
+	sess.policies = []policy.Rule{{Remote: "vm", Deny: policy.CapExec}}
+	if svc.policyRefusal(sess, call) == nil {
+		t.Fatal("explicit channel prohibition bypassed")
+	}
+}

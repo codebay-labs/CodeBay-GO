@@ -13,8 +13,6 @@ import (
 func (a *App) settingsEditorPage(writeErr *string) {
 	a.settingsPageHeader(t("编辑器", "Editor"),
 		t("文件阅读器的字体、排版、显示与保存行为", "Typography, display and save behavior of the file reader"), nil)
-	a.settingsEditorPreview()
-
 	a.settingsSectionHead(t("字体与排版", "Font & Typography"), nil)
 	a.settingsCard(func() {
 		a.settingsFontRow([]string{"editor", "fontName"}, writeErr)
@@ -27,19 +25,21 @@ func (a *App) settingsEditorPage(writeErr *string) {
 				a.settingsWrite(settingsPatch([]string{"editor", "tabSize"}, settingsEditorEncodeTabSize(value)), writeErr)
 			})
 		})
+		a.settingsRow(t("行号", "Line Numbers"), "", func() {
+			a.settingsSegmented(settingsEditorLineNumberChoices(), settingsEditorEnum(a.settingsValues, "lineNumbers", "on"), func(value string) {
+				a.settingsWrite(settingsPatch([]string{"editor", "lineNumbers"}, settingsKeepValue(value)), writeErr)
+			})
+		})
 		a.settingsToggle(t("自动换行", "Soft Wrap"), t("长行在视口宽度处折行", "Wraps long lines at the viewport width"),
 			[]string{"editor", "softWrap"}, false, writeErr)
 	})
 	a.settingsFooter(t("支持字体族名（如 JetBrains Mono、SF Mono）或 PostScript 名；留空用默认等宽字体，与终端同源。",
 		"Accepts a family name (JetBrains Mono, SF Mono) or a PostScript name; empty uses the default monospaced family, the terminal's."))
 
+	a.settingsEditorPreview()
+
 	a.settingsSectionHead(t("显示", "Display"), nil)
 	a.settingsCard(func() {
-		a.settingsRow(t("行号", "Line Numbers"), "", func() {
-			a.settingsSegmented(settingsEditorLineNumberChoices(), settingsEditorEnum(a.settingsValues, "lineNumbers", "on"), func(value string) {
-				a.settingsWrite(settingsPatch([]string{"editor", "lineNumbers"}, settingsKeepValue(value)), writeErr)
-			})
-		})
 		a.settingsRow(t("光标形状", "Cursor Shape"), "", func() {
 			a.settingsSegmented(settingsEditorCursorChoices(), settingsEditorEnum(a.settingsValues, "cursorStyle", "bar"), func(value string) {
 				a.settingsWrite(settingsPatch([]string{"editor", "cursorStyle"}, settingsKeepValue(value)), writeErr)
@@ -80,44 +80,28 @@ func (a *App) settingsEditorPreview() {
 	}
 	size := settingsInt(a.settingsValues, 13, "editor", "fontSize")
 	lineHeight := settingsFloat(a.settingsValues, 1.5, "editor", "lineHeight")
-	type span struct {
-		text  string
-		color style.Color
-	}
-	lines := [][]span{
-		{{"package", p.Brand}, {" main", p.Ink}},
-		{},
-		{{"import", p.Brand}, {" ", p.Ink}, {"\"fmt\"", p.Green}},
-		{},
-		{{"func", p.Brand}, {" main() {", p.Ink}},
-		{{"    fmt.Println(", p.Ink}, {"\"hello\"", p.Green}, {")", p.Ink}},
-	}
+	// The short monospaced example follows the typography group, just as the
+	// source design, and uses the actual configured font, size and line height.
+	lines := []string{"const query = input.trim();", "if (!query) return [];"}
+	numbers := settingsEditorEnum(a.settingsValues, "lineNumbers", "on")
 	a.settingsCard(func() {
-		ui.Column().Children(func() {
-			ui.Row().Style(style.Height(30), style.Padding(0, 12, 0, 12), style.Gap(8), style.Align(style.Center), style.Background(p.Chip)).Children(func() {
-				ui.Text("main.go").Style(style.FontSize(11), style.TextColor(p.Muted), style.Grow(1))
-				ui.Textf("%s · %d px · %.1f×", family, size, lineHeight).
-					Style(style.FontSize(10.5), style.TextColor(p.Faint), style.MaxLines(1), style.Ellipsis("…"))
+		ui.Column().Style(style.Width(style.Fill), style.Padding(13), style.Gap(5)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Text(t("代码预览", "Code preview")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Grow(1))
+				ui.Textf("%s · %d px · %.1f×", family, size, lineHeight).Style(style.FontSize(10.5), style.TextColor(p.Faint), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 			})
-			ui.Column().Style(style.Padding(12), style.Gap(4)).Children(func() {
-				for i, spans := range lines {
-					ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-						ui.Text(strconv.Itoa(i+1)).Style(style.FontSize(11), style.TextColor(p.Faint), style.MinWidth(14))
-						if i == 4 {
-							ui.Box().Style(style.Width(2), style.Height(14), style.Background(p.Brand))
+			for i, line := range lines {
+				ui.Row().Style(style.Width(style.Fill), style.MinHeight(float32(size)*float32(lineHeight)), style.Gap(10), style.Align(style.Center)).Children(func() {
+					if numbers != "off" {
+						value := i + 1
+						if numbers == "relative" && i == 1 {
+							value = 1
 						}
-						ui.Row().Style(style.Gap(0)).Children(func() {
-							for _, s := range spans {
-								if s.text == " " {
-									ui.Box().Style(style.Width(4), style.Height(1))
-									continue
-								}
-								ui.Text(s.text).Style(style.FontSize(11), style.TextColor(s.color))
-							}
-						})
-					})
-				}
-			})
+						ui.Text(strconv.Itoa(value)).Style(style.Font(family), style.FontSize(float32(size)), style.TextColor(p.Faint), style.Width(22), style.NoShrink(true))
+					}
+					ui.Text(line).Style(style.Font(family), style.FontSize(float32(size)), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.Wrap(true))
+				})
+			}
 		})
 	})
 }

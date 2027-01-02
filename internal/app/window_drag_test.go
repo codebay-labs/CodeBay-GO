@@ -52,12 +52,14 @@ func TestWindowDragChannelsTopBars(tst *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 
-	// 1. Left drawer IM header ("消息").
-	leftTitle, ok := findInTopBar(tt, t("消息", "Messages"), activityRailWidth)
-	if !ok {
-		tst.Fatalf("channels drawer header missing: %v", tt.Texts())
+	// The new titlebar has no redundant "Messages" heading. Its space
+	// between the mode picker and the reveal button remains draggable.
+	leftPicker, ok := tt.Find(t("切换工作模式", "Switch workspace"))
+	closeRect, closeOK := tt.Find(t("收起侧边栏", "Hide sidebar"))
+	if !ok || !closeOK || leftPicker.X+leftPicker.W >= closeRect.X {
+		tst.Fatalf("sidebar titlebar not laid out: %v %v", leftPicker, closeRect)
 	}
-	assertDragAndDoubleClick(tst, tt, rectCenter(leftTitle), "channels left drawer header")
+	assertDragAndDoubleClick(tst, tt, ui.Point{X: (leftPicker.X + leftPicker.W + closeRect.X) / 2, Y: lightsRowHeight / 2}, "Crew titlebar blank space")
 
 	// Clicking the left drawer "+" button must open its menu without dragging the window.
 	dragsBefore := tt.WindowDrags()
@@ -72,14 +74,14 @@ func TestWindowDragChannelsTopBars(tst *testing.T) {
 	tt.Frame()
 
 	// 2. Center top bar group title (has Tooltip).
-	centerTitle, ok := findInTopBar(tt, "# "+ch.Name, activityRailWidth+railMinWidth)
+	centerTitle, ok := findInTopBar(tt, ch.Name, railWidth)
 	if !ok {
 		tst.Fatalf("channels center group title %q missing: %v", ch.Name, tt.Texts())
 	}
 	assertDragAndDoubleClick(tst, tt, rectCenter(centerTitle), "channels center group title")
 
 	// 3. Right dock default header ("# <channel>").
-	dockTitle, ok := findInTopBar(tt, "# "+ch.Name, activityRailWidth+railMinWidth)
+	dockTitle, ok := findInTopBar(tt, "# "+ch.Name, railWidth)
 	if !ok {
 		tst.Fatalf("channels right dock header missing: %v", tt.Texts())
 	}
@@ -89,7 +91,7 @@ func TestWindowDragChannelsTopBars(tst *testing.T) {
 	a.channels.dock.memberID = member.ID
 	a.channels.revision++
 	tt.Frame()
-	memberTitle, ok := findInTopBar(tt, t("成员详情", "Member details"), activityRailWidth+railMinWidth)
+	memberTitle, ok := findInTopBar(tt, t("成员详情", "Member details"), railWidth)
 	if !ok {
 		tst.Fatalf("member details header missing: %v", tt.Texts())
 	}
@@ -133,12 +135,13 @@ func TestWindowDragProjectsTopBars(tst *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 900)
 	tt.Frame()
 
-	// Left drawer collectionHeader ("机器列表").
-	leftTitle, ok := findInTopBar(tt, t("机器列表", "Machines"), activityRailWidth)
-	if !ok {
-		tst.Fatalf("machines header missing: %v", tt.Texts())
+	// Machine management shares the same compact native titlebar.
+	leftPicker, ok := tt.Find(t("切换工作模式", "Switch workspace"))
+	closeRect, closeOK := tt.Find(t("收起侧边栏", "Hide sidebar"))
+	if !ok || !closeOK || leftPicker.X+leftPicker.W >= closeRect.X {
+		tst.Fatalf("sidebar titlebar not laid out: %v %v", leftPicker, closeRect)
 	}
-	assertDragAndDoubleClick(tst, tt, rectCenter(leftTitle), "projects left drawer header")
+	assertDragAndDoubleClick(tst, tt, ui.Point{X: (leftPicker.X + leftPicker.W + closeRect.X) / 2, Y: lightsRowHeight / 2}, "project titlebar blank space")
 
 	// Center projectHub top bar.
 	centerTitle, ok := findInTopBar(tt, t("项目管理", "Projects"), activityRailWidth)

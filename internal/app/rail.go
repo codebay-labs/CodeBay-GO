@@ -22,7 +22,7 @@ const drawerMarkSize float32 = 20
 // card is the shell the main workspace+dock column wears: a floating rounded
 // panel over the neutral canvas, with a crisp edge and soft lift.
 func (a *App) card(e ui.Element, fill style.Color) ui.Element {
-	return e.Style(style.Height(style.Fill), style.Radius(cardRadius), style.Background(fill), style.BorderWidth(1), style.BorderColor(a.palette.CardEdge), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 12, Spread: 0, Color: a.palette.CardShadow}), style.Overflow(style.Clip))
+	return e.Style(style.Height(style.Fill), style.Radius(cardRadius), style.Background(fill), style.BorderWidth(1), style.BorderColor(a.palette.CardEdge), style.Overflow(style.Clip))
 }
 
 // drawerDivider is the converged inset hairline used sparingly inside the
@@ -87,7 +87,7 @@ func (a *App) railToolButton(name string, width, height, radius, glyph float32, 
 func (a *App) activityRail() {
 	watchUI(func() string {
 		_, pending := a.pendingApprovalSummary()
-		return fmt.Sprintf("%t|%d|%d|%d|%d|%d|%d|%t|%s", a.railCollapsed, a.mode(), pending, a.agentRunningCount(), a.channelPendingApprovalCount(), a.channelRunningCount(), a.wbChangeCount(), a.palette.Dark, a.channelIcon().id)
+		return fmt.Sprintf("%t|%d|%d|%d|%d|%d|%d|%t", a.railCollapsed, a.mode(), pending, a.agentRunningCount(), a.channelPendingApprovalCount(), a.channelRunningCount(), a.wbChangeCount(), a.palette.Dark)
 	}, func(string) { a.activityRailView() })
 }
 
@@ -110,21 +110,21 @@ func (a *App) activityRailView() {
 			ui.Box().Style(style.Height(8))
 			ui.Box().Style(style.Width(28), style.Height(1), style.Background(p.RailRule))
 			ui.Box().Style(style.Height(8))
-			a.modeButtons()
+			crew := a.mode() == workspace.Channels
+			a.railToolButton("channels", 38, 34, 7, 18, t("Crew · 消息", "Crew · Messages"), crew, func() { a.navigate(workspace.Channels) })
+			a.railToolButton("code", 38, 34, 7, 18, t("Studio · 工作台", "Studio · Workbench"), !crew, func() { a.navigate(a.studioMode()) })
 			a.dragBand().Style(style.Width(style.Fill))
 			ui.Column().Style(style.Padding(0, 0, 10, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
 				a.daemonRailButton()
-				a.quotaRailButton()
-				a.pairingRailButton()
-				appearance := "moon"
-				if p.Dark {
-					appearance = "sun"
-				}
-				a.railToolButton(appearance, 36, 32, 8, 18, t("切换外观", "Switch appearance"), false, a.toggleAppearance)
-				a.railToolButton("gear", 36, 32, 8, 18, t("设置", "Settings"), false, a.openSettings)
+				a.railToolButton("bell", 36, 32, 7, 17, t("通知中心", "Notifications"), false, a.openDesktopNotifications)
+				more := ui.ButtonBase().Style(style.Width(36), style.Height(32), style.Align(style.Center), style.Justify(style.Center), style.Radius(7), style.Hover(style.Background(p.RailHover))).Label(t("管理与设置", "Management & settings"))
+				more.Children(func() {
+					ui.Icon(Chrome("ellipsis")).Style(style.Width(17), style.Height(17), style.TextColor(p.RailToolGlyph))
+				})
+				more.PopoverMenuButton(a.desktopManagementMenu, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideRight, Align: style.End}})
+
 			})
 		})
-	a.projectDialogs()
 }
 
 // Use the same artwork in the activity rail and its drawer headings.
@@ -132,10 +132,7 @@ func (a *App) modeGlyph(mode workspace.Mode, colour style.Color, size float32) {
 	var icon string
 	switch mode {
 	case workspace.Channels:
-		watchUI(a.channelIcon, func(icon *channelIconStyle) {
-			ui.Image(icon.svg()).Style(style.Width(size), style.Height(size))
-		})
-		return
+		icon = "channels"
 	case workspace.Projects:
 		icon = "project-grid"
 	case workspace.Code:
@@ -146,73 +143,6 @@ func (a *App) modeGlyph(mode workspace.Mode, colour style.Color, size float32) {
 		return
 	}
 	ui.Icon(Chrome(icon)).Style(style.Width(size), style.Height(size), style.TextColor(colour))
-}
-
-// Keep mode names accessible without putting captions under the icons.
-func (a *App) modeButtons() {
-	p := a.palette
-	labels := []string{t("消息", "Messages"), t("编辑器", "Editor"), "Git", t("项目管理", "Projects")}
-	tips := []string{t("群聊消息", "Messages"), t("代码编辑器", "Code editor"), t("Git 工作台", "Git workbench"), t("项目管理", "Projects")}
-	_, pendingApprovals := a.pendingApprovalSummary()
-	agentBadge := a.agentRunningCount()
-	if pendingApprovals > 0 {
-		agentBadge = pendingApprovals
-	}
-	channelPending := a.channelPendingApprovalCount()
-	channelBadge := a.channelRunningCount()
-	if channelPending > 0 {
-		channelBadge = channelPending
-	}
-	badges := []int{channelBadge, agentBadge, a.wbChangeCount(), 0}
-	ui.Column().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-		for i, label := range labels {
-			mode := railModes[i]
-			on := a.mode() == mode || (mode == workspace.Code && a.mode() == workspace.Agent)
-			tip := fmt.Sprintf("%s ⌘%d", tips[i], i+1)
-			if i == 1 && pendingApprovals > 0 {
-				tip += fmt.Sprintf(t("（%d 个等待审批）", " (%d awaiting approval)"), pendingApprovals)
-			}
-			if i == 0 && channelPending > 0 {
-				tip += fmt.Sprintf(t("（%d 个群聊等待审批）", " (%d group approvals pending)"), channelPending)
-			}
-			button := ui.ButtonBase().Key(fmt.Sprintf("mode:%d", i)).Style(style.Width(railModeSize), style.Height(railModeSize), style.Radius(10), style.Justify(style.Center), style.Align(style.Center), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Shadow: true})).Label(label)
-
-			a.railTooltip(button, tip)
-			colour := p.RailGlyph
-
-			switch {
-			case on:
-				accent := p.Brand
-				if mode == workspace.Channels {
-					accent = hex(a.channelIcon().middle)
-				}
-				button.Style(style.Background(hexaAlpha(accent, 0.12)))
-				colour = p.Brand
-			default:
-				button.Style(style.Hover(style.Background(p.RailHover)))
-			}
-			button.Children(func() {
-				size := railModeGlyph
-				if mode == workspace.Channels {
-					size = 24
-				}
-				a.modeGlyph(mode, colour, size)
-				if n := badges[i]; n > 0 {
-					fill, minw := p.Brand, float32(15)
-					if i == 2 || (i == 1 && pendingApprovals > 0) || (i == 0 && channelPending > 0) {
-						fill, minw = p.Amber, 16
-					}
-					badge := ui.Row().Style(style.Position(style.Absolute), style.Right(-4), style.Top(-4))
-					badge.Style(style.Height(16), style.MinWidth(minw), style.Padding(0, 4), style.Radius(8), style.Background(fill), style.BorderWidth(1.5), style.BorderColor(a.windowGround()), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
-						ui.Text(fmt.Sprint(n)).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(hex(0xFFFFFF)))
-					})
-				}
-			})
-			button.OnClick(func() {
-				a.navigate(mode)
-			})
-		}
-	})
 }
 
 // agentRunningCount is the Agent badge: the active project's conversations
@@ -295,26 +225,43 @@ func (a *App) saveRailWidth() {
 // inset off the activity rail, filling the width assigned by the resizable split.
 func (a *App) drawer() {
 	p := a.palette
-	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(cardInset, 0, cardInset, 0), style.PaddingStart(railCardGap)).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(cardRadius), style.Background(p.Drawer), style.BorderWidth(1), style.BorderColor(p.DrawerEdge), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 10, Spread: 0, Color: p.DrawerShadow}), style.Overflow(style.Clip)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Drawer), style.Overflow(style.Clip)).Children(func() {
+			a.desktopModeHeader()
 			if a.mode() == workspace.Projects {
+				a.machineSidebarBack()
 				a.machineSidebar()
+				a.desktopSidebarFooter()
 				return
 			}
+
 			if a.mode() != workspace.Channels {
 				a.projectSwitchRow()
 			}
 			switch a.mode() {
 			case workspace.Code:
-				watchUI(func() bool { return a.panelsFor(a.activeProject).loading }, func(bool) { a.modeActions() })
 				a.codeSidebar()
+				a.drawerDivider()
+				btn := ui.Row().Style(style.Height(36), style.Padding(0, 13), style.Align(style.Center), style.Gap(6), style.Hover(style.Background(p.DrawerHover))).Label(t("Agent 会话", "Agent sessions"))
+				btn.Children(func() {
+					ui.Icon(Chrome("terminal")).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted))
+					ui.Text(t("Agent 会话", "Agent sessions")).Style(style.FontSize(12), style.TextColor(p.Muted))
+				})
+				btn.OnClick(func() { a.editorCollapsed = false; a.editorHistory = false; a.refreshModel() })
 			case workspace.Git:
 				a.gitSidebar()
 			case workspace.Channels:
-				a.channelsSidebar()
+				watchUI(a.activeDeliverablePreview, func(d *deliverableDemo) {
+					if d != nil {
+						a.desktopArtifactPreviewSidebar(d)
+					} else {
+						a.channelsSidebar()
+					}
+				})
 			default:
 				a.sessionList()
 			}
+			a.desktopSidebarFooter()
 		})
 	})
 }
@@ -424,62 +371,27 @@ func (a *App) projectSwitchRow() {
 	if hasProject {
 		name = project.Name
 	}
-	ui.Row().Style(style.Height(46), style.Padding(2, 12, 0, 12), style.Gap(6), style.Align(style.Center)).DragWindow().Children(func() {
+	ui.Row().Style(style.Height(36), style.Padding(0, 12), style.Gap(6), style.Align(style.Center)).DragWindow().Children(func() {
 		button := ui.Row().Style(style.Height(32), style.Padding(0, 6), style.Gap(8), style.Radius(8), style.Grow(1), style.MinWidth(0), style.Align(style.Center)).Label(name)
 		button.Style(style.Hover(style.Background(p.DrawerHover)))
 		button.Children(func() {
-			// IDEA-style mark: the project's initial on a stable colour, so a
-			// glance tells projects apart in the switcher and in the list.
+			ui.Icon(Chrome("folder")).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerMuted))
+			ui.Text(name).Style(style.FontSize(13), style.FontWeight(550), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
 			if hasProject {
-				a.projectMark(project, drawerMarkSize)
-			} else if svg := Chrome("folder"); svg != nil {
-				ui.Icon(svg).Style(style.Width(14), style.Height(14), style.TextColor(p.DrawerFaint))
-			}
-			ui.Text(name).Style(style.FontSize(workspaceTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
-			if hasProject && project.Remote != "" {
-				if project.Shared {
-					label, _, tint := a.projectVFSStatusText(project)
-					ui.Text(t("共享", "Shared")).Style(style.FontSize(badgeFont), style.TextColor(tint)).Tooltip(label)
-				} else {
-					ui.Text("SSH").Style(style.FontSize(badgeFont), style.TextColor(p.DrawerFaint))
+				host := a.machineDisplayName(project.Remote)
+				if project.Remote == "" {
+					host = t("本机", "Local")
 				}
+				ui.Text(host).Style(style.FontSize(11), style.TextColor(p.DrawerMuted), style.MaxWidth(82), style.SingleLine(true), style.Ellipsis("…")).Tooltip(host)
 			}
 			if svg := Chrome("chevron-down"); svg != nil {
 				ui.Icon(svg).Style(style.Width(12), style.Height(12), style.TextColor(p.DrawerFaint))
 			}
 		})
-		opened := bindUI(&a.projectMenuOpen)
-		button.OnClick(func() { opened.Set(!opened.Peek()) })
-		ui.Popover(button, opened, func(_ ui.Element) {
-			p := a.popoverPalette()
-			ui.Column().Style(style.Padding(4), style.Gap(2), style.MinWidth(200)).Children(func() {
-				// Local projects form one group and each SSH host another, so a
-				// long list reads by where the files live. A lone group needs
-				// no heading.
-				remotes := make([]string, len(a.activeProjects()))
-				for i, item := range a.activeProjects() {
-					remotes[i] = item.Remote
-				}
-				hosts := hostOrder(remotes)
-				for gi, host := range hosts {
-					if len(hosts) > 1 {
-						if gi > 0 {
-							ui.Box().Style(style.Height(4))
-						}
-						ui.Text(hostLabel(host)).Style(style.FontSize(metaFont), style.FontWeight(style.Bold), style.TextColor(p.Faint), style.Padding(2, 6, 2, 6), style.MaxLines(1), style.Ellipsis("…"))
-					}
-					for _, item := range a.activeProjects() {
-						if item.Remote != host {
-							continue
-						}
-						a.projectMenuRow(item, len(hosts) > 1)
-					}
-				}
-			})
-		})
-		a.drawerAddButton(t("添加项目（⌘O）", "Add Project (⌘O)"), func() { a.uiSt().addChoiceOpen = true })
+		button.OnClick(a.openProjectPicker)
+
 	})
-	a.drawerDivider()
+
 }
 
 func (a *App) drawerAddButton(label string, run func()) {
@@ -503,10 +415,8 @@ func (a *App) collectionHeader(mode workspace.Mode, caption, pill, label string,
 	p := a.palette
 	ui.Row().Style(style.Height(46), style.Padding(2, 12, 0, 18), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
 		if mode == workspace.Channels {
-			watchUI(a.channelIcon, func(icon *channelIconStyle) {
-				drawerMark(drawerMarkSize, hexaAlpha(hex(icon.start), 0.14), hexaAlpha(hex(icon.end), 0.23)).Children(func() {
-					ui.Image(icon.svg()).Style(style.Width(15), style.Height(15))
-				})
+			ui.Box().Style(style.Width(drawerMarkSize), style.Height(drawerMarkSize), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				a.modeGlyph(mode, p.Muted, 15)
 			})
 		} else {
 			pair := ideaProjectAvatars[3]
@@ -558,22 +468,50 @@ func hostLabel(host string) string {
 // projectMenuRow is one project of the switcher's popover. Inside a host group
 // the host is the heading, so the row drops its own SSH tag.
 func (a *App) projectMenuRow(pr projects.Project, grouped bool) {
+	a.projectMenuRowState(pr, grouped, false, false)
+}
+func (a *App) projectPickerRow(pr projects.Project, highlighted bool) {
+	a.projectMenuRowState(pr, false, highlighted, true)
+}
+func (a *App) projectMenuRowState(pr projects.Project, grouped, highlighted, picker bool) {
 	p := a.popoverPalette()
-	row := ui.Row().Style(style.Height(28), style.Padding(0, 6), style.Gap(8), style.Radius(6), style.Align(style.Center)).Label(pr.Name)
+	height := float32(28)
+	if picker {
+		height = 51
+	}
+	row := ui.Row().Style(style.Height(height), style.Padding(0, 8), style.Gap(10), style.Radius(7), style.Align(style.Center)).Label(pr.Name)
+	if picker {
+		row.Tooltip(pr.Path)
+	}
 	switch {
-	case pr.ID == a.activeProject:
+	case highlighted || pr.ID == a.activeProject:
 		row.Style(style.Background(p.SelectedRow))
 	default:
 		row.Style(style.Hover(style.Background(p.Hover)))
 	}
 	row.Children(func() {
-		a.projectMark(pr, 16)
-		ui.Text(pr.Name).Style(style.FontSize(listItemFont), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
+		if picker {
+			ui.Icon(Chrome("folder")).Style(style.Width(17), style.Height(17), style.TextColor(p.Muted))
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Text(pr.Name).Style(style.FontSize(13), style.FontWeight(550), style.TextColor(p.Ink), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(hostLabel(pr.Remote)+" · "+pr.Path).Style(style.FontSize(11), style.TextColor(p.Muted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(pr.Path)
+			})
+			if pr.Remote != "" {
+				label, tint := a.machineStatus(pr.Remote)
+				ui.Text(label).Style(style.FontSize(11), style.TextColor(tint), style.NoShrink(true))
+			}
+			if pr.ID == a.activeProject {
+				ui.Icon(Chrome("check")).Style(style.Width(13), style.Height(13), style.TextColor(p.Brand))
+			}
+		} else {
+			a.projectMark(pr, 16)
+			ui.Text(pr.Name).Style(style.FontSize(listItemFont), style.TextColor(p.Ink), style.Grow(1), style.MaxLines(1), style.Ellipsis("…"))
+		}
 		if pr.Remote != "" && !grouped {
 			if pr.Shared {
 				label, detail, tint := a.projectVFSStatusText(pr)
 				ui.Text(t("共享", "Shared")).Style(style.FontSize(badgeFont), style.TextColor(tint)).Tooltip(label + " · " + detail)
-			} else {
+			} else if !picker {
 				ui.Text("SSH").Style(style.FontSize(badgeFont), style.TextColor(p.Faint))
 			}
 		} else if pr.Remote != "" && pr.Shared {
@@ -669,27 +607,32 @@ func (a *App) projectMark(project projects.Project, size float32) {
 // start, as light ghost buttons rather than full-width bordered targets. Git
 // keeps its actions in the workspace header, beside the checkout they act on.
 func (a *App) modeActions() {
-	project, ok := a.project(a.activeProject)
-	a.railTitleRow(t("资源管理器", "Explorer"), "", a.palette.Muted, func() {
-		a.headerButton("file-plus", t("新建文件", "New File"), false, func() { a.openFileCreate("", false) })
-		a.headerButton("folder-plus", t("新建文件夹", "New Folder"), false, func() { a.openFileCreate("", true) })
-		if ok {
-			// The refresh stays quiet: the old tree keeps showing while the
-			// reload runs, the button's glow is the only progress signal.
-			a.headerButton("refresh", t("刷新", "Refresh"), a.panelsFor(project.ID).loading, func() {
-				if project.Remote != "" {
-					a.refreshRemoteExplorer(project)
-				} else {
-					a.refreshPanels(project)
+	p := a.palette
+	_, ok := a.project(a.activeProject)
+	ui.Row().Style(style.Height(28), style.Padding(0, 10), style.Align(style.Center), style.Gap(5)).Children(func() {
+		icon := "chevron-right"
+		if a.explorerExpanded || a.fileSearchOpen {
+			icon = "chevron-down"
+		}
+		btn := ui.ButtonBase().Style(style.Height(26), style.Grow(1), style.Align(style.Center), style.Justify(style.Start), style.Padding(0, 4), style.Gap(6), style.Radius(5), style.Hover(style.Background(p.DrawerHover))).Label(t("资源管理器", "Explorer"))
+		btn.Children(func() {
+			ui.Icon(Chrome(icon)).Style(style.Width(11), style.Height(11), style.TextColor(p.DrawerMuted))
+			ui.Text(t("文件", "Files")).Style(style.FontSize(11), style.TextColor(p.DrawerMuted))
+		})
+		btn.OnClick(func() {
+			a.explorerExpanded = !a.explorerExpanded
+			if !a.explorerExpanded {
+				a.fileSearchOpen = false
+			}
+		})
+		if a.explorerExpanded {
+			a.headerButton("plus", t("新建文件", "New File"), false, func() {
+				if ok {
+					a.openFileCreate(a.studioFileViews[a.activeProject].scope, false)
 				}
 			})
 		}
-		a.headerButton("fold-all", t("折叠全部", "Collapse all"), false, func() {
-			a.openDirs = map[string]bool{}
-			if ok {
-				a.panelsFor(project.ID).cancelLazyDirs("", false)
-			}
-		})
+
 	})
 }
 
@@ -1165,4 +1108,59 @@ func (a *App) headerButton(name, label string, on bool, run func()) ui.Element {
 		}
 	})
 	return button
+}
+
+func (a *App) studioFileOptions() {
+	project, ok := a.project(a.activeProject)
+	menu := a.headerButton("settings-2", t("文件选项", "File options"), false, nil)
+	a.desktopActionPopoverWith(menu, t("查看设置", "View settings"), 236, ui.SideBottom, func() {
+		if !ok {
+			return
+		}
+		data := a.panelsFor(project.ID)
+		a.ensurePanels(project)
+		watchUI(func() string {
+			v := a.studioFileViews[project.ID]
+			return fmt.Sprintf("%s|%t|%d|%d", v.scope, v.flat, len(data.repoBranches), len(data.repos))
+		}, func(string) {
+			view := a.studioFileViews[project.ID]
+			caption := t("全部仓库", "All repos")
+			if view.scope != "" {
+				caption = view.scope
+			}
+			a.desktopSettingChoice(t("仓库", "Repository"), caption, func(m *ui.Menu) {
+				m.Item(t("全部仓库", "All repos")).Checked(view.scope == "").OnClick(func() { a.setStudioFileView(project.ID, studioFileView{flat: view.flat}) })
+				for _, scope := range studioFileScopes(project, data) {
+					scope := scope
+					m.Item(scope).Checked(view.scope == scope).OnClick(func() { a.setStudioFileView(project.ID, studioFileView{scope: scope, flat: view.flat}) })
+				}
+			})
+			layout := t("目录树", "Directory tree")
+			if view.flat {
+				layout = t("扁平列表", "Flat list")
+			}
+			a.desktopSettingChoice(t("文件布局", "File layout"), layout, func(m *ui.Menu) {
+				m.Item(t("目录树", "Directory tree")).Checked(!view.flat).OnClick(func() { a.setStudioFileView(project.ID, studioFileView{scope: view.scope}) })
+				m.Item(t("扁平列表", "Flat list")).Checked(view.flat).OnClick(func() { a.setStudioFileView(project.ID, studioFileView{scope: view.scope, flat: true}) })
+			})
+		})
+	}, func() []desktopAction {
+		return []desktopAction{
+			{icon: "folder", label: t("资源管理器", "Explorer"), checked: a.explorerExpanded, disabled: !ok, run: func() { a.explorerExpanded = !a.explorerExpanded }},
+			{icon: "fold-all", label: t("折叠全部", "Collapse all"), disabled: !ok, run: func() { a.openDirs = map[string]bool{}; a.panelsFor(project.ID).cancelLazyDirs("", false) }},
+			{icon: "file-plus", label: t("新建文件", "New File"), disabled: !ok, run: func() { a.openFileCreate(a.studioFileViews[project.ID].scope, false) }},
+			{icon: "folder-plus", label: t("新建文件夹", "New Folder"), disabled: !ok, run: func() { a.openFileCreate(a.studioFileViews[project.ID].scope, true) }},
+			{icon: "bot", label: t("Agent 会话", "Agent sessions"), run: func() { a.editorCollapsed = false; a.editorHistory = false; a.refreshModel() }},
+			{icon: "workflow", label: t("工作树管理", "Worktree management"), disabled: !ok, run: func() { a.studioWorktreesOpen = true }},
+			{icon: "refresh", label: t("刷新", "Refresh"), disabled: !ok, run: func() {
+				if project.Remote != "" {
+					a.refreshRemoteExplorer(project)
+				} else {
+					a.refreshPanels(project)
+				}
+			}},
+			{separator: true},
+			{icon: "project-grid", label: t("管理机器与项目", "Manage machines & projects"), run: a.openStudioManager},
+		}
+	})
 }

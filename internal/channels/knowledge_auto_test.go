@@ -12,6 +12,7 @@ import (
 
 func TestAutomaticKnowledgeStageArtifactVersionsAndNoChatNoise(t *testing.T) {
 	h, d, ch, top, a, _ := team(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
 	stage, err := h.SendUserMessageWithMentions(ctx, ch.ID, top.ID, "实现可复用的订单 Demo", []string{a.ID}, nil)
 	if err != nil {

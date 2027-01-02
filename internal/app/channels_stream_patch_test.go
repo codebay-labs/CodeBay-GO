@@ -341,3 +341,35 @@ func TestChannelNonExpandableToolRowAppearanceAndBehavior(tst *testing.T) {
 		tst.Fatal("non-expandable tool item must stay closed after click")
 	}
 }
+
+func TestChannelLiveNarrationOnlyLatestAndFinal(t *testing.T) {
+	h, tt, ch, m, topID, msgID := setupStreamingChannelFixture(t, "progress-only")
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "第一步检查代码", true)
+	waitForCondition(t, tt, func() bool { return tt.HasText("第一步检查代码") }, "stage 1")
+	h.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{CallID: "tool-a", Name: "RAW_TOOL_A", PhaseIdx: 1, Phase: "第一步检查代码", Status: "running"})
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "", true)
+	waitForCondition(t, tt, func() bool {
+		sig := h.app.channels.streamSigs[msgID]
+		return sig != nil && sig.text.Peek() == "第一步检查代码" && tt.HasText("第一步检查代码")
+	}, "stage retained during silent execution")
+	if tt.HasText("RAW_TOOL_A") {
+		t.Fatal("tool details visible by default")
+	}
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "第二步验证结果", true)
+	waitForCondition(t, tt, func() bool { return tt.HasText("第二步验证结果") && !tt.HasText("第一步检查代码") }, "replace stage 1")
+	h.hub.OnToolUpdate(ch.ID, topID, m.ID, channels.ToolSummary{CallID: "tool-b", Name: "RAW_TOOL_B", PhaseIdx: 2, Phase: "第二步验证结果", Status: "completed"})
+	h.hub.OnStreamText(ch.ID, topID, m.ID, "", true)
+	waitForCondition(t, tt, func() bool { return tt.HasText("第二步验证结果") && !tt.HasText("第一步检查代码") }, "stage 2 retained")
+	h.hub.OnTurnDone(context.Background(), ch.ID, topID, m.ID, "最终结果已验证")
+	h.settle()
+	waitForCondition(t, tt, func() bool {
+		return tt.HasText("最终结果已验证") && !tt.HasText("第二步验证结果") && !tt.HasText("RAW_TOOL_B")
+	}, "final replaces progress")
+	if err := tt.Click("查看工作过程"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("RAW_TOOL_A") || !tt.HasText("RAW_TOOL_B") {
+		t.Fatal("manual tool details unavailable")
+	}
+}

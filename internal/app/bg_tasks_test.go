@@ -14,6 +14,23 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
+// A native main-window shortcut should open the dedicated Settings window,
+// not recreate the old background-task overlay. Mount that exact destination.
+func settingsTaskDestination(tst *testing.T, a *App, tab string) *ui.Tester {
+	tst.Helper()
+	if !a.settingsOpen || a.settingsPage != settingsPageIndex("tasks") || a.bgTaskState().open ||
+		*settingsLocal(a, "workspace-task-tab", func() string { return "tasks" }) != tab {
+		tst.Fatalf("wrong settings destination: open=%v page=%d overlay=%v", a.settingsOpen, a.settingsPage, a.bgTaskState().open)
+	}
+	if a.settingsValues == nil {
+		a.setSettingsValues(map[string]any{})
+	}
+	tt := ui.NewTester(a.settingsWindowView, 1000, 700)
+	tt.Frame()
+	tt.Frame()
+	return tt
+}
+
 func TestBgTaskManagerLifecycleAndCancel(tst *testing.T) {
 	prevLang := uiLanguage()
 	setUILanguage("zh-Hans")
@@ -50,6 +67,8 @@ func TestBgTaskManagerLifecycleAndCancel(tst *testing.T) {
 		tst.Fatalf("click pill: %v", err)
 	}
 	frame()
+	mainTT := tt
+	tt = settingsTaskDestination(tst, a, "tasks")
 	if !tt.HasText("后台任务") {
 		tst.Fatalf("background tasks panel did not open; texts = %v", tt.Texts())
 	}
@@ -70,7 +89,14 @@ func TestBgTaskManagerLifecycleAndCancel(tst *testing.T) {
 	}
 
 	a.finishBgTask(taskID, bgTaskCanceled, "", "")
+	// Background updates post to the main window context; the separate
+	// settings-window tester must also drive that originating context.
+	mainTT.Frame()
+	mainTT.Frame()
 	frame()
+	if a.bgTaskState().tasks[0].Status != bgTaskCanceled {
+		tst.Fatal("cancel result not applied")
+	}
 	if err := tt.Click("清空已完成"); err != nil {
 		tst.Fatalf("click clear finished: %v", err)
 	}
@@ -78,8 +104,8 @@ func TestBgTaskManagerLifecycleAndCancel(tst *testing.T) {
 	if got := len(a.bgTaskState().tasks); got != 0 {
 		tst.Fatalf("tasks after clear = %d, want 0", got)
 	}
-	if tt.HasText("后台任务") || tt.HasText("更新项目") {
-		tst.Fatalf("overlay stayed visible after clearing tasks; texts = %v", tt.Texts())
+	if !tt.HasText("暂无后台任务") || tt.HasText("更新项目") || !a.settingsOpen {
+		tst.Fatalf("settings page did not show empty state after clearing; texts = %v", tt.Texts())
 	}
 }
 
@@ -147,12 +173,19 @@ func TestUpdateDialogBackgroundToTaskManager(tst *testing.T) {
 		tst.Fatalf("open background tasks panel: %v", err)
 	}
 	frame()
+	mainTT := tt
+	tt = settingsTaskDestination(tst, a, "tasks")
 	if !tt.HasText("后台任务") {
 		tst.Fatalf("background tasks panel did not open; texts = %v", tt.Texts())
 	}
 	if err := tt.Click("查看"); err != nil {
 		tst.Fatalf("click view: %v", err)
 	}
+	frame()
+	if a.settingsOpen {
+		tst.Fatal("view action did not return to the main task")
+	}
+	tt = mainTT
 	frame()
 	if st.update != dlg || !dlg.open {
 		tst.Fatal("view button did not reopen the update dialog")
@@ -169,6 +202,7 @@ func TestUpdateDialogBackgroundToTaskManager(tst *testing.T) {
 		tst.Fatalf("reopen background tasks panel: %v", err)
 	}
 	frame()
+	tt = settingsTaskDestination(tst, a, "tasks")
 	if err := tt.Click("停止"); err != nil {
 		tst.Fatalf("click stop in background manager: %v", err)
 	}
@@ -209,6 +243,7 @@ func TestUnifiedFloatingDockAndErrorLogs(tst *testing.T) {
 		tst.Fatalf("click log center: %v", err)
 	}
 	frame()
+	tt = settingsTaskDestination(tst, a, "logs")
 	if got := a.bgTaskState().unreadErrors; got != 0 {
 		tst.Fatalf("unreadErrors after opening logs = %d, want 0", got)
 	}
@@ -217,8 +252,8 @@ func TestUnifiedFloatingDockAndErrorLogs(tst *testing.T) {
 	}
 	if tabRect, ok := tt.Find("日志与错误"); !ok {
 		tst.Fatalf("active tab rect missing; texts = %v", tt.Texts())
-	} else if got := homePixel(tt.Image(), int(tabRect.X+4), int(tabRect.Y+tabRect.H/2)); homeNear(got, a.palette.PopoverGround) {
-		tst.Fatalf("active tab background %v blends into popover ground %v in light mode", got, a.palette.PopoverGround)
+	} else if got := homePixel(tt.Image(), int(tabRect.X+4), int(tabRect.Y+tabRect.H/2)); homeNear(got, a.settingsPalette().SettingsGround) {
+		tst.Fatalf("active tab background %v blends into Settings ground %v in light mode", got, a.settingsPalette().SettingsGround)
 	}
 	if !tt.HasText("merge conflict in main.go") {
 		tst.Fatalf("error detail missing; texts = %v", tt.Texts())
@@ -241,7 +276,7 @@ func TestUnifiedFloatingDockAndErrorLogs(tst *testing.T) {
 		tst.Fatalf("error detail hidden with errors-only filter; texts = %v", tt.Texts())
 	}
 
-	if err := tt.Click("清空"); err != nil {
+	if err := tt.Click("清空日志"); err != nil {
 		tst.Fatalf("click clear logs: %v", err)
 	}
 	frame()
@@ -274,7 +309,7 @@ func TestWorkspaceFooterBarScopedToMainCard(tst *testing.T) {
 	if !ok {
 		tst.Fatalf("footer log center button missing; texts = %v", tt.Texts())
 	}
-	minX := activityRailWidth + railWidth
+	minX := railWidth
 	for _, tc := range []struct {
 		name string
 		rect ui.Rect
@@ -294,6 +329,7 @@ func TestWorkspaceFooterBarScopedToMainCard(tst *testing.T) {
 		tst.Fatalf("click log center: %v", err)
 	}
 	tt.Frame()
+	tt = settingsTaskDestination(tst, a, "logs")
 	if !tt.HasText("日志与错误") {
 		tst.Fatalf("logs panel missing; texts = %v", tt.Texts())
 	}

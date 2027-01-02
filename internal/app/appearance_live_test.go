@@ -12,9 +12,7 @@ func TestRailAppearanceTogglesMainWindowImmediately(t *testing.T) {
 	state.appearance = "light"
 	tt := ui.NewTester(state.View, 1280, 820)
 	tt.Frame()
-	if err := tt.Click("切换外观"); err != nil {
-		t.Fatal(err)
-	}
+	chooseDesktopManagement(t, tt, "切换外观")
 	tt.Frame()
 	if !state.palette.Dark || state.appearance != "dark" {
 		t.Fatalf("appearance=%q dark=%t, want dark", state.appearance, state.palette.Dark)

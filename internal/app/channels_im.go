@@ -14,8 +14,16 @@ import (
 	"github.com/codebay-labs/codebay-go/internal/channels"
 )
 
+// Ordinary group topics and the group's main feed can both be thread roots.
+// A thread is itself an isolated topic; nested threads are not exposed.
+func canOpenMessageThread(ch channels.Channel, msg channels.Message) bool {
+	top, ok := ch.TopicByID(msg.TopicID)
+	return !ch.IsDM() && ok && top.ParentMsgID == 0 && msg.ChannelID == ch.ID &&
+		msg.ID > 0 && msg.SenderType != channels.SenderSystem && msg.Status != channels.MessageStreaming && msg.Status != "archived"
+}
+
 func (a *App) openOrCreateMessageThread(ch channels.Channel, msg channels.Message) {
-	if !a.channelStoreReady() || ch.IsDM() || msg.ID <= 0 {
+	if !a.channelStoreReady() || !canOpenMessageThread(ch, msg) {
 		return
 	}
 	top, err := a.channelGW().FindOrCreateMessageThread(ch.ID, msg)
@@ -23,6 +31,10 @@ func (a *App) openOrCreateMessageThread(ch channels.Channel, msg channels.Messag
 		a.err = err.Error()
 		return
 	}
+	if a.channels.parentMsgs == nil {
+		a.channels.parentMsgs = map[int64]channels.Message{}
+	}
+	a.channels.parentMsgs[msg.ID] = msg
 	a.openThreadDrawer(ch.ID, top.ID)
 }
 
@@ -32,11 +44,38 @@ func (a *App) openThreadDrawer(channelID, topicID string) {
 		return
 	}
 	st.activeID = channelID
+	if st.threadTopicID != topicID {
+		st.threadHistory = channelHistory{}
+		st.dock.deliverables = nil
+	}
 	st.threadTopicID = topicID
 	st.dock.workOpen = false
 	st.dock.memberID = ""
+	st.dock.knowledgeOpen = false
 	a.dockCollapsed = false
 	a.refreshChannelsCache(channelID, topicID)
+	// Fetch the origin once at the user's click, not during drawer rendering.
+	// Opening a historical thread also works when its root is no longer loaded.
+	if ch, ok := a.activeChannel(); ok {
+		if top, found := ch.TopicByID(topicID); found && top.ParentMsgID > 0 {
+			if m, cached := st.latestMessage(st.activeTopicID, top.ParentMsgID); cached && m.ChannelID == channelID {
+				if st.parentMsgs == nil {
+					st.parentMsgs = map[int64]channels.Message{}
+				}
+				st.parentMsgs[m.ID] = m
+			}
+			if root, cached := st.parentMsgs[top.ParentMsgID]; !cached || root.ChannelID != channelID {
+				if m, err := a.channelGW().GetMessage(top.ParentMsgID); err == nil && m.ChannelID == channelID {
+					if st.parentMsgs == nil {
+						st.parentMsgs = map[int64]channels.Message{}
+					}
+					st.parentMsgs[m.ID] = m
+				}
+			}
+		}
+	}
+	st.revision++
+	a.notifyChannelsUI()
 }
 
 func (a *App) closeThreadDrawer() {
@@ -44,8 +83,12 @@ func (a *App) closeThreadDrawer() {
 		return
 	}
 	a.channels.threadTopicID = ""
+	a.channels.threadHistory = channelHistory{}
+	a.channels.dock.deliverables = nil
+	a.dockCollapsed = true
 	a.channels.revision++
 	a.notifyChannelsUI()
+	a.syncChannelTimeline()
 }
 
 func (a *App) expandThreadDrawerToMain() {
@@ -55,7 +98,36 @@ func (a *App) expandThreadDrawerToMain() {
 	chID := a.channels.activeID
 	topID := a.channels.threadTopicID
 	a.channels.threadTopicID = ""
+	a.channels.threadHistory = channelHistory{}
+	a.channels.dock.deliverables = nil
+	a.dockCollapsed = true
 	a.selectTopic(chID, topID)
+}
+
+// The expanded view uses the real parent message identity, including history
+// pages, instead of guessing the main group topic.
+func (a *App) returnExpandedThreadToRoot(ch channels.Channel, top channels.Topic) {
+	if top.ParentMsgID <= 0 || a.channels == nil {
+		return
+	}
+	msg, ok := a.channels.parentMsgs[top.ParentMsgID]
+	if !ok || msg.ChannelID != ch.ID {
+		fresh, err := a.channelGW().GetMessage(top.ParentMsgID)
+		if err != nil {
+			a.err = err.Error()
+			return
+		}
+		msg = fresh
+	}
+	if msg.ChannelID != ch.ID || msg.TopicID == top.ID {
+		return
+	}
+	if _, found := ch.TopicByID(msg.TopicID); !found {
+		a.err = t("原消息所在的话题已不存在。", "The parent topic no longer exists.")
+		return
+	}
+	a.selectTopic(ch.ID, msg.TopicID)
+	a.jumpToChannelMessage(msg.TopicID, msg.ID)
 }
 
 func (a *App) openOrCreateDMWithProfile(prof channels.MemberProfile) {
@@ -125,6 +197,143 @@ func (a *App) openProfilesDMModal() {
 	st.revision++
 	a.notifyChannelsUI()
 	a.syncChannelTimeline()
+}
+
+// New conversation is a modal navigation sheet, not a native dropdown.
+func (a *App) desktopNewConversationActions() []desktopAction {
+	a.ensureChannelsLoaded()
+	groupID := ""
+	if ch, ok := a.activeChannel(); ok && !ch.IsDM() {
+		groupID = ch.ID
+	} else {
+		for _, ch := range a.channels.list {
+			if !ch.IsDM() {
+				groupID = ch.ID
+				break
+			}
+		}
+	}
+	return []desktopAction{
+		{icon: "hash", label: t("新建群聊", "New group chat"), navigates: true, run: func() { a.openCreateChannelModal(a.defaultChannelProjectKey()) }},
+		{icon: "user", label: t("发起私聊", "New direct message"), navigates: true, run: func() { a.openDesktopDMPicker() }},
+		{icon: "plus", label: t("新建话题", "New topic"), navigates: true, disabled: groupID == "", run: func() {
+			if groupID != "" {
+				a.openCreateTopicModal(groupID)
+			}
+		}},
+	}
+}
+
+func (a *App) openDesktopDMPicker() {
+	st := a.channels
+	st.desktopDMPickerQuery = ""
+	st.dmCreateErr = ""
+	st.desktopDMPickerOpen = true
+	a.notifyChannelsUI()
+}
+
+func (a *App) desktopDMPicker() {
+	st := a.channels
+	open := bindUI(&st.desktopDMPickerOpen)
+	p := a.palette
+	panelDialog(open, func(panel ui.Element) {
+		panel.Style(s.Width(dialogWidth(490, 48)), s.MaxHeight(dialogHeight(540, 48)))
+		a.desktopDialogHeader(t("选择私聊对象", "Choose conversation partner"), t("关闭", "Close"), func() { open.Set(false) })
+		panelSearchRow(p, func() {
+			ui.TextInput(bindUI(&st.desktopDMPickerQuery)).Placeholder(t("搜索名称、模型、主机", "Search name, model, host")).AutoFocus().Style(s.Grow(1), s.MinWidth(0), s.Background(s.Transparent), s.BorderWidth(0))
+		})
+		watchUI(func() string {
+			return st.desktopDMPickerQuery + "\x00" + fmt.Sprint(st.revision) + "\x00" + st.dmCreateErr
+		}, func(string) {
+			if st.dmCreateErr != "" {
+				ui.Text(st.dmCreateErr).Style(s.TextColor(p.Red), s.FontSize(12))
+			}
+			entries := a.collectBotDirectoryEntries()
+			query := strings.ToLower(strings.TrimSpace(st.desktopDMPickerQuery))
+			var matches []botDirectoryEntry
+			for _, e := range entries {
+				if query == "" || strings.Contains(strings.ToLower(strings.Join([]string{e.name, e.handle, e.model, e.remote, e.agentKind}, " ")), query) {
+					matches = append(matches, e)
+				}
+			}
+			ui.ScrollView().TrackScroll(a.scrollState("desktop-dm-picker")).Style(s.Width(s.Fill), s.Height(dialogHeight(float32(min(340, max(74, len(matches)*50))), 160)), s.Gap(2)).Children(func() {
+				if len(matches) == 0 {
+					label := t("没有匹配的机器人", "No matching bots")
+					if len(entries) == 0 {
+						label = t("暂无机器人档案", "No bot profiles yet")
+					}
+					ui.Text(label).Style(s.FontSize(12), s.TextColor(p.Muted), s.Padding(8))
+				}
+				for _, e := range matches {
+					e := e
+					btn := ui.ButtonBase().Label(t("与 ", "Chat with ")+e.name).Style(s.Width(s.Fill), s.Height(48), s.Padding(0, 8), s.Gap(9), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(p.Hover)))
+					btn.Children(func() {
+						a.botDirectoryAvatar(e, 30)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(e.name).Style(s.FontSize(13), s.FontWeight(550), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
+							host := e.remote
+							if host == "" {
+								host = t("本地", "Local")
+							}
+							model := e.model
+							if model == "" {
+								model = e.agentKind
+							}
+							ui.Text(host+" · "+model).Style(s.FontSize(11), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
+						})
+						ui.Icon(Chrome("chevron-right")).Style(s.Width(14), s.Height(14), s.TextColor(p.Faint))
+					})
+					btn.OnClick(func() {
+						a.openOrCreateDMWithProfile(e.profile)
+						if st.dmCreateErr == "" {
+							open.Set(false)
+						}
+					})
+				}
+			})
+		})
+		a.workGhostAction("dm-new-profile", "plus", t("新建机器人档案", "New bot profile"), "", false, func() { open.Set(false); a.openCreateProfileModal() })
+	})
+}
+
+func (a *App) desktopTopicGroupChoice(st *channelsState) {
+	p := a.palette
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Text(t("所属群聊", "Group")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
+		watchUI(func() string { return st.topicModalChannelID }, func(id string) {
+			label := t("选择群聊", "Choose group")
+			for _, ch := range st.list {
+				if ch.ID == id {
+					label = ch.Name
+					break
+				}
+			}
+			if st.topicModalEditID != "" {
+				ui.Text(label).Style(s.FontSize(13), s.TextColor(p.Ink))
+				return
+			}
+			btn := ui.ButtonBase().Label(t("所属群聊", "Group")).Style(s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), panelFieldStyle(p), s.Hover(s.Background(p.Hover)))
+			btn.Children(func() {
+				ui.Icon(Chrome("hash")).Style(s.Width(15), s.Height(15), s.TextColor(p.Muted))
+				ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.FontSize(13), s.TextColor(p.Ink))
+				ui.Icon(Chrome("chevron-down")).Style(s.Width(13), s.Height(13), s.TextColor(p.Muted))
+			})
+			btn.PopoverMenuButton(func(menu *ui.Menu) {
+				for _, ch := range st.list {
+					if ch.IsDM() {
+						continue
+					}
+					ch := ch
+					menu.Item(ch.Name).Checked(ch.ID == id).OnClick(func() {
+						st.topicModalChannelID = ch.ID
+						st.topicModalErr = ""
+						st.topicModalOverrides = map[string]string{}
+						a.notifyChannelsUI()
+					})
+				}
+			})
+		})
+	})
 }
 
 type botDirectoryEntry struct {
@@ -215,7 +424,7 @@ func (a *App) imBadge(label string, tint s.Color) {
 }
 
 func (a *App) botDirectoryAvatar(e botDirectoryEntry, size float32) {
-	if a.drawMemberPortrait(e.avatar, size) {
+	if a.drawMemberPortrait(desktopMemberPortraitKey(channels.Member{ID: e.profile.ID, DisplayName: e.name, AgentKind: e.agentKind, Avatar: e.avatar}), size) {
 		return
 	}
 	p := a.palette
@@ -228,72 +437,76 @@ func (a *App) botDirectoryAvatar(e botDirectoryEntry, size float32) {
 	})
 }
 
-// channelMessageThreadChip renders the Feishu-style clickable thread reply bar
-// directly beneath a group main-feed message bubble when a thread exists for it.
+// channelMessageThreadChip shows the real isolated-thread count, a distinctly
+// labeled direct-reference count, or a quiet discovery affordance.
 func (a *App) channelMessageThreadChip(ch channels.Channel, top channels.Topic, msg channels.Message) {
-	if ch.IsDM() {
-		return
-	}
-	mainTop, hasMain := ch.MainTopic()
-	if !hasMain || mainTop.ID != top.ID {
+	if top.ID != msg.TopicID || !canOpenMessageThread(ch, msg) || isChannelFileRecord(msg) || isChannelStatusRow(msg) {
 		return
 	}
 	st := a.channels
-	var sum channels.ThreadSummary
-	if byMsg := st.threadSummaries[ch.ID]; byMsg != nil {
-		if sItem, ok := byMsg[msg.ID]; ok {
-			sum = sItem
-		}
-	}
-	if sum.TopicID == "" {
-		if th, ok := ch.ThreadForMessage(msg.ID); ok {
-			sum = channels.ThreadSummary{TopicID: th.ID, ParentMsgID: msg.ID, Title: th.Title}
-		}
-	}
-	if sum.TopicID == "" {
+	sum := a.channelThreadSummary(ch, msg.ID)
+	related := a.channelRelatedRepliesFor(ch, top, msg)
+	// Keep ordinary user requests uncluttered; their hover actions still
+	// create a thread. The member's reply is the usual discussion anchor.
+	if sum.TopicID == "" && msg.SenderType != channels.SenderMember {
 		return
 	}
 	p := a.palette
-	active := st.threadTopicID == sum.TopicID
-	bg := hexaAlpha(p.Brand, 0.08)
-	border := hexaAlpha(p.Brand, 0.22)
-	if active {
-		bg = hexaAlpha(p.Brand, 0.15)
-		border = p.Brand
+	bg := s.Transparent
+	if sum.TopicID != "" && st.threadTopicID == sum.TopicID {
+		bg = hexaAlpha(p.Brand, .08)
 	}
-	label := t("已开启话题 · 点击回复", "Thread started · Click to reply")
-	if sum.ReplyCount > 0 {
-		label = fmt.Sprintf(t("%d 条话题回复", "%d thread replies"), sum.ReplyCount)
-		if len(sum.Participants) > 0 {
-			label += " · " + strings.Join(sum.Participants, "、")
+	label, tip, color := t("串内回复", "Reply in thread"), t("针对这条消息开启独立话题串", "Start an isolated thread for this message"), p.Muted
+	if sum.TopicID != "" {
+		color = p.Brand
+		tip = t("在右侧抽屉打开此消息的独立话题串", "Open isolated thread in right drawer")
+		label = t("已开启话题 · 点击回复", "Thread started · Click to reply")
+		if sum.ReplyCount > 0 {
+			label = fmt.Sprintf(t("%d 条回复", "%d replies"), sum.ReplyCount)
 		}
+	} else if len(related) > 0 {
+		color = p.Brand
+		label = fmt.Sprintf(t("%d 条关联回复", "%d linked replies"), len(related))
+		tip = t("查看原话题中的已知直接关联回复，不计入独立话题串", "View known direct replies in the original topic, not isolated-thread replies")
 	}
 	chip := ui.ButtonBase().Key(fmt.Sprintf("ch-thread-chip:%d", msg.ID)).
-		Style(s.Height(26), s.Padding(0, 10), s.Radius(13), s.Gap(6), s.Align(s.Center), s.Background(bg), s.BorderWidth(1), s.BorderColor(border)).
-		Label(label).Tooltip(t("在右侧抽屉打开此消息的独立话题串", "Open isolated thread in right drawer"))
-	chip.Style(s.Hover(s.Background(hexaAlpha(p.Brand, 0.16))))
+		Style(s.Height(24), s.Padding(0, 3), s.Radius(6), s.Gap(4), s.Align(s.Center), s.AlignSelf(s.Start), s.Justify(s.Start), s.Background(bg), s.MaxWidth(s.Percent(100)), s.MinWidth(0)).
+		Label(label).Tooltip(tip)
+	chip.Style(s.Hover(s.Background(hexaAlpha(p.Brand, 0.12))))
 	chip.Children(func() {
-		if svg := Chrome("channels"); svg != nil {
-			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Brand), s.NoShrink(true))
+		if svg := Chrome("message-circle"); svg != nil {
+			ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(color), s.NoShrink(true))
 		}
-		ui.Text(label).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(p.Brand), s.SingleLine(true))
-		if svg := Chrome("chevron-right"); svg != nil {
-			ui.Icon(svg).Style(s.Width(11), s.Height(11), s.TextColor(p.Brand), s.NoShrink(true))
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(450), s.TextColor(color), s.SingleLine(true), s.MinWidth(0), s.Ellipsis("…"))
+		if color == p.Brand {
+			if svg := Chrome("chevron-right"); svg != nil {
+				ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(color), s.NoShrink(true))
+			}
 		}
 	})
-	chip.OnClick(func() {
-		a.openThreadDrawer(ch.ID, sum.TopicID)
-	})
+	if sum.TopicID != "" {
+		chip.OnClick(func() {
+			if st.parentMsgs == nil {
+				st.parentMsgs = map[int64]channels.Message{}
+			}
+			st.parentMsgs[msg.ID] = msg
+			a.openThreadDrawer(ch.ID, sum.TopicID)
+		})
+	} else if len(related) > 0 {
+		a.channelRelatedRepliesPopover(chip, ch, top, msg, related)
+	} else {
+		chip.OnClick(func() { a.openOrCreateMessageThread(ch, msg) })
+	}
 }
 
 var feishuGroupPalette = []s.Color{
-	hex(0x3370FF), // Feishu blue
-	hex(0xE88B23), // Amber orange
-	hex(0x00B386), // Teal green
-	hex(0x52C41A), // Leaf green
-	hex(0x7B61FF), // Violet
-	hex(0xE05252), // Coral red
-	hex(0xE04F8A), // Rose
+	hex(0x63839E), // slate blue
+	hex(0xB58D61), // warm sand
+	hex(0x6E9787), // sage
+	hex(0x87956E), // olive
+	hex(0x8E819F), // muted lavender
+	hex(0xB57A70), // terracotta
+	hex(0xA88392), // dusty rose
 }
 
 func feishuStableHash(seed string) uint32 {
@@ -334,22 +547,22 @@ type groupAvatarPreset struct {
 
 // Sixteen stable Feishu-style group avatar presets (8 ring + 8 solid).
 var groupAvatarPresets = []groupAvatarPreset{
-	{"group:1", "feishu-group", hex(0x3370FF), false},
-	{"group:2", "feishu-group", hex(0xE88B23), false},
-	{"group:3", "feishu-group", hex(0x00B386), false},
-	{"group:4", "feishu-group", hex(0x7B61FF), false},
-	{"group:5", "alert", hex(0xE05252), false},
-	{"group:6", "code", hex(0x52C41A), false},
-	{"group:7", "sparkles", hex(0xE04F8A), false},
-	{"group:8", "shield-check", hex(0x1D5FD6), false},
-	{"group:9", "feishu-group", hex(0x3370FF), true},
-	{"group:10", "cpu", hex(0xE88B23), true},
-	{"group:11", "workflow", hex(0x00B386), true},
-	{"group:12", "git-branch", hex(0x7B61FF), true},
-	{"group:13", "wrench", hex(0xE05252), true},
-	{"group:14", "list-checks", hex(0x52C41A), true},
-	{"group:15", "bell", hex(0xE04F8A), true},
-	{"group:16", "terminal", hex(0x4E5969), true},
+	{"group:1", "hash", hex(0x63839E), false},
+	{"group:2", "message-circle", hex(0xB58D61), false},
+	{"group:3", "hash", hex(0x6E9787), false},
+	{"group:4", "message-circle", hex(0x8E819F), false},
+	{"group:5", "alert", hex(0xB57A70), false},
+	{"group:6", "code", hex(0x87956E), false},
+	{"group:7", "sparkles", hex(0xA88392), false},
+	{"group:8", "shield-check", hex(0x63839E), false},
+	{"group:9", "hash", hex(0x63839E), true},
+	{"group:10", "cpu", hex(0xB58D61), true},
+	{"group:11", "workflow", hex(0x6E9787), true},
+	{"group:12", "git-branch", hex(0x8E819F), true},
+	{"group:13", "wrench", hex(0xB57A70), true},
+	{"group:14", "list-checks", hex(0x87956E), true},
+	{"group:15", "bell", hex(0xA88392), true},
+	{"group:16", "terminal", hex(0x72808B), true},
 }
 
 func parseGroupTextAvatar(key string) (solid bool, colorIdx int, ok bool) {
@@ -403,23 +616,20 @@ func (a *App) drawFeishuGroupAvatar(ch channels.Channel, size float32) {
 
 func (a *App) drawFeishuGroupAvatarKey(avatarKey, channelID, name string, size float32) {
 	p := a.palette
-	// 1. Custom uploaded photo.
-	if strings.HasPrefix(avatarKey, "photo:") && a.drawMemberPortraitCircle(avatarKey, size) {
-		return
+	// Old custom group photos automatically receive a stable semantic mark.
+	if strings.HasPrefix(avatarKey, "photo:") {
+		avatarKey = fmt.Sprintf("group:%d", 1+feishuStableHash(avatarKey)%16)
 	}
 	// 2. Built-in 16 presets (group:1 .. group:16).
 	if strings.HasPrefix(avatarKey, "group:") {
 		for _, preset := range groupAvatarPresets {
 			if preset.id == avatarKey {
-				bg := p.Surface
-				if !p.Dark {
-					bg = hex(0xFFFFFF)
-				}
-				fg := preset.color
-				borderW := float32(2)
+				bg := mixColor(p.Surface, preset.color, .13)
+				fg := mixColor(preset.color, p.Ink, .22)
+				borderW := float32(0)
 				if preset.solid {
-					bg = preset.color
-					fg = hex(0xFFFFFF)
+					bg = mixColor(preset.color, p.Surface, .18)
+					fg = p.Ink
 					borderW = 0
 				}
 				box := ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size/2), s.Background(bg), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
@@ -440,15 +650,12 @@ func (a *App) drawFeishuGroupAvatarKey(avatarKey, channelID, name string, size f
 	// 3. Name-generated text avatar (text:ring:<idx> / text:solid:<idx>).
 	if solid, idx, ok := parseGroupTextAvatar(avatarKey); ok {
 		accent := feishuGroupPalette[idx]
-		bg := p.Surface
-		if !p.Dark {
-			bg = hex(0xFFFFFF)
-		}
-		fg := accent
-		borderW := float32(2)
+		bg := mixColor(p.Surface, accent, .13)
+		fg := mixColor(accent, p.Ink, .22)
+		borderW := float32(0)
 		if solid {
-			bg = accent
-			fg = hex(0xFFFFFF)
+			bg = mixColor(accent, p.Surface, .25)
+			fg = p.Ink
 			borderW = 0
 		} else {
 			bg = mixColor(bg, accent, 0.12)
@@ -462,28 +669,10 @@ func (a *App) drawFeishuGroupAvatarKey(avatarKey, channelID, name string, size f
 		})
 		return
 	}
-	// 4. Default deterministic Feishu ring avatar.
-	seed := channelID + "|" + name
-	h := feishuStableHash(seed)
-	accent := feishuGroupColor(seed)
-	ringBg := p.Surface
-	if !p.Dark {
-		ringBg = hex(0xFFFFFF)
-	}
-	useText := h%3 == 1 && len([]rune(strings.TrimSpace(name))) >= 2
-	if useText {
-		ringBg = mixColor(ringBg, accent, 0.12)
-	}
-	ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size/2), s.Background(ringBg), s.BorderWidth(2), s.BorderColor(accent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-		if useText {
-			ui.Text(feishuGroupShortLabel(name)).Style(s.FontSize(size*0.26), s.FontWeight(s.Bold), s.TextColor(accent), s.TextAlign(s.Center), s.LineHeight(1.05))
-			return
-		}
-		if svg := Chrome("feishu-group"); svg != nil {
-			ui.Icon(svg).Style(s.Width(size*0.54), s.Height(size*0.54), s.TextColor(accent), s.NoShrink(true))
-			return
-		}
-		ui.Text("#").Style(s.FontSize(size*0.44), s.FontWeight(s.Bold), s.TextColor(accent))
+	// Default group mark: soft monochrome hash, matching the conversation list.
+	accent := feishuGroupColor(channelID + "|" + name)
+	ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size/2), s.Background(mixColor(p.Surface, accent, .13)), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Icon(Chrome("hash")).Style(s.Width(size*.54), s.Height(size*.54), s.TextColor(mixColor(accent, p.Ink, .25)))
 	})
 }
 
@@ -500,7 +689,7 @@ func (a *App) pickGroupPhoto(st *channelsState, onPicked func(string)) {
 		}
 		if key != "" {
 			st.chModalErr = ""
-			onPicked(key)
+			onPicked(fmt.Sprintf("group:%d", 1+feishuStableHash(key)%16))
 		}
 	})
 }
@@ -577,7 +766,7 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 							Style(s.Width(54), s.Height(54), s.Radius(12), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(pp.SelectedRow)))
 						tile.Style(s.BorderWidth(func() float32 {
 							a.channelUIRev.Get()
-							if st.chModalAvatar == preset.id {
+							if st.chModalAvatar == preset.id || (strings.HasPrefix(st.chModalAvatar, "photo:") && preset.id == fmt.Sprintf("group:%d", 1+feishuStableHash(st.chModalAvatar)%16)) {
 								return 2
 							}
 							return 0
@@ -659,7 +848,7 @@ func (a *App) groupAvatarMenu(btn ui.Element, st *channelsState, save func(strin
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Button(t("使用默认", "Default")).Style(s.FontSize(11)).OnClick(func() { choose("") })
 				ui.Spacer()
-				ui.Button(t("本地图片…", "Choose image…")).Style(s.FontSize(11)).OnClick(func() {
+				ui.Button(t("从图片选用预设…", "Pick preset from image…")).Style(s.FontSize(11)).OnClick(func() {
 					st.chModalAvatarOpen = false
 					open.Set(false)
 					a.pickGroupPhoto(st, save)

@@ -65,6 +65,25 @@ func TestAddRenameTouchReorder(t *testing.T) {
 	}
 }
 
+func TestTouchDoesNotRegressRecentOrder(t *testing.T) {
+	s := openStore(t)
+	p := makeProject("11111111-1111-1111-1111-111111111111", "project")
+	if err := s.Add(p); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := s.Touch(p.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Touch(p.ID, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.Load()
+	if err != nil || len(list) != 1 || list[0].LastOpenedAt == nil || !list[0].LastOpenedAt.Equal(now) {
+		t.Fatal(list, err)
+	}
+}
+
 func TestRemoveIsNoOpForUnknown(t *testing.T) {
 	s := openStore(t)
 	if err := s.Remove("33333333-3333-3333-3333-333333333333"); err != nil {

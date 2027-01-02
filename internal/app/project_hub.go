@@ -52,18 +52,14 @@ func (a *App) projectTile(pr projects.Project, latest string) {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
 			a.projectMark(pr, 22)
 			ui.Text(pr.Name).Style(style.FontSize(sectionTitleFont), style.FontWeight(600), style.TextColor(p.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(pr.Name)
-			a.chromeButton("ellipsis", controlSize, t("项目操作", "Project actions"), false, nil).PopoverMenuButton(func(m *ui.Menu) {
-				m.Item(t("重命名", "Rename")).OnClick(func() {
-					a.beginRename(pr)
-				})
-				m.Item(t("项目设置", "Project settings")).OnClick(func() {
-					a.beginProjectSettings(pr)
-				})
-				m.Item(t("移除项目…", "Remove project…")).Danger().OnClick(func() {
-					a.uiSt().removeID, a.uiSt().removeName = pr.ID, pr.Name
-				})
-			}, ui.PopoverMenuButtonOptions{
-				Placement: ui.Placement{Side: ui.SideBottom, Align: style.End},
+			menu := a.desktopTopButton("ellipsis", t("项目操作", "Project actions"), false, nil)
+			a.desktopActionSheet(menu, t("项目操作", "Project actions"), func() []desktopAction {
+				return []desktopAction{
+					{icon: "square-pen", label: t("重命名", "Rename"), run: func() { a.beginRename(pr) }},
+					{icon: "gear", label: t("项目设置", "Project settings"), run: func() { a.beginProjectSettings(pr) }},
+					{separator: true},
+					{icon: "trash", label: t("移除项目…", "Remove project…"), danger: true, run: func() { a.uiSt().removeID, a.uiSt().removeName = pr.ID, pr.Name }},
+				}
 			})
 		})
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
@@ -92,7 +88,7 @@ func (a *App) projectGuide() {
 	st := a.uiSt()
 	modalUI(&st.projectGuideOpen, func() {
 		panelForm(430).Children(func() {
-			ui.Text(t("配置指南", "Setup guide")).Style(panelTitle(a.palette.Ink))
+			a.desktopDialogHeader(t("配置指南", "Setup guide"), t("关闭", "Close"), func() { st.projectGuideOpen = false })
 			section := func(title, detail string) {
 				ui.Text(title).Style(panelSection(a.palette.Ink))
 				ui.Text(detail).Style(style.FontSize(13), style.TextColor(a.palette.Muted))
@@ -101,7 +97,7 @@ func (a *App) projectGuide() {
 			section(t("添加项目", "Add a project"), t("先选中机器，再添加项目。本机选择仓库根目录，远程填写服务器上的绝对路径。项目保存在各自机器下。", "Select a machine first. Choose a local repository root or enter an absolute path on the remote host."))
 			section(t("多台机器如何协作？", "How do machines collaborate?"), t("群聊不会自动同步代码。独立仓库使用分支推送和拉取提交。共享挂载的改动会彼此可见，建议使用不同工作树，避免同时改写同一文件。", "Groups do not sync code. Push and pull branches between clones. For shared mounts use separate worktrees to avoid concurrent edits."))
 			panelActions().Children(func() {
-				ui.Button(t("关闭", "Close")).OnClick(func() {
+				dialogPrimaryButton(t("关闭", "Close")).OnClick(func() {
 					st.projectGuideOpen = false
 				})
 			})
@@ -454,6 +450,8 @@ func (a *App) openAddMachineDialog() {
 	st.machineEnabledDraft = true
 	st.machineMeshDraft = true
 	st.machineError = ""
+	a.resetScrollState("machine-dialog-form")
+	a.resetScrollState("machine-dialog-ssh-hosts")
 	st.machineOpen = true
 }
 
@@ -465,6 +463,8 @@ func (a *App) openEditMachineDialog(host string) {
 	st.machineEnabledDraft = !a.isMachineDisabled(host)
 	st.machineMeshDraft = a.meshRequested(host)
 	st.machineError = ""
+	a.resetScrollState("machine-dialog-form")
+	a.resetScrollState("machine-dialog-ssh-hosts")
 	st.machineOpen = true
 }
 
@@ -512,12 +512,29 @@ func (a *App) machineActionMenu(m *ui.Menu, g projectMachine) {
 	}
 }
 
+// Use the same readable, full-width back affordance as the artifact sidebar.
+func (a *App) machineSidebarBack() {
+	p := a.palette
+	label := t("返回工作台", "Back to Studio")
+	ui.Column().Style(style.Width(style.Fill), style.Padding(6, 12, 3, 12)).Children(func() {
+		back := ui.ButtonBase().Label(label).Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 7), style.Gap(8), style.Radius(6), style.Align(style.Center), style.Justify(style.Start), style.Hover(style.Background(p.DrawerHover)), style.Pressed(style.Background(p.SelectedRow)))
+		back.Children(func() {
+			ui.Icon(Chrome("arrow-left")).Style(style.Width(17), style.Height(17), style.TextColor(p.Muted), style.NoShrink(true))
+			ui.Text(label).Style(style.FontSize(13), style.FontWeight(400), style.TextColor(p.Ink))
+		})
+		back.OnClick(a.closeStudioManager)
+	})
+}
+
 func (a *App) machineSidebar() {
 	p, st := a.palette, a.uiSt()
 	openMachine := func() { a.openAddMachineDialog() }
 
 	watchUI(func() int { return len(a.machines()) }, func(count int) {
-		a.collectionHeader(workspace.Projects, t("机器列表", "Machines"), fmt.Sprint(count), t("添加机器", "Add machine"), openMachine)
+		ui.Row().Style(style.Height(28), style.Padding(0, 10), style.Align(style.Center)).Children(func() {
+			ui.Textf(t("机器 · %d", "Machines · %d"), count).Style(style.FontSize(12), style.TextColor(p.DrawerMuted), style.Grow(1))
+			a.headerButton("plus", t("添加机器", "Add machine"), false, openMachine)
+		})
 	})
 	watchUI(func() bool { return st.machineMeshPage }, func(selected bool) {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(0, 10, 7, 10)).Children(func() {
@@ -628,18 +645,18 @@ func (a *App) addMachine(host string) error {
 }
 
 func (a *App) machineDialog() {
-	st := a.uiSt()
+	st, p := a.uiSt(), a.palette
 	editing := st.machineEditHost != ""
 	hosts := a.readSSHConfigHosts()
 	modalUI(&st.machineOpen, func() {
-		panelForm(390).Children(func() {
+		panelForm(470).Children(func() {
 			title := t("添加远程机器", "Add remote machine")
 			submitLabel := t("添加并连接", "Add and connect")
 			if editing {
 				title = t("编辑远程机器", "Edit remote machine")
 				submitLabel = t("保存", "Save")
 			}
-			ui.Text(title).Style(panelTitle(a.palette.Ink))
+			a.desktopDialogHeader(title, t("关闭", "Close"), func() { st.machineOpen = false })
 
 			nameSig := bindUI(&st.machineNameDraft)
 			hostSig := bindUI(&st.machineDraft)
@@ -677,61 +694,64 @@ func (a *App) machineDialog() {
 				a.connectMachine(st.machineHost)
 			}
 
-			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
-				ui.Text(t("SSH 目标", "SSH destination")).Style(style.FontSize(13))
-				input := ui.TextInput(hostSig).
-					Placeholder(t("用户名@主机:端口 或 SSH 别名", "user@host:port or SSH alias"))
-				input.Label(t("SSH 目标", "SSH destination"))
-				input.AutoFocus()
-				input.Style(style.Width(style.Fill))
-				input.OnSubmit(submit)
-			})
-
-			a.sshConfigHostChips(hosts, hostSig.Get, func(h string) {
-				hostSig.Set(h)
-				st.machineDraft = h
-			}, a.scrollState("machine-dialog-ssh-hosts"))
-
-			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
-				ui.Text(t("显示名称（可选）", "Display name (optional)")).Style(style.FontSize(13))
-				nameInput := ui.TextInput(nameSig).
-					Placeholder(t("例如：生产排查机", "e.g. Prod debug host"))
-				nameInput.Label(t("显示名称", "Display name"))
-				nameInput.Style(style.Width(style.Fill))
-				nameInput.OnSubmit(submit)
-			})
-
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-					ui.Text(t("加入工作空间组网", "Join workspace mesh")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(a.palette.Ink))
-					ui.Text(t("仅限可信服务器。默认回填最近 7 天会话与必要引用，自动同步附件、成员设置、手机授权及后续变更；快照不可用时完整回填。共享已配置的中继密钥，支持时启用用户级自启动。", "Trusted servers only. Backfill the last 7 days and required references by default; sync attachments, member settings, phone access and future changes. Fall back to full replay when unavailable. Share the configured relay key and enable user autostart where supported.")).Style(style.FontSize(actionFont), style.TextColor(a.palette.Muted), style.Wrap(true))
+			panelFormScroll(a.scrollState("machine-dialog-form"), 410, 120, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+					ui.Text(t("SSH 目标", "SSH destination")).Style(style.FontSize(11.5), style.TextColor(p.Muted))
+					input := panelTextInput(p, hostSig).
+						Placeholder(t("用户名@主机:端口 或 SSH 别名", "user@host:port or SSH alias"))
+					input.Label(t("SSH 目标", "SSH destination"))
+					input.AutoFocus()
+					input.Style(style.Width(style.Fill))
+					input.OnSubmit(submit)
 				})
-				a.switchControl(&st.machineMeshDraft)
-			})
-			if editing {
-				ui.Text(t("修改 SSH 目标会自动更新这台机器下所有项目的连接地址。", "Changing the SSH destination updates all projects under this machine.")).Style(style.FontSize(12), style.TextColor(a.palette.Muted))
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(t("启用此机器", "Enable this machine")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(a.palette.Ink))
-						ui.Text(t("停用后会立即断开，且不再自动发起 SSH 连接。", "Disabling disconnects immediately and prevents automatic SSH connections.")).Style(style.FontSize(actionFont), style.TextColor(a.palette.Muted))
+
+				a.sshConfigHostChips(hosts, hostSig.Get, func(h string) {
+					hostSig.Set(h)
+					st.machineDraft = h
+				}, a.scrollState("machine-dialog-ssh-hosts"))
+
+				ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+					ui.Text(t("显示名称（可选）", "Display name (optional)")).Style(style.FontSize(11.5), style.TextColor(p.Muted))
+					nameInput := panelTextInput(p, nameSig).
+						Placeholder(t("例如：开发服务器", "e.g. Development server"))
+					nameInput.Label(t("显示名称", "Display name"))
+					nameInput.Style(style.Width(style.Fill))
+					nameInput.OnSubmit(submit)
+				})
+
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Padding(10), style.Radius(8), style.Background(p.DrawerWell)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+						ui.Text(t("加入工作空间组网", "Join workspace mesh")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.Ink))
+						ui.Text(t("仅限可信服务器。默认回填最近 7 天会话与必要引用，自动同步附件、成员设置、手机授权及后续变更；快照不可用时完整回填。共享已配置的中继密钥，支持时启用用户级自启动。", "Trusted servers only. Backfill the last 7 days and required references by default; sync attachments, member settings, phone access and future changes. Fall back to full replay when unavailable. Share the configured relay key and enable user autostart where supported.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
 					})
-					a.switchControl(&st.machineEnabledDraft)
+					a.switchControl(&st.machineMeshDraft)
 				})
-			} else {
-				ui.Text(t("也可以填写 ~/.ssh/config 中的别名。首次连接会在远程安装并启动 CodeBay 服务。", "You can use an alias from ~/.ssh/config. The first connection installs and starts the CodeBay service.")).Style(style.FontSize(12), style.TextColor(a.palette.Muted))
-			}
+				if editing {
+					ui.Text(t("修改 SSH 目标会自动更新这台机器下所有项目的连接地址。", "Changing the SSH destination updates all projects under this machine.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(t("启用此机器", "Enable this machine")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.Ink))
+							ui.Text(t("停用后会立即断开，且不再自动发起 SSH 连接。", "Disabling disconnects immediately and prevents automatic SSH connections.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
+						})
+						a.switchControl(&st.machineEnabledDraft)
+					})
+				} else {
+					ui.Text(t("也可以填写 ~/.ssh/config 中的别名。首次连接会在远程安装并启动 CodeBay 服务。", "You can use an alias from ~/.ssh/config. The first connection installs and starts the CodeBay service.")).Style(style.FontSize(11), style.TextColor(p.Muted), style.Wrap(true))
+				}
+
+			})
 
 			watchUI(func() string { return st.machineError }, func(msg string) {
 				if msg != "" {
-					ui.Text(msg).Style(style.FontSize(12), style.TextColor(a.palette.Red))
+					ui.Text(msg).Style(style.FontSize(11), style.TextColor(p.Red))
 				}
 			})
 
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					st.machineOpen = false
 				})
-				panelPrimaryButton(submitLabel).Disabled(func() bool {
+				dialogPrimaryButton(submitLabel).Disabled(func() bool {
 					return strings.TrimSpace(hostSig.Get()) == ""
 				}).OnClick(submit)
 			})
@@ -754,18 +774,18 @@ func (a *App) connectMachine(host string) {
 
 func (a *App) projectHub(width func() float32) {
 	type hubKey struct {
-		width                            float32
-		host, editHost                   string
-		machineOpen, guideOpen, meshPage bool
-		projects, sessions               int
-		machines                         int
-		remote                           string
+		width               float32
+		host                string
+		guideOpen, meshPage bool
+		projects, sessions  int
+		machines            int
+		remote              string
 	}
 	read := func() hubKey {
 		st := a.uiSt()
 		var remote strings.Builder
 		if st.machineMeshPage {
-			return hubKey{width: width(), meshPage: true, machineOpen: st.machineOpen, guideOpen: st.projectGuideOpen}
+			return hubKey{width: width(), meshPage: true, guideOpen: st.projectGuideOpen}
 		}
 		for _, m := range a.machines() {
 			busy, failure := a.remoteConnection(m.host)
@@ -773,18 +793,20 @@ func (a *App) projectHub(width func() float32) {
 			fmt.Fprintf(&remote, "%s|%s|%t|%t|%s|%t|%s|%t|%t;", m.host, a.machineDisplayName(m.host), a.isMachineDisabled(m.host), busy, failure, a.remoteBackendFor(m.host) != nil, step, progressing, a.remotePasswordPrompt(m.host))
 		}
 		fmt.Fprintf(&remote, "mesh=%t/%s", a.meshRequested(st.machineHost), st.meshStates[st.machineHost])
-		return hubKey{width(), st.machineHost, st.machineEditHost, st.machineOpen, st.projectGuideOpen, false, len(a.projectList), len(a.sessions), len(a.machines()), remote.String()}
+		return hubKey{width(), st.machineHost, st.projectGuideOpen, false, len(a.projectList), len(a.sessions), len(a.machines()), remote.String()}
 	}
 	watchUI(read, func(k hubKey) { a.projectHubBody(k.width) })
+	watchUI(func() bool { return a.uiSt().machineOpen }, func(open bool) {
+		if open {
+			a.machineDialog()
+		}
+	})
 }
 
 func (a *App) projectHubBody(width float32) {
 	st, p := a.uiSt(), a.palette
 	if st.machineMeshPage {
 		a.meshTopologyPage(width)
-		if st.machineOpen {
-			a.machineDialog()
-		}
 		return
 	}
 	machines := a.machines()
@@ -801,7 +823,8 @@ func (a *App) projectHubBody(width float32) {
 	cols := min(3, max(1, int((width-20)/270)))
 	_, latest := a.machineRecent(g.items)
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Height(topBarHeight), style.Padding(0, 14), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(lightsRowHeight), style.Padding(0, 14), style.Gap(8), style.Align(style.Center)).DragWindow().Children(func() {
+			a.desktopRevealControls()
 			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if width >= 450 {
 					ui.Text(t("项目管理", "Projects")).Style(style.FontSize(listItemFont), style.TextColor(p.Muted))
@@ -902,9 +925,6 @@ func (a *App) projectHubBody(width float32) {
 			})
 		})
 	})
-	if st.machineOpen {
-		a.machineDialog()
-	}
 	if st.projectGuideOpen {
 		a.projectGuide()
 	}

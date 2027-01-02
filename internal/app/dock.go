@@ -243,7 +243,11 @@ func (a *App) dockBodyView() {
 	ui.Column().Direction(ui.LeftToRight).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10, 10, 10), s.Gap(8)).Children(func() {
 		project, ok := a.project(a.activeProject)
 		if !ok {
-			ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
+			height := dockRowHeight
+			if a.mode() == workspace.Git {
+				height = lightsRowHeight
+			}
+			ui.Row().Style(s.Height(height), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
 				ui.Text(t("先添加一个项目。", "Add a project first.")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Grow(1))
 				a.dockCloseButton()
 			})
@@ -648,7 +652,7 @@ func (a *App) confirmDialog() {
 	p := a.palette
 	modalUI(&confirm.open, func() {
 		panelForm(400).Children(func() {
-			ui.Text(confirm.title).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(confirm.title, t("关闭", "Close"), func() { confirm.open = false })
 			ui.Column().Style(s.Gap(2)).Children(func() {
 				for _, line := range confirm.details {
 					ui.Text(line).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(2))
@@ -658,7 +662,7 @@ func (a *App) confirmDialog() {
 				ui.Text(confirm.warning).Style(s.FontSize(11), s.TextColor(p.Amber), s.MaxLines(3))
 			}
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					confirm.open = false
 				})
 				action := confirm.action
@@ -858,7 +862,11 @@ func (a *App) dockHeader(title, detail string) {
 	p := a.palette
 	st := a.dockSt()
 	isTop := st.headClose
-	row := ui.Row().Style(s.Height(dockRowHeight), s.Align(s.Center), s.Gap(6))
+	height := dockRowHeight
+	if isTop && a.mode() == workspace.Git {
+		height = lightsRowHeight
+	}
+	row := ui.Row().Style(s.Height(height), s.Align(s.Center), s.Gap(6))
 	if isTop {
 		row.DragWindow()
 	}
@@ -998,13 +1006,17 @@ func (a *App) fileSearchRow() {
 	if inDrawer {
 		wellFill, wellEdge, iconColor = p.DrawerWell, p.DrawerWellEdge, p.DrawerFaint
 	}
-	ui.Row().Style(s.Height(36), s.Padding(2, 12), s.Align(s.Center)).Children(func() {
-		well := ui.Row().Style(s.Height(30), s.PaddingStart(9), s.PaddingEnd(7), s.Gap(6), s.Radius(rowRadius), s.Background(wellFill), s.BorderWidth(1), s.BorderColor(wellEdge), s.Width(s.Fill), s.Align(s.Center))
+	pad := float32(12)
+	if inDrawer {
+		pad = 0
+	}
+	ui.Row().Style(s.Height(36), s.Padding(2, pad), s.Align(s.Center)).Children(func() {
+		well := ui.Row().Style(s.Height(32), s.PaddingStart(9), s.PaddingEnd(7), s.Gap(6), s.Radius(rowRadius), s.Background(wellFill), s.BorderWidth(1), s.BorderColor(wellEdge), s.Width(s.Fill), s.Align(s.Center))
 		well.Children(func() {
 			if svg := Chrome("search"); svg != nil {
 				ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(iconColor))
 			}
-			ui.TextInput(bindUI(&a.fileQuery)).Placeholder(t("搜索文件", "Search files")).Style(s.FontSize(12), s.Width(s.Fill), s.Background(clear), s.BorderWidth(0), s.BorderColor(clear)).OnChange(func() {
+			ui.TextInput(bindUI(&a.fileQuery)).Placeholder(t("搜索文件", "Search files")).Style(s.FontSize(13), s.Width(s.Fill), s.Background(clear), s.BorderWidth(0), s.BorderColor(clear)).OnChange(func() {
 				if project, ok := a.project(a.activeProject); ok {
 					a.runFileSearch(project, a.panelsFor(project.ID), a.fileQuery)
 				}
@@ -1034,7 +1046,7 @@ func (a *App) fileRows(project projects.Project, data *panelData) {
 		if !a.pickSt().open {
 			hits = strings.Join(a.fileHits, "\x00")
 		}
-		return fmt.Sprintf("%p|%t|%t|%t|%d|%s|%s|%d|%d|%s|%s", data, a.pickSt().open, data.loading, data.lazy != nil, data.lazyGeneration, data.root, a.fileQuery, len(data.files), data.fullVersion, hits, data.errorDetail())
+		return fmt.Sprintf("%p|%t|%t|%t|%d|%s|%s|%d|%d|%s|%s|%v|%t|%v", data, a.pickSt().open, data.loading, data.lazy != nil, data.lazyGeneration, data.root, a.fileQuery, len(data.files), data.fullVersion, hits, data.errorDetail(), a.studioFileViews[project.ID], data.fullBusy, data.fullRetryAt)
 	}, func(string) { a.fileRowsView(project, data) })
 }
 
@@ -1056,8 +1068,25 @@ func (a *App) fileRowsView(project projects.Project, data *panelData) {
 		ui.Button(t("重试", "Retry")).OnClick(func() { a.refreshRemoteExplorer(project) })
 		return
 	}
+	view := studioFileView{}
+	if a.mode() == workspace.Code && !a.pickSt().open {
+		view = a.studioFileViews[project.ID]
+	}
+	query := strings.TrimSpace(a.fileQuery)
+	if view.flat && query == "" && data.files == nil {
+		// A full list is requested only when the person explicitly chooses flat
+		// layout. The ordinary remote tree remains lazy.
+		a.ensureFullFiles(project, data)
+		if !data.fullBusy && !data.fullRetryAt.IsZero() {
+			ui.Text(t("无法读取文件列表", "Unable to read file list")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Padding(8))
+			ui.Button(t("重试", "Retry")).OnClick(func() { data.fullRetryAt = time.Time{}; a.ensureFullFiles(project, data) })
+		} else {
+			a.explorerRootLoading()
+		}
+		return
+	}
 	listed := data.files
-	if strings.TrimSpace(a.fileQuery) != "" && !a.pickSt().open {
+	if query != "" && !a.pickSt().open {
 		listed = a.fileHits
 	}
 	tree := ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(0))
@@ -1065,11 +1094,22 @@ func (a *App) fileRowsView(project projects.Project, data *panelData) {
 		tree.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(m, project, "", false) })
 	}
 	tree.Children(func() {
-		if strings.TrimSpace(a.fileQuery) == "" && !a.pickSt().open && (data.lazy != nil || len(data.files) == 0) {
-			a.fileLazyRows(project, data, "", 0)
+		if view.flat {
+			paths := studioFilesInScope(listed, view.scope)
+			if len(paths) == 0 {
+				ui.Text(t("没有匹配文件", "No matching files")).Style(s.FontSize(11), s.TextColor(p.Muted), s.Padding(8))
+				return
+			}
+			selected := bindStringUI(func() string { return a.previewPath })
+			// Use the toolkit's virtual list to avoid mounting every repository file.
+			listUI(nil, len(paths), func(i int) { a.fileRow(project, paths[i], 0, selected) }).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 			return
 		}
-		a.fileTreeRows(project, listed, "", 0)
+		if query == "" && !a.pickSt().open && (data.lazy != nil || len(data.files) == 0) {
+			a.fileLazyRows(project, data, view.scope, 0)
+			return
+		}
+		a.fileTreeRows(project, studioFilesInScope(listed, view.scope), view.scope, 0)
 	})
 }
 
@@ -1245,7 +1285,9 @@ func (a *App) fileTreeLevel(project projects.Project, folders []fileFolder, file
 			if svg := Chrome(arrow); svg != nil {
 				ui.Icon(svg).Style(s.Width(10), s.Height(10), s.TextColor(faintColor))
 			}
-			if svg := FileIcon(entry.name, true, opened, p.Dark); svg != nil {
+			if inDrawer {
+				a.studioFileGlyph(entry.name, true, opened, 14)
+			} else if svg := FileIcon(entry.name, true, opened, p.Dark); svg != nil {
 				ui.Image(svg).Style(s.Width(14), s.Height(14))
 			}
 			labelColor := p.Ink
@@ -1373,7 +1415,9 @@ func (a *App) fileRow(project projects.Project, path string, left float32, selec
 		row.ContextMenu(func(m *ui.Menu) { a.fileTreeMenu(m, project, path, false) })
 	}
 	row.Children(func() {
-		if icon := FileIcon(path, false, false, p.Dark); icon != nil {
+		if inDrawer {
+			a.studioFileGlyph(path, false, false, 14)
+		} else if icon := FileIcon(path, false, false, p.Dark); icon != nil {
 			ui.Image(icon).Style(s.Width(14), s.Height(14))
 		}
 		baseName := filepath.Base(path)
@@ -1389,6 +1433,12 @@ func (a *App) fileRow(project projects.Project, path string, left float32, selec
 				}
 				return 400
 			}))
+		}
+		if inDrawer && a.mode() == workspace.Code && a.studioFileViews[project.ID].flat {
+			dir := filepath.Dir(path)
+			if dir != "." {
+				ui.Text(dir).Style(s.FontSize(10), s.TextColor(p.Faint), s.MaxWidth(82), s.SingleLine(true), s.Ellipsis("…")).Tooltip(dir)
+			}
 		}
 		if a.fileHitBody[path] {
 			if svg := Chrome("search"); svg != nil {
@@ -1462,14 +1512,14 @@ func (a *App) fileCreateDialog() {
 	modalUI(&st.createOpen, func() {
 		draft := bindUI(&st.createName)
 		panelForm(360).Children(func() {
-			ui.Text(title).Style(panelTitle(p.Ink))
+			a.desktopDialogHeader(title, t("关闭", "Close"), func() { st.createOpen = false })
 			ui.Text(where).Style(s.FontSize(10), s.TextColor(p.Faint), s.Ellipsis("…"))
-			ui.TextInput(draft).Placeholder(t("名称", "Name")).AutoFocus().Style(s.Width(s.Fill))
+			panelTextInput(p, draft).Placeholder(t("名称", "Name")).AutoFocus().Style(s.Width(s.Fill))
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					st.createOpen = false
 				})
-				create := panelPrimaryButton(t("创建", "Create")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" })
+				create := dialogPrimaryButton(t("创建", "Create")).Disabled(func() bool { return strings.TrimSpace(draft.Get()) == "" })
 				create.OnClick(func() {
 					name := strings.TrimSpace(draft.Get())
 					if name != "" {

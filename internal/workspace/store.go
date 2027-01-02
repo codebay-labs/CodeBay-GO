@@ -12,25 +12,20 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 )
 
-// Mode is one of the window's workspaces.
-type Mode int
+// Mode and its stable persisted values are defined by the shared protocol.
+type Mode = protocol.WorkspaceMode
 
 const (
-	// Agent is the session-first workspace: project sidebar, terminal, dock.
-	Agent Mode = iota
-	// Code is the editor workspace: file tree, open files, diff, dock.
-	Code
-	// Git is the change workspace: change list, commit form, log, details.
-	Git
-	// Channels is the project-scoped multi-agent group chat workspace.
-	Channels
-	Projects
+	Agent    = protocol.WorkspaceAgent
+	Code     = protocol.WorkspaceCode
+	Git      = protocol.WorkspaceGit
+	Channels = protocol.WorkspaceChannels
+	Projects = protocol.WorkspaceProjects
 )
-
-// Valid reports whether m is a mode this build knows.
-func (m Mode) Valid() bool { return m >= Agent && m <= Projects }
 
 // State is one project's saved workspace.
 type State struct {

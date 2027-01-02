@@ -253,7 +253,7 @@ func (a *App) symbolsDialogView() {
 	modalUI(&a.symbolsOpen, func() {
 		panelForm(560).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-				ui.Text(title).Style(panelTitle(p.Ink))
+				ui.Text(title).Style(desktopDialogTitle(p), style.Grow(1))
 				status := fmt.Sprintf(t("%d 项", "%d items"), len(items))
 				if a.symbolsBusy {
 					status = t("正在查询…", "Searching…")
@@ -261,10 +261,11 @@ func (a *App) symbolsDialogView() {
 					status = a.symbolsError
 				}
 				ui.Text(status).Style(style.FontSize(11), style.TextColor(p.Faint))
+				a.desktopTopButton("x", t("关闭", "Close"), false, func() { a.symbolsOpen = false })
 			})
 			prevQuery := a.symbolsQuery
 			query := bindUI(&a.symbolsQuery)
-			input := ui.TextInput(query).Placeholder(placeholder).OnSubmit(func() {
+			input := panelTextInput(p, query).Placeholder(placeholder).OnSubmit(func() {
 				if a.symbolsIndex >= 0 && a.symbolsIndex < len(items) {
 					a.jumpToSymbol(items[a.symbolsIndex])
 				}

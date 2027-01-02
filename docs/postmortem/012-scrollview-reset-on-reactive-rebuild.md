@@ -50,3 +50,11 @@ a.resetScrollState("wb-update-repos")
 - 新增 `TestScrollPositionPreservedAcrossReactiveUpdates`：挂载含 16 个仓库的更新弹窗，滚动列表后模拟仓库完成拉取并触发 `refreshModel()`，断言滚动偏移没有回到 0。
 - 新增 `TestNoUntrackedScrollViewsInApp`：扫描 `internal/app` 下所有非测试 `.go` 文件，要求每个 `ui.ScrollView()` 都在 `.Children(` 之前通过 `.TrackScroll(...)` 绑定持久化状态，否则报告精确的 `file:line`。
 - 在 `AGENTS.md` 的「CI 高发错误」与 `CLAUDE.md` 的「CI 高发错误速查」中写入硬约束：响应式子树内的 `ui.ScrollView()` 必须绑定持久化 `*ui.ScrollState`，共享封装 `panelDialogList` / `panelFormScroll` 强制要求传入 `*ui.ScrollState`。
+
+## 2027-01-02 补充：整页成果预览返回与虚拟聊天列表
+
+独立成果预览工作区会卸载原来的 `ui.List`；新列表默认 `FollowEnd`，仅保留 topic ID 并不能保留旧阅读位置。打开前记录首个可见行的真实消息 ID 和窗口内相对视口偏移，退出后按 ID 定位，并在实际布局后修正偏移；若旧页被新消息挤出有限缓存，则恢复原历史页，而显式定位来源仍按所选成果版本跳转。开关消息串也不能写进主时间线 shell key，否则会重挂列表。回归 `TestDesktopArtifactPreviewRestoresReadingPosition` 使用真实发布文件、长对话及超过 200 条新消息的缓存淘汰，覆盖两种返回入口、显式来源定位以及原行偏移恢复。
+
+## 2027-01-02 补充：历史阶段向后分页的跳转目标
+
+历史导航切换 `historyMode` 会重新挂载主时间线。若 `syncChannelTimeline` 在 shell key 已改变的同一次更新中清空 `scrollTarget` 并滚动旧列表，新列表会默认 FollowEnd，导致原先短暂可见的目标在布局结束后又跳到历史页末尾。shell 变化时保留目标给新挂载的列表消费。回归需在动画和布局稳定后验证原始请求及后续回复真实可见，不能只在首帧检查存在性。

@@ -31,6 +31,8 @@ const (
 	mobileOutputLimit      = 8 << 10
 	mobileDetailLimit      = 2 << 10
 	mobilePhaseLimit       = 512
+	mobileProgressLimit    = 2048
+	mobileReceiptLimit     = 8
 	mobileImageMaxSide     = 960
 	mobileImageQuality     = 70
 	mobileImageFallbackMax = 640
@@ -393,6 +395,40 @@ func mobileMessageFields(m channels.Message) map[string]any {
 	if m.Source != "" {
 		fields["source"] = m.Source
 	}
+	if m.Status == channels.MessageStreaming && strings.TrimSpace(m.Text) == "" {
+		if progress := channels.LatestTurnNarration(m.Tools); progress != "" {
+			fields["progress_text"] = clipMobileText(progress, mobileProgressLimit, false)
+		}
+	}
+	// Preserve actual input receipts and issue counts independently of the
+	// recent ordinary tool window. Older receipts stay available by paging.
+	var receipts []map[string]any
+	receiptCount, issueCount := 0, 0
+	for i := len(m.Tools) - 1; i >= 0; i-- {
+		tool := m.Tools[i]
+		if channels.IsChannelInputTool(tool) {
+			receiptCount++
+			if len(receipts) < mobileReceiptLimit {
+				if row, ok := mobileToolRow(tool); ok {
+					receipts = append(receipts, row)
+				}
+			}
+		} else if status := strings.ToLower(strings.TrimSpace(tool.Status)); status == "failed" || status == "error" {
+			issueCount++
+		}
+	}
+	if receiptCount > 0 {
+		for i, j := 0, len(receipts)-1; i < j; i, j = i+1, j-1 {
+			receipts[i], receipts[j] = receipts[j], receipts[i]
+		}
+		fields["input_receipt_count"] = receiptCount
+		if len(receipts) > 0 {
+			fields["input_receipts"] = receipts
+		}
+	}
+	if issueCount > 0 {
+		fields["tool_issue_count"] = issueCount
+	}
 	// A completed turn only needs a small recent tool window on the
 	// timeline. The full audited history remains available through tools paging.
 	window := mobileMaxTools
@@ -489,7 +525,7 @@ func projectPage(msgs []channels.Message, older, newer, forward, compact bool, m
 			}
 			// Drop optional previews before splitting text. Text-free image rows
 			// must still be usable with a small requested budget.
-			for _, key := range []string{"images", "context", "tools", "mentions"} {
+			for _, key := range []string{"images", "context", "tools", "mentions", "progress_text", "input_receipts"} {
 				if len(row) <= budget {
 					break
 				}

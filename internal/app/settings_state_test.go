@@ -13,8 +13,20 @@ import (
 )
 
 func TestSettingsPagesAreDistinctPages(t *testing.T) {
-	if len(settingsPages) != 10 {
-		t.Fatalf("pages = %d, want 10", len(settingsPages))
+	if len(settingsPages) != 17 {
+		t.Fatalf("pages = %d, want 17", len(settingsPages))
+	}
+	grouped := map[string]bool{}
+	for _, group := range settingsNavigationGroups() {
+		for _, key := range group.keys {
+			if grouped[key] {
+				t.Fatalf("duplicate navigation key %q", key)
+			}
+			grouped[key] = true
+		}
+	}
+	if len(grouped) != len(settingsPages) {
+		t.Fatalf("navigation groups missing pages: %v", grouped)
 	}
 	keys := map[string]bool{}
 	titles := map[string]bool{}

@@ -29,69 +29,55 @@ func (a *App) settingsGeneralPage(writeErr *string) {
 		t("外观、语言、启动行为、网络代理与软件更新", "Appearance, language, startup behavior, network proxy and software updates"), nil)
 
 	a.settingsSectionHead(t("外观", "Appearance"), nil)
-	a.settingsCard(func() {
-		current := settingsString(a.settingsValues, "appearance")
-		if current == "" {
-			current = "system"
+	current := settingsString(a.settingsValues, "appearance")
+	if current == "" {
+		current = "system"
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		a.settingsAppearanceCard(t("浅色", "Light"), "light", current, writeErr)
+		a.settingsAppearanceCard(t("深色", "Dark"), "dark", current, writeErr)
+		a.settingsAppearanceCard(t("跟随系统", "System"), "system", current, writeErr)
+	})
+	ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true), s.PaddingStart(2)).Children(func() {
+		ui.Text(t("亮 / 暗色会同时切换窗口、三栏与终端配色。", "Light and dark switch the window, the three columns and the terminal palette together.")).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.Grow(1), s.MaxLines(2))
+		a.settingsKbd("⇧")
+		a.settingsKbd("⌘")
+		a.settingsKbd("D")
+	})
+	preview := ui.NewSignal(false)
+	a.settingsSection(t("启动与工作区", "Startup & workspace"), "", func() {
+		start := settingsString(a.settingsValues, "ui", "startupMode")
+		if start == "" {
+			start = "crew"
 		}
-		ui.Column().Style(s.Padding(12), s.Gap(10)).Children(func() {
-			ui.Row().Style(s.Gap(10)).Children(func() {
-				a.settingsAppearanceCard(t("跟随系统", "System"), "system", current, writeErr)
-				a.settingsAppearanceCard(t("浅色", "Light"), "light", current, writeErr)
-				a.settingsAppearanceCard(t("深色", "Dark"), "dark", current, writeErr)
-			})
-			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(t("亮 / 暗色会同时切换窗口、三栏与终端配色。任何时候都能用",
-					"Light and dark switch the window, the three columns and the terminal palette together. At any time press")).
-					Style(s.FontSize(11.5), s.TextColor(p.Muted), s.Grow(1), s.MaxLines(2))
-				a.settingsKbd("⇧")
-				a.settingsKbd("⌘")
-				a.settingsKbd("D")
-				ui.Text(t("一键切换", "to switch")).Style(s.FontSize(11.5), s.TextColor(p.Muted))
-			})
-			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
-			a.settingsChannelIcons(writeErr)
-			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
-			a.settingsTrayIcons(writeErr)
-			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
-			a.settingsChannelFooterStyle(writeErr)
+		a.settingsSelectField(t("默认工作区", "Default Workspace"), []string{"ui", "startupMode"}, []settingsChoice{
+			{t("Crew · 消息", "Crew · Messages"), "crew"}, {t("Studio · 工作台", "Studio · Workbench"), "studio"}, {"Studio · Git", "git"}, {t("恢复上次位置", "Restore Last Workspace"), "last"},
+		}, start, settingsKeepValue, writeErr)
+		a.settingsToggle(t("启动时展开资源管理器", "Expand Explorer at Launch"), t("默认收起文件树，仅显示已打开的文件", "Keep the tree collapsed by default, showing open files only"), []string{"ui", "explorerExpanded"}, false, writeErr)
+		behaviors := []settingsChoice{{t("恢复上次项目", "Restore Last Project"), "restoreLastProject"}, {t("显示欢迎页", "Show Welcome Page"), "showWelcome"}}
+		a.settingsSelectField(t("启动行为", "Launch Behavior"), []string{"launchBehavior"}, behaviors, settingsString(a.settingsValues, "launchBehavior"), settingsKeepValue, writeErr)
+		a.settingsRow(t("启动页", "Splash screen"), t("预览当前主题的品牌动画，不重新启动后台服务。", "Preview the current theme's brand animation without restarting the service."), func() { a.settingsSmallButton(t("预览", "Preview"), "plain").OnClick(func() { preview.Set(true) }) })
+	})
+	panelDialog(preview, func(panel ui.Element) {
+		panelForm(440).Children(func() {
+			a.desktopDialogHeader(t("启动页预览", "Splash preview"), t("关闭", "Close"), func() { preview.Set(false) })
+			ui.Box().Style(s.Width(s.Fill), s.Height(dialogHeight(330, dialogInsets+42)), s.Radius(9), s.Overflow(s.Clip)).Children(func() { brandSplashViewFor(p) })
 		})
 	})
-
-	a.settingsSection(t("基础行为", "Basics"), "", func() {
+	a.settingsSection(t("使用习惯", "Preferences"), "", func() {
 		a.settingsRow(t("我的头像", "My avatar"), t("显示在所有群聊中自己发送的消息旁。", "Shown next to your messages in all group chats."), func() { a.personalAvatar(true) })
-		languages := []settingsChoice{
-			{t("跟随系统", "Follow System"), ""},
-			{t("简体中文", "Simplified Chinese"), "zh-Hans"},
-			{"English", "en"},
-		}
+		a.settingsToggle(t("退出前确认", "Confirm Before Quitting"), t("有会话在运行时，退出前说明会怎样并询问一次", "While sessions are running, say what quitting does before leaving"), []string{"quit", "asks"}, true, writeErr)
+		languages := []settingsChoice{{t("跟随系统", "Follow System"), ""}, {t("简体中文", "Simplified Chinese"), "zh-Hans"}, {"English", "en"}}
 		a.settingsRow(t("语言", "Language"), t("界面显示语言，默认跟随系统", "Interface language; follows the system by default"), func() {
 			a.settingsValueMenu(settingsString(a.settingsValues, "language"), languages, func(value string) {
 				var stored any = value
 				if value == "" {
-					stored = nil // an absent key follows the system; "" is not a language
+					stored = nil
 				}
 				a.settingsWrite(settingsPatch([]string{"language"}, stored), writeErr)
 			})
 		})
-		behaviors := []settingsChoice{
-			{t("恢复上次项目", "Restore Last Project"), "restoreLastProject"},
-			{t("显示欢迎页", "Show Welcome Page"), "showWelcome"},
-		}
-		a.settingsSelectField(t("启动行为", "Launch Behavior"), []string{"launchBehavior"}, behaviors,
-			settingsString(a.settingsValues, "launchBehavior"), settingsKeepValue, writeErr)
-
-		// Only the agents the Agents page enables can be the default; a stored
-		// choice that was since disabled stays visible via settingsKeepValue.
-		agents := agentDefaultChoices(a.settingsValues)
-		a.settingsSelectField(t("默认 Agent", "Default Agent"), []string{"defaultSessionAgent"}, agents,
-			settingsString(a.settingsValues, "defaultSessionAgent"), settingsKeepValue, writeErr)
-		a.settingsToggle(t("退出前确认", "Confirm Before Quitting"),
-			t("有会话在运行时，退出前说明会怎样并询问一次", "While sessions are running, say what quitting does before leaving"),
-			[]string{"quit", "asks"}, true, writeErr)
 	})
-
 	a.settingsSection(t("软件更新", "Software Updates"), "", func() {
 		source := settingsString(a.settingsValues, "updates", "source")
 		if source == "" {
@@ -181,9 +167,8 @@ func (a *App) settingsTerminalPage(writeErr *string) {
 	p := a.settingsPalette()
 	a.settingsPageHeader(t("终端", "Terminal"),
 		t("终端面板的 Shell、主题、字体与滚动选项", "Shell, theme, font and scrollback for the terminal panel"), nil)
-	a.settingsTerminalPreview()
 
-	a.settingsSection(t("Shell", "Shell"), "", func() {
+	a.settingsSection(t("终端行为", "Terminal behavior"), "", func() {
 		shells := []settingsChoice{{t("系统默认", "System Default"), ""}}
 		for _, shell := range (launch.Catalog{Machine: launch.Machine{}}).Installed() {
 			shells = append(shells, settingsChoice{shell.Name, shell.Path})
@@ -199,21 +184,7 @@ func (a *App) settingsTerminalPage(writeErr *string) {
 					a.settingsWrite(settingsPatch([]string{"terminal", "shell"}, stored), writeErr)
 				})
 			})
-	})
 
-	a.settingsSectionHead(t("终端主题", "Terminal Theme"), nil)
-	a.settingsCard(func() {
-		ui.Column().Style(s.Padding(12), s.Gap(12)).Children(func() {
-			a.settingsThemeCards(t("浅色", "Light"), false, []string{"terminal", "themes", "light"}, writeErr)
-			a.settingsThemeCards(t("深色", "Dark"), true, []string{"terminal", "themes", "dark"}, writeErr)
-			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
-			ui.Text(t("终端默认跟随窗口外观，因此亮色窗口里不会出现黑底终端。",
-				"The terminal follows the window's appearance by default, so a light window never opens a black terminal.")).
-				Style(s.FontSize(11.5), s.TextColor(p.Muted))
-		})
-	})
-
-	a.settingsSection(t("字体与滚动", "Font & Scroll"), "", func() {
 		a.settingsFontRow([]string{"terminal", "fontName"}, writeErr)
 		a.settingsStepper(t("字号", "Font Size"), "", []string{"terminal", "fontSize"},
 			13, 9, 24, 1, 1, "%g px", writeErr)
@@ -227,6 +198,20 @@ func (a *App) settingsTerminalPage(writeErr *string) {
 		a.settingsIntStepper(t("滚动回看", "Scrollback"), t("保留的历史行数", "History lines kept"), []string{"terminal", "scrollbackLines"},
 			10000, 1000, 100000, 1000, t(" 行", " lines"), writeErr)
 	})
+	a.settingsSectionHead(t("终端主题", "Terminal Theme"), nil)
+	a.settingsCard(func() {
+		ui.Column().Style(s.Padding(12), s.Gap(12)).Children(func() {
+			a.settingsThemeCards(t("浅色", "Light"), false, []string{"terminal", "themes", "light"}, writeErr)
+			a.settingsThemeCards(t("深色", "Dark"), true, []string{"terminal", "themes", "dark"}, writeErr)
+			ui.Box().Style(s.Height(1), s.Background(p.Hairline))
+			ui.Text(t("终端默认跟随窗口外观，因此亮色窗口里不会出现黑底终端。",
+				"The terminal follows the window's appearance by default, so a light window never opens a black terminal.")).
+				Style(s.FontSize(11.5), s.TextColor(p.Muted))
+		})
+	})
+
+	a.settingsTerminalPreview()
+
 	a.settingsFooter(t("支持字体族名（如 JetBrains Mono、SF Mono）或字体文件名；也可直接输入 PostScript 名。",
 		"Accepts a family name (JetBrains Mono, SF Mono), a font file name, or a PostScript name."))
 }
@@ -289,10 +274,11 @@ func (a *App) settingsNotificationsPage(writeErr *string) {
 	root.Children(func() {
 		a.settingsPageHeader(t("通知", "Notifications"),
 			t("会话需要你审批、提问、完成或出错时如何提醒", "How sessions alert you when they need approval, ask, finish or fail"), nil)
-		a.settingsCard(func() {
+		a.settingsSection(t("提醒方式", "Reminder methods"), "", func() {
 			a.settingsToggle(t("启用通知", "Enable Notifications"),
 				t("会话在后台需要审批、提问、完成或出错时提醒", "Alerts when a background session needs approval, asks a question, finishes, or fails"),
 				[]string{"notifications", "isEnabled"}, true, writeErr)
+			a.settingsToggle(t("免打扰", "Do not disturb"), t("暂停系统提醒、声音和程序坞提示，保留通知中心记录与审批。", "Silence system alerts, sounds and Dock requests. Keep inbox entries and approvals."), []string{"notifications", "doNotDisturb"}, false, writeErr)
 			a.settingsToggle(t("等待标签着色", "Tint Waiting Tabs"),
 				t("会话在等你审批或回答时，标签与侧栏亮起琥珀提示", "Shows an amber badge on tabs and the rail while a session waits for you"),
 				[]string{"notifications", "showsBanner"}, true, writeErr)
@@ -308,6 +294,20 @@ func (a *App) settingsNotificationsPage(writeErr *string) {
 						a.refreshSettings()
 					})
 				})
+		})
+		a.settingsSection(t("接收事件", "Notification categories"), t("关闭分类只静音提醒，仍可在通知中心查阅。", "Muted events remain in the notification center."), func() {
+			for _, opt := range []struct {
+				kind  noticeKind
+				label string
+			}{
+				{noticeInput, t("审批与追问", "Approvals and questions")}, {noticeDone, t("任务完成", "Task completion")}, {noticeFailure, t("失败与异常", "Failures and errors")}, {noticeMesh, t("组网与远端连接", "Mesh and connections")}, {noticeQuota, t("额度预警", "Usage alerts")},
+			} {
+				a.settingsToggle(opt.label, "", []string{"notifications", string(opt.kind)}, true, writeErr)
+			}
+			a.settingsIntStepper(t("额度预警阈值", "Alert threshold"), t("每台机器的各订阅达到阈值时提醒，降到阈值以下后重新计数。", "Alert once per machine and subscription until usage drops below the threshold."), []string{"notifications", "quotaThreshold"}, 80, 1, 100, 1, "%", writeErr)
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
+			a.settingsButtonImpl("bell", t("查看通知中心", "Open notification center"), "ghost", true).OnClick(func() { a.navigateSettingsPage(settingsPageIndex("inbox")) })
 		})
 		watchUI(func() string { return *testNote }, func(string) {
 			if *testNote != "" {
@@ -331,7 +331,7 @@ func (a *App) settingsAIPage(writeErr *string) {
 		a.settingsPageHeader("AI",
 			t("兼容 OpenAI 的服务端、代码补全与内置 AI 功能", "OpenAI-compatible server, code completion and built-in AI features"), nil)
 
-		a.settingsSectionHead(t("服务端配置", "Server"), nil)
+		a.settingsSectionHead(t("推理服务", "Inference service"), nil)
 		a.settingsCard(func() {
 			a.settingsTextField(t("服务器", "Server"), t("只填 base URL，请求路径由 CodeBay 拼接", "Base URL only; CodeBay appends the request path"), ai.DefaultBaseURL,
 				[]string{"ai", "baseURL"}, false, writeErr)
@@ -426,7 +426,7 @@ func (a *App) settingsAIPage(writeErr *string) {
 		a.settingsFooter(t("兼容 OpenAI 的服务端。CodeBay 向它发 chat completions：模型厂商、本地推理程序和中间的网关说的都是这一套。这里填的是 base URL——https://api.openai.com/v1、http://localhost:11434/v1——请求路径会拼在它后面。",
 			"An OpenAI-compatible server. CodeBay sends chat completions to it: model vendors, local runners and the gateways in between all speak it. The address is a base URL — https://api.openai.com/v1, http://localhost:11434/v1 — and the request path is appended to it."))
 
-		a.settingsSectionHead(t("代码补全", "Code Completion"), nil)
+		a.settingsSectionHead(t("编辑辅助", "Editing assistance"), nil)
 		a.settingsCard(func() {
 			a.settingsToggle(t("代码补全", "Code Completion"),
 				t("停顿后在光标处给建议：Tab 接受，Esc 忽略；Ctrl+反斜杠随时请求",
@@ -483,6 +483,12 @@ func (a *App) settingsAgentsPage(writeErr *string) {
 	})
 	root.Children(func() {
 		a.settingsPackageMirrorCard(writeErr)
+		a.settingsSectionHead("Agents", nil)
+		a.settingsCard(func() {
+			values := a.editAgentValues()
+			a.settingsSelectField(t("默认 Agent", "Default Agent"), []string{"defaultSessionAgent"},
+				agentDefaultChoices(values), settingsString(values, "defaultSessionAgent"), settingsKeepValue, writeErr)
+		})
 		a.settingsAgentFilters()
 		watchUI(func() string {
 			var b strings.Builder
@@ -541,7 +547,7 @@ func (a *App) settingsAgentFilters() {
 	ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 		panelSearchRow(p, func() {
 			ui.TextInputBase(bindUI(&a.agentQuery)).Placeholder(t("搜索 Agent…", "Search agents…")).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0))
-		}).Style(s.Width(300))
+		}).Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(300))
 		ui.Spacer()
 		watchUI(func() string { return a.agentFilter }, func(string) {
 			a.settingsSegmented([]settingsChoice{
@@ -605,7 +611,7 @@ func (a *App) settingsAgentRow(kind launch.Kind, installs map[string]string, wri
 			a.agentMarkChip(string(kind), 26)
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(name).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.SingleLine(true))
+					ui.Text(name).Style(s.FontSize(13), s.FontWeight(550), s.TextColor(p.Ink), s.SingleLine(true))
 					if settingsString(a.editAgentValues(), "defaultSessionAgent") == string(kind) {
 						a.settingsPill(t("默认", "Default"), "accent")
 					}
@@ -662,7 +668,7 @@ func (a *App) settingsProjectsPage(writeErr *string) {
 	a.settingsPageHeader(t("项目", "Projects"),
 		t("工作区扫描、忽略规则与远程 SSH 连接", "Workspace scanning, ignore rules and remote SSH"), nil)
 
-	a.settingsSection(t("工作区扫描", "Workspace Scanning"), "", func() {
+	a.settingsSection(t("仓库发现", "Repository discovery"), "", func() {
 		a.settingsToggle(t("自动扫描会话", "Scan Sessions Automatically"), "", []string{"autoScan"}, true, writeErr)
 		a.settingsToggle(t("自动索引新项目", "Index New Projects Automatically"), "", []string{"autoScanDefaultDirectoryForNewProjects"}, true, writeErr)
 		value := settingsString(a.settingsValues, "defaultProjectDirectory")
@@ -688,7 +694,7 @@ func (a *App) settingsProjectsPage(writeErr *string) {
 			protocol.MinRepoScanDepth, protocol.MaxRepoScanDepth, 1, t(" 层", " levels"), writeErr)
 	})
 
-	a.settingsSection(t("远程 SSH", "Remote SSH"), "", func() {
+	a.settingsSection(t("远程连接", "Remote connections"), "", func() {
 		a.settingsIntStepper(t("连接超时", "Connect Timeout"), "",
 			[]string{"remote", "connectTimeoutSeconds"}, defaultRemoteConnectSeconds,
 			remoteConnectMin, remoteConnectMax, 15, t(" 秒", "s"), writeErr)
@@ -699,6 +705,11 @@ func (a *App) settingsProjectsPage(writeErr *string) {
 		}
 		a.settingsSelectField(t("主机密钥", "Host Key"), []string{"remote", "hostKeyPolicy"}, hostKeys,
 			a.sshHostKeyPolicy(), settingsKeepValue, writeErr)
+	})
+	a.settingsSection(t("工作空间组网", "Workspace Mesh"), "", func() {
+		a.settingsRow(t("Mesh 组网", "Mesh network"), t("查看节点拓扑、同步状态与成员管理", "View node topology, sync state and membership"), func() {
+			a.settingsSmallButton(t("打开组网", "Open mesh"), "plain").OnClick(func() { a.openSettingsPage("mesh") })
+		})
 	})
 	ui.Text(t("主机名可用 ~/.ssh/config 里的 Host 别名。", "Host names may be aliases from ~/.ssh/config.")).
 		Style(s.FontSize(11.5), s.TextColor(p.Faint), s.PaddingStart(2))
@@ -911,11 +922,6 @@ func (a *App) settingsAgentDetailPage(writeErr *string) {
 			a.settingsBackButton("Agents", func() { a.agentDetail = "" })
 			ui.Text("/").Style(s.FontSize(12), s.TextColor(p.Faint))
 			ui.Text(name).Style(s.FontSize(12), s.TextColor(p.Muted))
-			values := a.editAgentValues()
-			if agentEnabledIn(values, string(kind)) && settingsString(values, "defaultSessionAgent") != string(kind) {
-				ui.Spacer()
-				a.settingsSmallButton(t("设为默认", "Set as default"), "plain").OnClick(func() { a.settingsWrite(map[string]any{"defaultSessionAgent": string(kind)}, writeErr) })
-			}
 		})
 
 		a.settingsCard(func() {

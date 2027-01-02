@@ -52,14 +52,10 @@ func (a *App) wbConfirmModal() {
 	p := a.palette
 	modalUI(&confirm.open, func() {
 		panelForm(440).Children(func() {
-			color := p.Ink
-			if confirm.danger {
-				color = p.Red
-			}
-			ui.Text(confirm.title).Style(panelTitle(color))
+			a.desktopDialogHeader(confirm.title, t("关闭", "Close"), func() { confirm.open = false; st.confirm = nil })
 			ui.Text(confirm.body).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(6))
 			panelActions().Children(func() {
-				ui.Button(t("取消", "Cancel")).OnClick(func() {
+				dialogSecondaryButton(p, t("取消", "Cancel")).OnClick(func() {
 					confirm.open = false
 					st.confirm = nil
 				})
@@ -67,7 +63,7 @@ func (a *App) wbConfirmModal() {
 				if confirm.danger {
 					button = dangerButton(confirm.action)
 				} else {
-					button = panelPrimaryButton(confirm.action)
+					button = dialogPrimaryButton(confirm.action)
 				}
 				button.Disabled(st.busy).OnClick(func() {
 					confirm.open = false

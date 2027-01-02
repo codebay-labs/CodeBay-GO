@@ -208,3 +208,23 @@ func (a *App) tintButton(icon, label string, color s.Color, disabled bool, run f
 //
 //go:embed assets/menubaricon@2x.png
 var menuBarIconPNG []byte
+
+// studioFileGlyph keeps the sidebar and Git list in the same line icon family.
+func (a *App) studioFileGlyph(path string, isDir, opened bool, size float32) {
+	icon := "file-outline"
+	ink := a.palette.Muted
+	if isDir {
+		icon = "folder"
+		if opened {
+			icon = "folder-open"
+		}
+	} else {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".java", ".rs", ".c", ".cpp", ".h", ".html", ".css", ".vue", ".json", ".sh", ".sql", ".dart", ".kt", ".swift":
+			icon = "file-code"
+		case ".md", ".txt", ".csv", ".yaml", ".yml", ".toml", ".mod", ".sum":
+			icon = "file-text"
+		}
+	}
+	ui.Icon(Chrome(icon)).Style(s.Width(size), s.Height(size), s.TextColor(ink), s.NoShrink(true))
+}

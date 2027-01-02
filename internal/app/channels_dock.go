@@ -6,12 +6,11 @@ import (
 	"strings"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-
 	"github.com/codebay-labs/codebay-go/internal/acpservice"
 	"github.com/codebay-labs/codebay-go/internal/channels"
 	"github.com/codebay-labs/codebay-go/internal/launch"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func (a *App) channelDockPalette() Palette {
@@ -26,6 +25,7 @@ type channelDockState struct {
 	demo              *deliverableDemo
 	topicID, memberID string
 	workOpen          bool
+	workErr           string
 	workTab           int
 	workScroll        [3]*ui.ScrollState
 	workRelationsAll  bool
@@ -56,6 +56,7 @@ func (a *App) channelsDock() {
 	a.ensureChannelsLoaded()
 	st := a.channels
 	type dockShellKey struct {
+		activity      bool
 		deliverables  bool
 		knowledge     bool
 		channelID     string
@@ -104,6 +105,7 @@ func (a *App) channelsDock() {
 				d.deliverables = nil
 			}
 			return dockShellKey{
+				activity:      d.workOpen,
 				deliverables:  d.deliverables != nil && d.deliverables.selected,
 				knowledge:     !ch.IsDM() && d.knowledgeOpen && d.knowledgeView != nil && d.knowledgeView.channelID == ch.ID,
 				channelID:     ch.ID,
@@ -121,6 +123,10 @@ func (a *App) channelsDock() {
 					a.channelThreadDrawer(ch, threadTop)
 					return
 				}
+			}
+			if ok && sk.activity {
+				a.channelActivityDock(top)
+				return
 			}
 			if ok && ch.IsDM() {
 				a.channelDMDock(ch, top)
@@ -174,14 +180,15 @@ func (a *App) channelsDock() {
 
 func (a *App) channelDockMainHeader(ch channels.Channel) {
 	p := a.channelDockPalette()
-	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
-		titleSize := float32(14)
-		if a.resolvedDockWidth() < 300 {
-			titleSize = workspaceTitleFont
+	title := t("群聊详情", "Group details")
+	if _, top, ok := a.activeTopic(); ok {
+		if main, has := ch.MainTopic(); !has || main.ID != top.ID {
+			title = t("话题详情", "Topic details")
 		}
-		ui.Text("# "+ch.Name).Style(s.FontSize(titleSize), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ch.Name + "\n" + t("所属项目：", "Project: ") + ch.ProjectKey)
-		a.channelDockPlus(t("新建话题", "New topic"), t("新话题", "New"), func() { a.startNewTopicDraft(ch.ID) })
-		a.dockCloseButton()
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Height(lightsRowHeight), s.Padding(0, 14), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
+		ui.Text(title).Style(s.FontSize(15), s.FontWeight(550), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Label("# " + ch.Name).Tooltip(ch.Name)
+		a.desktopTopButton("x", t("收起右栏", "Collapse the dock"), false, func() { a.dockCollapsed = true })
 	})
 }
 
@@ -194,7 +201,15 @@ func (a *App) channelsDockMainSections() {
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		// Keep the roster menu mounted while background updates refresh adjacent controls.
-		ui.DynamicOn(a.channelUIRev.Get, func(uint64) { a.channelDockTopic(ch, top) })
+		ui.DynamicOn(a.channelUIRev.Get, func(uint64) {
+			a.channelDockTopic(ch, top)
+			if main, has := ch.MainTopic(); has && main.ID == top.ID {
+				ui.Row().Style(s.Height(30), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Text(t("话题", "Topics")).Style(s.FontSize(12), s.TextColor(p.Muted), s.Grow(1))
+					a.channelDockPlus(t("新建话题", "New topic"), t("新话题", "New"), func() { a.startNewTopicDraft(ch.ID) })
+				})
+			}
+		})
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Text(t("群聊成员", "Members")).Style(panelSection(p.Ink), s.SingleLine(true))
@@ -230,32 +245,26 @@ func (a *App) channelsDockMainSections() {
 // Four direct shortcuts mirror the existing four settings pages; no extra navigation.
 func (a *App) channelDockSettingsGrid(ch channels.Channel) {
 	p := a.channelDockPalette()
-	fs := a.feishuChannelSummary(ch.ID)
-	if fs == "" {
-		fs = t("规则与同步", "Rules & sync")
-	}
-	tiles := []struct{ icon, label, detail string }{
-		{"settings-2", t("基础与协作", "General"), channelModeLabel(ch.Collaboration.Mode)},
-		{"workflow", t("任务分派", "Task routing"), fmt.Sprintf(t("%d 类任务", "%d routes"), len(ch.Collaboration.EffectiveRoutes()))},
-		{"panels", t("共享与行为", "Sharing & behavior"), t("共享权限", "Sharing controls")},
-		{"shield-check", t("飞书与规则", "Feishu & rules"), fs},
-	}
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Text(t("群聊设置", "Group settings")).Style(panelSection(p.Ink), s.SingleLine(true))
-		ui.Box().Style(s.Width(s.Fill), s.Columns(styleRepeatOrSingle(2)), s.Gap(6)).Children(func() {
-			for i, item := range tiles {
-				idx := i
-				tile := ui.Row().Key(fmt.Sprintf("group-settings-tile:%d", idx)).Label(item.label).Tooltip(item.label).Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(7, 8), s.Height(48), s.Align(s.Center), s.Gap(6), s.Radius(8), s.Background(p.DrawerWell), s.Hover(s.Background(p.Hover)))
-				tile.Children(func() {
-					ui.Icon(Chrome(item.icon)).Style(s.Width(16), s.Height(16), s.TextColor(p.Muted), s.NoShrink(true))
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(item.label).Style(s.Width(s.Fill), s.FontSize(11.5), s.FontWeight(600), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…"))
-						ui.Text(item.detail).Style(s.Width(s.Fill), s.FontSize(10.5), s.TextColor(p.Muted), s.SingleLine(true), s.Ellipsis("…"))
-					})
-				})
-				tile.OnClick(func() { a.openEditChannelModalTab(ch, idx) })
-			}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+		settings := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(34), s.Padding(0, 5), s.Gap(8), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(p.Hover))).Label(t("群聊设置", "Group settings"))
+		settings.Children(func() {
+			ui.Icon(Chrome("gear")).Style(s.Width(16), s.Height(16), s.TextColor(p.Muted))
+			ui.Text(t("群聊设置", "Group settings")).Style(s.FontSize(13), s.TextColor(p.Ink), s.Grow(1))
+			ui.Icon(Chrome("chevron-right")).Style(s.Width(13), s.Height(13), s.TextColor(p.Faint))
 		})
+		settings.OnClick(func() { a.openEditChannelModal(ch) })
+		for _, act := range []desktopAction{
+			{icon: "clock", label: t("本群定时任务", "Scheduled tasks"), run: func() { a.openCronDashboard(ch.ID) }},
+		} {
+			act := act
+			btn := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(34), s.Padding(0, 5), s.Gap(8), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(p.Hover))).Label(act.label)
+			btn.Children(func() {
+				ui.Icon(Chrome(act.icon)).Style(s.Width(16), s.Height(16), s.TextColor(p.Muted))
+				ui.Text(act.label).Style(s.FontSize(13), s.TextColor(p.Ink), s.Grow(1))
+				ui.Icon(Chrome("chevron-right")).Style(s.Width(13), s.Height(13), s.TextColor(p.Faint))
+			})
+			btn.OnClick(act.run)
+		}
 	})
 }
 
@@ -349,7 +358,7 @@ func (a *App) channelsDockContent() {
 	if !detail {
 		st.memberID = ""
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Height(topBarHeight), s.Padding(0, 10), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(lightsRowHeight), s.Padding(0, 14), s.Align(s.Center), s.Gap(6)).DragWindow().Children(func() {
 		switch {
 		case !ok:
 			ui.Text(t("群聊详情", "Group details")).Style(panelSection(p.Ink), s.Grow(1))
@@ -365,7 +374,7 @@ func (a *App) channelsDockContent() {
 			ui.Text("# "+ch.Name).Style(s.FontSize(titleSize), s.FontWeight(s.Bold), s.TextColor(p.Ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ch.Name + "\n" + t("所属项目：", "Project: ") + ch.ProjectKey)
 			a.channelDockPlus(t("新建话题", "New topic"), t("新话题", "New"), func() { a.startNewTopicDraft(ch.ID) })
 		}
-		a.dockCloseButton()
+		a.desktopTopButton("x", t("收起右栏", "Collapse the dock"), false, func() { a.dockCollapsed = true })
 	})
 	if !ok {
 		ui.Text(t("选择或创建一个群聊后，在这里管理话题与共享成员。", "Select or create a group to manage topics and shared members.")).Style(s.FontSize(actionFont), s.TextColor(p.Muted), s.Padding(8, 14))
@@ -386,17 +395,17 @@ func (a *App) channelsDockContent() {
 
 func (a *App) channelDockActionButton(key, icon, label string, color s.Color, emphasized bool, run func()) {
 	p := a.channelDockPalette()
-	btn := ui.ButtonBase().Key(key).Style(s.Height(toolButtonSize), s.Width(0), s.Grow(1), s.MinWidth(0), s.Padding(0, 3), s.Radius(agentChipRadius), s.Justify(s.Center), s.Align(s.Center)).Label(label).Tooltip(label)
+	btn := ui.ButtonBase().Key(key).Style(s.Height(28), s.Width(0), s.Grow(1), s.MinWidth(0), s.Padding(0, 4), s.Radius(6), s.Justify(s.Center), s.Align(s.Center)).Label(label).Tooltip(label)
 	textColor := p.Ink
 	if emphasized {
 		textColor = color
-		btn.Style(s.Background(hexaAlpha(color, 0.08)), s.BorderWidth(1), s.BorderColor(hexaAlpha(color, 0.20)))
-		btn.Style(s.Hover(s.Background(hexaAlpha(color, 0.21)), s.BorderWidth(1), s.BorderColor(hexaAlpha(color, 0.52))))
+		btn.Style(s.Background(hexaAlpha(color, 0.07)))
+		btn.Style(s.Hover(s.Background(hexaAlpha(color, 0.15))))
 	} else if color == p.Red {
 		textColor = p.dangerInk()
 		btn.Style(panelDangerStyle(p))
 	} else {
-		btn.Style(panelPlainStyle(p))
+		btn.Style(s.Background(s.Transparent), s.Hover(s.Background(p.Hover)))
 	}
 	btn.Children(func() {
 		ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
@@ -438,7 +447,7 @@ func (a *App) channelDockPlus(label, caption string, run func()) {
 
 func (a *App) channelDockTopic(ch channels.Channel, top channels.Topic) {
 	p := a.channelDockPalette()
-	panelCard(ui.Column().Key("ch-dock-topic:"+top.ID), p).Style(s.Width(s.Fill), s.Gap(8), s.Padding(12, 10, 6, 10)).Children(func() {
+	ui.Column().Key("ch-dock-topic:"+top.ID).Style(s.Width(s.Fill), s.Gap(9), s.Padding(6, 0, 8, 0)).Children(func() {
 		if isDraftTopicID(top.ID) {
 			ui.Text(t("新话题", "New topic")).Style(s.FontSize(sectionTitleFont), s.FontWeight(s.Bold), s.TextColor(p.Ink))
 			ui.Text(t("首条回复后自动生成标题和分类。", "The first reply sets the title and category.")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
@@ -453,9 +462,9 @@ func (a *App) channelDockTopic(ch channels.Channel, top channels.Topic) {
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			label, _ := topicKindMeta(top.Kind, p)
-			kind := ui.Row().Style(s.Height(23), s.Align(s.Center), s.Gap(4), s.Padding(0, 7), s.Radius(6), s.Background(p.SelectedRow)).Label(t("话题分类", "Topic category"))
+			kind := ui.Row().Style(s.Height(23), s.Align(s.Center), s.Gap(4), s.Padding(0, 7), s.Radius(6), s.Hover(s.Background(p.Hover))).Label(t("话题分类", "Topic category"))
 			kind.Children(func() {
-				ui.Text(label).Style(s.FontSize(metaFont), s.FontWeight(500), s.TextColor(p.Brand))
+				ui.Text(label).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(p.Ink))
 				ui.Icon(Chrome("chevron-down")).Style(s.Width(11), s.Height(11), s.TextColor(p.Brand))
 			})
 			kind.PopoverMenuButton(func(menu *ui.Menu) {
@@ -480,7 +489,7 @@ func (a *App) channelDockTopic(ch channels.Channel, top channels.Topic) {
 			ui.Text(status).Style(s.FontSize(metaFont), s.TextColor(p.Muted), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 			a.headerButton("edit-topic", t("编辑当前话题", "Edit topic"), false, func() { a.openEditTopicModal(top) })
 		})
-		titleEl := ui.Text(top.Title).Style(s.Width(s.Fill), panelTitle(p.Ink), s.MaxLines(2)).Tooltip(top.Title)
+		titleEl := ui.Text(top.Title).Style(s.Width(s.Fill), s.FontSize(14), s.FontWeight(550), s.TextColor(p.Ink), s.MaxLines(2)).Tooltip(top.Title)
 		titleEl.ContextMenu(func(m *ui.Menu) {
 			m.Item(t("编辑话题", "Edit topic")).OnClick(func() {
 				a.openEditTopicModal(top)
@@ -538,7 +547,7 @@ func (a *App) channelLeadSwitcher(ch channels.Channel) {
 				leadInk = p.Muted
 			}
 		}
-		btn := ui.Row().Style(s.Height(toolButtonSize), s.MinWidth(0), s.MaxWidth(s.Percent(65)), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Radius(6), s.Hover(s.Background(p.Raised))).Label(t("切换主理人", "Change lead")).Tooltip(label)
+		btn := ui.Row().Style(s.Height(toolButtonSize), s.MinWidth(0), s.MaxWidth(s.Percent(65)), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Radius(6), s.Hover(s.Background(p.Raised))).Label(t("切换主理人", "Change lead")).Tooltip(label + " · " + t("仅沟通、分配任务与汇报进度，不执行具体任务", "Coordinates and reports; does not execute tasks"))
 		btn.Children(func() {
 			ui.Text(label).Style(s.FontSize(13), s.TextColor(leadInk), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 			ui.Icon(Chrome("chevron-down")).Style(s.Width(12), s.Height(12), s.TextColor(p.Muted), s.NoShrink(true))
@@ -586,15 +595,18 @@ func channelMemberEngine(m channels.Member) string {
 
 // Member details and the editor retain the engine artwork used in chat.
 func (a *App) memberAgentAvatar(avatar, kind string, size float32, enabled bool) {
-	if a.drawMemberPortrait(avatar, size) {
-		return
+	if avatar == "" {
+		avatar = fmt.Sprintf("portrait:%d", 1+feishuStableHash(kind)%16)
 	}
-	p := a.palette
-	tile := ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size*0.28), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Background(p.Raised), s.BorderWidth(1), s.BorderColor(p.Hairline))
+	box := ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
 	if !enabled {
-		tile.Style(ui.LiveOpacity(0.52))
+		box.Style(ui.LiveOpacity(.52))
 	}
-	tile.Children(func() { AgentMark(kind, size*0.62, p.Ink) })
+	box.Children(func() {
+		if !a.drawMemberPortraitCircle(avatar, size) {
+			a.drawMemberPortraitCircle(defaultChannelAvatar, size)
+		}
+	})
 }
 
 // Read one snapshot without opening a connection during rendering.
@@ -997,7 +1009,7 @@ func (a *App) channelMemberRow(ch channels.Channel, top channels.Topic, m channe
 	status, dot := sv.PrimaryLabel, sv.PrimaryColor
 	sub := channelMemberHost(m) + " · " + channelMemberEngine(m)
 	host := strings.TrimSpace(m.Remote)
-	row := ui.Row().Key("ch-member:"+m.ID).Style(s.Width(s.Fill), s.Padding(6, 3), s.Gap(9), s.Align(s.Center), s.Radius(8))
+	row := ui.Row().Key("ch-member:"+m.ID).Style(s.Width(s.Fill), s.Padding(5, 3), s.Gap(8), s.Align(s.Center), s.Radius(6))
 	if detail {
 		sub = "@" + m.Handle
 		if sv.Queued > 0 && m.Enabled {
@@ -1026,9 +1038,9 @@ func (a *App) channelMemberRow(ch channels.Channel, top channels.Topic, m channe
 	}
 	row.Children(func() {
 		if detail {
-			a.memberAgentAvatar(m.Avatar, m.AgentKind, 46, m.Enabled)
-		} else if !a.drawMemberPortrait(m.Avatar, 32) {
-			a.channelRosterAvatar(m.AgentKind)
+			a.memberAgentAvatar(desktopMemberPortraitKey(m), m.AgentKind, 46, m.Enabled)
+		} else {
+			a.memberAgentAvatar(desktopMemberPortraitKey(m), m.AgentKind, 30, m.Enabled)
 		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Width(s.Fill), s.Gap(6)).Children(func() {
@@ -1342,7 +1354,9 @@ func (a *App) channelMemberDetails(ch channels.Channel, top channels.Topic, m ch
 		})
 	}
 	role := strings.TrimSpace(m.Role)
-	if role == "" {
+	if ch.IsCoordinator(m) {
+		role = t("主理人 · 沟通、分派与进度汇报", "Coordinator · communication, dispatch and progress")
+	} else if role == "" {
 		role = m.RoleLabel()
 	}
 	if role != "" {
@@ -1466,9 +1480,9 @@ func (a *App) channelKnowledgeSection(ch channels.Channel) {
 	if v == nil {
 		return
 	}
-	ui.Column().Key("ch-knowledge-sec").Style(s.Width(s.Fill), s.Gap(8), s.Padding(6, 8), s.Radius(8), s.Background(p.DrawerWell)).Children(func() {
+	ui.Column().Key("ch-knowledge-sec").Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
 		ui.Text(t("可复用成果 · 自动沉淀", "Reusable results · automatic")).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(p.Ink))
-		ui.Text(t("阶段完成后自动归集结论与已共享 Demo；可在本群其他话题引用固定版本。", "Completed stages and shared demos are collected automatically and can be reused across topics in this group.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(3))
+		ui.Text(t("跨话题复用已完成的结论和文件。", "Reuse completed results and files across topics.")).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.Width(s.Fill), s.MaxLines(2))
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 			ui.TextInput(bindUI(&v.query)).Placeholder(t("搜索知识库…", "Search knowledge…")).Style(s.Grow(1), s.MinWidth(0), s.Height(26), s.FontSize(11))
 			a.workGhostAction("knowledge-search", "search", t("搜索", "Search"), "", false, func() { v.limit = 30; a.loadKnowledgeView(v) })
@@ -1527,33 +1541,35 @@ var knowledgeArtifactMachineRef = regexp.MustCompile(` *\(kn-auto-artifact-[a-f0
 
 func (a *App) channelKnowledgeResultCard(ch channels.Channel, v *channelKnowledgeView, item channels.KnowledgeItem) {
 	p := a.palette
-	ui.Column().Key("ch-kn:"+item.ID).Style(s.Width(s.Fill), s.Gap(5), s.Padding(8), panelCardStyle(p)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			label := item.Kind.Label()
-			if item.Automatic && item.Artifact == nil {
-				label = t("阶段结论", "Stage conclusion")
-			}
-			if item.Artifact != nil {
-				if isDeliverableHTML(channelArtifact{Name: item.Artifact.Name, Mime: item.Artifact.Mime}) {
-					label = "Demo"
-				} else {
-					label = t("文件版本", "File version")
-				}
-			}
-			a.workKindBadge(label, p.Brand)
-			if item.Pinned {
-				a.workKindBadge(t("置顶", "Pinned"), p.Muted)
-			}
-			if item.Status == channels.KnowledgeSuperseded {
-				a.workKindBadge(t("历史版本", "Older version"), p.Amber)
-			}
-		})
+	ui.Column().Key("ch-kn:"+item.ID).Style(s.Width(s.Fill), s.Gap(5), s.Padding(7, 3), s.Radius(6)).Children(func() {
 		title := item.Title
+		icon := "knowledge-book"
+		label := item.Kind.Label()
+		if item.Automatic && item.Artifact == nil {
+			label = t("阶段结论", "Stage conclusion")
+		}
 		if item.Artifact != nil {
 			title = item.Artifact.Name
+			icon = "file-text"
+			label = t("文件", "File")
+			if isDeliverableHTML(channelArtifact{Name: item.Artifact.Name, Mime: item.Artifact.Mime}) {
+				label, icon = "Demo", "file-code"
+			}
 		}
-		if title != "" {
-			ui.Text(title).Style(s.Width(s.Fill), s.FontSize(12), s.FontWeight(600), s.TextColor(p.Ink), s.MaxLines(2), s.Ellipsis("…")).Tooltip(title)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Icon(Chrome(icon)).Style(s.Width(16), s.Height(16), s.TextColor(p.Brand), s.NoShrink(true))
+			ui.Text(title).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13), s.FontWeight(550), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(title)
+			ui.Text(label).Style(s.FontSize(11), s.TextColor(p.Muted), s.NoShrink(true))
+		})
+		if item.Pinned || item.Status == channels.KnowledgeSuperseded {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				if item.Pinned {
+					deliverableListStatus(t("置顶", "Pinned"), p.Muted)
+				}
+				if item.Status == channels.KnowledgeSuperseded {
+					deliverableListStatus(t("历史版本", "Older version"), p.Amber)
+				}
+			})
 		}
 		scope := item.SourceTopicTitle
 		if scope == "" && item.TopicID != "" {
@@ -1562,36 +1578,31 @@ func (a *App) channelKnowledgeResultCard(ch channels.Channel, v *channelKnowledg
 			}
 		}
 		if scope != "" {
-			ui.Text(t("来源话题：", "Source topic: ")+scope).Style(s.FontSize(10.5), s.TextColor(p.Muted), s.MaxLines(2))
+			ui.Text(t("来源话题：", "Source topic: ")+scope).Style(s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(2))
 		}
 		if item.Automatic && !item.SourceAvailable {
 			a.workKindBadge(t("来源消息暂不可用", "Source message unavailable"), p.Amber)
 		}
-		if item.RequestMessageID > 0 {
-			ui.Text(fmt.Sprintf(t("需求阶段 #%d", "Request stage #%d"), item.RequestMessageID)).Style(s.FontSize(10.5), s.TextColor(p.Muted))
-		}
-		if item.Content != "" && item.Content != title {
+
+		if (item.Artifact == nil || !item.Automatic) && item.Content != "" && item.Content != title {
 			content := item.Content
 			if item.Automatic && item.Artifact == nil {
 				content = knowledgeArtifactMachineRef.ReplaceAllString(content, "")
+				if before, _, ok := strings.Cut(content, "已发布可复用成果"); ok {
+					content = strings.TrimSpace(before)
+				}
 			}
-			ui.Text(content).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(3), s.Ellipsis("…")).Tooltip(content)
+			ui.Text(deliverablePlainExcerpt(content)).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.Muted), s.MaxLines(2), s.Ellipsis("…")).Tooltip(content)
 		}
 		if art := item.Artifact; art != nil {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5), s.Wrap(true)).Children(func() {
-				a.workRefTag(fmt.Sprintf("v%d", art.Version))
-				ui.Text(formatArtifactSize(art.Size)).Style(s.FontSize(10.5), s.TextColor(p.Muted))
-				if art.SourceNode > 0 {
-					ui.Text(sourceNodeLabel(art.SourceNode)).Style(s.FontSize(10.5), s.TextColor(p.Muted))
-				} else {
-					ui.Text(t("源节点未编号", "Unnumbered origin")).Style(s.FontSize(10.5), s.TextColor(p.Muted))
-				}
+				ui.Text(fmt.Sprintf("v%d", art.Version)).Style(s.FontSize(11), s.TextColor(p.Muted))
+				ui.Text(formatArtifactSize(art.Size)).Style(s.FontSize(11), s.TextColor(p.Muted))
+
 			})
-			if art.LocalAvailable {
-				a.workKindBadge(t("本机可预览", "Readable here"), p.Green)
-			} else if art.SourceOnly && art.SourceNode > 0 {
+			if !art.LocalAvailable && art.SourceOnly && art.SourceNode > 0 {
 				a.workKindBadge(t("源节点在线时可读取", "Available when origin online"), p.Amber)
-			} else {
+			} else if !art.LocalAvailable {
 				a.workKindBadge(t("文件副本暂不可用", "File copy unavailable"), p.Amber)
 			}
 		}
@@ -1603,7 +1614,7 @@ func (a *App) channelKnowledgeResultCard(ch channels.Channel, v *channelKnowledg
 				if isDeliverableHTML(f) {
 					label = t("预览 Demo", "Preview demo")
 				}
-				a.workGhostAction("kn-prev:"+item.ID, "expand", label, "", true, func() {
+				a.workGhostAction("kn-prev:"+item.ID, "expand", label, "", false, func() {
 					if isDeliverableHTML(f) {
 						a.openDeliverableHTML(art.TopicID, f)
 					} else {
@@ -1636,6 +1647,7 @@ func (a *App) channelKnowledgeResultCard(ch channels.Channel, v *channelKnowledg
 		if v.managed == item.ID {
 			a.channelKnowledgeManagement(ch, v, item)
 		}
+		a.channelDockDivider()
 	})
 }
 func (a *App) channelKnowledgeManagement(ch channels.Channel, v *channelKnowledgeView, item channels.KnowledgeItem) {
@@ -1699,4 +1711,72 @@ func (a *App) reuseKnowledgeDraft(channelID string, item channels.KnowledgeItem)
 	*draft += text
 	a.channels.refocus = true
 	a.notifyChannelsUI()
+}
+
+func (a *App) channelActivityDock(top channels.Topic) {
+	st := a.channels
+	d := &st.dock
+	p := a.palette
+	ui.Row().Style(s.Width(s.Fill), s.Height(lightsRowHeight), s.Padding(0, 14), s.Align(s.Center), s.Gap(6)).Children(func() {
+		a.headerButton("chevron-left", t("返回详情", "Back to details"), false, func() { d.workOpen = false; a.notifyChannelsUI() })
+		ui.Text(t("本话题活动", "Topic activity")).Style(panelSection(p.Ink), s.Grow(1))
+		a.desktopTopButton("refresh", t("刷新活动", "Refresh activity"), false, func() { a.loadTopicWork(top.ID); a.notifyChannelsUI() })
+		a.desktopTopButton("x", t("收起右栏", "Collapse the dock"), false, func() { a.dockCollapsed = true })
+	})
+	key := "ch-activity:" + top.ID
+	ui.ScrollView().Key(key).TrackScroll(a.scrollState(key)).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(10, 14), s.Gap(12)).Children(func() {
+		channelRegion(a, func() string {
+			return fmt.Sprintf("%d:%d:%t:%s", st.revision, d.workDetailRoot, d.workRelationsAll, d.workErr)
+		}, func() {
+			if d.topicID != top.ID {
+				return
+			}
+			if d.workErr != "" {
+				ui.Text(d.workErr).Style(s.FontSize(metaFont), s.TextColor(p.Red))
+				return
+			}
+			a.channelWorkspaceTaskRelations(top, d.work)
+			ui.Text(t("输入回执", "Input receipts")).Style(panelSection(p.Ink))
+			found := false
+			msgs := st.messages[top.ID]
+			for i := len(msgs) - 1; i >= 0; i-- {
+				msg := msgs[i]
+				for _, tool := range msg.Tools {
+					if !channels.IsChannelInputTool(tool) {
+						continue
+					}
+					found = true
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						a.workRefJumpTag(fmt.Sprintf("activity-input:%d", msg.ID), top.ID, msg.ID)
+						sender := msg.SenderName
+						if sender == "" {
+							sender = t("未知", "Unknown")
+						}
+						ui.Text(sender).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+					})
+					a.channelInputReceiptCards(msg)
+					break
+				}
+			}
+			if !found {
+				ui.Text(t("已加载的消息中暂无回执", "No receipts in loaded messages")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+			}
+			ui.Text(t("成果来源", "Deliverable sources")).Style(panelSection(p.Ink))
+			if len(d.artifacts) == 0 {
+				ui.Text(t("暂无共享成果", "No shared deliverables")).Style(s.FontSize(metaFont), s.TextColor(p.Muted))
+			}
+			for _, f := range d.artifacts {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					a.workRefJumpTag(fmt.Sprintf("activity-artifact:%d:%d", f.ID, f.Version), top.ID, f.Message)
+					author := f.Author
+					if author == "" {
+						author = t("未知", "Unknown")
+					}
+					ui.Text(author+" · "+f.Name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(metaFont), s.TextColor(p.Ink), s.SingleLine(true), s.Ellipsis("…")).Tooltip(f.Name)
+				})
+			}
+			a.channelWorkspaceContextPanel(top, d.work)
+			a.channelActivityTimeline(top, d.work)
+		})
+	})
 }

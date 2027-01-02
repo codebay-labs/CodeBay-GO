@@ -69,6 +69,7 @@ import com.codebay.chat.core.Loc
 import com.codebay.chat.core.MessageDto
 import com.codebay.chat.core.MessageImageDto
 import com.codebay.chat.core.ToolDto
+import com.codebay.chat.core.TurnPresentation
 import com.codebay.chat.core.ToolWindows
 import com.codebay.chat.core.TurnContextDto
 
@@ -300,6 +301,49 @@ fun ContextBadge(ctx: TurnContextDto) {
     }
 }
 
+/** Input receipts and failures are important outcomes, not execution noise.
+ * Pending actions remain available in the existing runtime approval cards. */
+@Composable
+fun MessageEssentialToolStatus(message: MessageDto) {
+    val palette = LocalPalette.current
+    val receipts = TurnPresentation.inputReceipts(message)
+    for (tool in receipts) {
+        val question = tool.kind == "channel_question"
+        val label = when (tool.status) {
+            "allow_once" -> Loc.t("已允许一次", "Allowed once")
+            "allow_always" -> Loc.t("已允许后续操作", "Always allowed")
+            "reject_once" -> Loc.t("已拒绝", "Rejected")
+            "reject_always" -> Loc.t("已拒绝后续操作", "Always rejected")
+            "answered" -> Loc.t("已提交回答", "Answered")
+            "selected" -> Loc.t("已选择选项", "Option selected")
+            "decline" -> Loc.t("已跳过", "Declined")
+            "cancel", "cancelled" -> Loc.t("已取消或过期", "Cancelled or expired")
+            "pending" -> if (TurnPresentation.isRunning(message)) Loc.t("等待处理", "Awaiting input") else Loc.t("未记录处理结果", "Outcome unavailable")
+            else -> Loc.t("已结束 · 未记录结果", "Closed · outcome unavailable")
+        }
+        val color = if (tool.status == "pending" && TurnPresentation.isRunning(message)) palette.warning else palette.text2
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(palette.surface2)
+                .padding(horizontal = 9.dp, vertical = 6.dp).testTag("input-receipt-${message.id}-${tool.seq}"),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            AppText((if (question) Loc.t("追问", "Question") else Loc.t("权限审批", "Approval")) + " · " + label, color = color, size = 11.5.sp, weight = FontWeight.SemiBold)
+            AppText(tool.name, color = palette.text2, size = 12.sp)
+            if (tool.output.isNotBlank()) AppText(tool.output, color = palette.text2, size = 12.sp)
+        }
+    }
+    val earlier = TurnPresentation.inputReceiptCount(message) - receipts.size
+    if (earlier > 0) {
+        AppText(Loc.t("另有 $earlier 条较早审批与追问记录，展开执行过程查看", "$earlier earlier approvals or questions in execution details"), color = palette.text3, size = 11.sp,
+            modifier = Modifier.testTag("input-receipt-more-${message.id}"))
+    }
+    val errors = TurnPresentation.failedToolCount(message)
+    if (errors > 0) {
+        AppText(Loc.t("$errors 项执行失败", "$errors tool calls failed"), color = palette.red, size = 11.5.sp,
+            modifier = Modifier.testTag("execution-error-${message.id}"))
+    }
+}
+
 @Composable
 fun ToolGroup(
     messageId: Long,
@@ -310,14 +354,27 @@ fun ToolGroup(
     modifier: Modifier = Modifier,
     totalCount: Int = tools.size,
     loadingOlder: Boolean = false,
+    latestDetailsLoaded: Boolean = tools.isNotEmpty(),
     onLoadOlder: (() -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
-    if (tools.isEmpty()) return
     val items = ToolWindows.normalize(tools)
     val total = maxOf(totalCount, items.size)
+    if (total == 0) return
+    if (!expanded) {
+        Row(
+            modifier = modifier.testTag("tool-toggle").disclosure(false, onToggle)
+                .heightIn(min = 32.dp).padding(horizontal = 2.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            AppText(Loc.t("执行过程 · $total 次", "Execution details · $total calls"), color = palette.text3, size = 11.5.sp)
+            ToolChevron(false)
+        }
+        return
+    }
     // An unfinished or failed step must never produce a success mark.
-    val status = items.minOf { it.toolState() }
+    val status = items.minOfOrNull { it.toolState() } ?: ToolState.Unknown
     val summary = if (total > items.size) {
         listOf(Loc.t("共 $total 次", "$total calls"))
     } else {
@@ -364,8 +421,8 @@ fun ToolGroup(
         }
         if (expanded) {
             Column(Modifier.fillMaxWidth().testTag("tool-box").padding(horizontal = 10.dp).padding(bottom = 5.dp)) {
-                if (total > items.size && onLoadOlder != null) {
-                    val remaining = total - items.size
+                if ((!latestDetailsLoaded || total > items.size) && onLoadOlder != null) {
+                    val remaining = (total - items.size).coerceAtLeast(0)
                     Box(
                         Modifier.fillMaxWidth()
                             .testTag("tool-load-older-$messageId")
@@ -376,6 +433,8 @@ fun ToolGroup(
                         AppText(
                             if (loadingOlder) {
                                 Loc.t("正在加载更早记录…", "Loading earlier calls…")
+                            } else if (!latestDetailsLoaded) {
+                                Loc.t("加载执行记录", "Load execution details")
                             } else {
                                 Loc.t("加载更早记录（还有 $remaining 条）", "Load earlier calls ($remaining more)")
                             },

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -196,6 +197,11 @@ func TestWideGitLogAndUpdateModal(t *testing.T) {
 	})
 	tt.Frame()
 
+	if err := tt.Click("提交历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
 	if !tt.HasText("init repo-one") || !tt.HasText("init repo-two") {
 		t.Fatalf("aggregated multi-repo log missing commits; texts = %v", tt.Texts())
 	}
@@ -283,7 +289,7 @@ func TestCommitTreeUniformIndent(t *testing.T) {
 		})
 	}, 300, 400)
 	tt.Frame()
-	group, ok0 := tt.Find("未暂存 / 未跟踪")
+	group, ok0 := tt.Find("xddoc")
 	dir, ok2 := tt.Find("assets/2026-Q4/")
 	file, ok3 := tt.Find("doc.md")
 	if !ok0 || !ok2 || !ok3 {
@@ -431,18 +437,27 @@ func TestGitLogFilterMenusOpenOnLeftClick(t *testing.T) {
 		{"日期 ▾", "近 7 天"},
 		{"日志选项", "隐藏 Merge 提交"},
 	}
+	menuOpen := func() bool {
+		for _, node := range tt.AccessAll() {
+			if node.Role == ui.RoleMenu {
+				return true
+			}
+		}
+		return false
+	}
 	for _, tc := range checks {
 		if err := tt.Click(tc.button); err != nil {
 			t.Fatalf("clicking %q failed: %v", tc.button, err)
 		}
 		tt.Frame()
-		if !tt.HasText(tc.expect) {
+		if !menuOpen() || !tt.HasText(tc.expect) {
 			t.Fatalf("left-clicking %q did not open popover menu containing %q; texts = %v", tc.button, tc.expect, tt.Texts())
 		}
 		// Tester.CloseMenu only closes native system menus; a drawn menu is
 		// dismissed like a user does, with Escape.
 		tt.Key(0, ui.KeyEscape)
-		if tt.HasText(tc.expect) {
+		tt.Advance(220 * time.Millisecond)
+		if menuOpen() {
 			t.Fatalf("Escape did not close the popover opened by %q", tc.button)
 		}
 	}

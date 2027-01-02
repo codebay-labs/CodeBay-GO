@@ -54,7 +54,7 @@ func memberPolicies(ch channels.Channel, m channels.Member) []policy.Rule {
 // member's denial points somewhere instead of dead-ending.
 func executingPeer(ch channels.Channel, self channels.Member) string {
 	for _, m := range ch.Members {
-		if m.Enabled && m.Executes() && m.ID != self.ID {
+		if m.Enabled && m.Executes() && m.ID != self.ID && !ch.IsCoordinator(m) {
 			return m.Handle
 		}
 	}
@@ -108,7 +108,7 @@ func (a *App) applyPolicyEvent(chID, topicID, memID string, e acpservice.PolicyE
 		act.ToMember, act.ToLabel = route.Member.ID, route.Member.Label()
 	}
 	for _, m := range ch.Members {
-		if m.Enabled && m.Executes() && m.ID != from.ID {
+		if m.Enabled && m.Executes() && m.ID != from.ID && !ch.IsCoordinator(m) {
 			act.Choices = append(act.Choices, m.Label())
 		}
 	}
@@ -204,7 +204,7 @@ func (a *App) verifyExecutor(ch channels.Channel, top channels.Topic) (channels.
 	// say so rather than quietly checking somewhere else.
 	host := strings.TrimSpace(top.VerifyRemote)
 	for _, m := range ch.Members {
-		if !m.Enabled || !m.Executes() || strings.TrimSpace(m.Remote) != host {
+		if !m.Enabled || !m.Executes() || ch.IsCoordinator(m) || strings.TrimSpace(m.Remote) != host {
 			continue
 		}
 		return m, "验收设置里选定的机器", true
@@ -232,7 +232,7 @@ func (a *App) topicWorkDir(ch channels.Channel, top channels.Topic) string {
 		return dir
 	}
 	for _, m := range ch.Members {
-		if m.Enabled && m.Executes() && strings.TrimSpace(m.WorkDir) != "" {
+		if m.Enabled && m.Executes() && !ch.IsCoordinator(m) && strings.TrimSpace(m.WorkDir) != "" {
 			return m.WorkDir
 		}
 	}
@@ -387,7 +387,7 @@ func (a *App) maybeVerifyAfterTurn(chID, topicID, memID string) {
 	if top.Status == channels.TopicResolved || top.Verify.State == channels.VerifyPass {
 		return
 	}
-	if m, ok := ch.MemberByID(memID); !ok || !m.Executes() {
+	if m, ok := ch.MemberByID(memID); !ok || !m.Executes() || ch.IsCoordinator(m) {
 		return
 	}
 	// Do not start a build for a read-only investigation, a lookup or

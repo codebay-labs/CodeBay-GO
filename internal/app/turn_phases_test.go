@@ -38,18 +38,18 @@ func TestChannelPhasedToolsAndConclusionOnly(tst *testing.T) {
 	tt.Frame()
 
 	joined := strings.Join(tt.Texts(), " | ")
-	if !strings.Contains(joined, "2 个阶段") {
-		tst.Fatalf("expected '2 个阶段' summary; texts = %v", tt.Texts())
+	if !strings.Contains(joined, "查看工作过程") {
+		tst.Fatalf("expected quiet work disclosure; texts = %v", tt.Texts())
 	}
 	if !strings.Contains(joined, "最终结论：提交 6fa2b52 已验证通过") {
 		tst.Fatalf("expected final conclusion visible; texts = %v", tt.Texts())
 	}
-	if strings.Contains(joined, "阶段一旁白") {
-		tst.Fatalf("phase narration should stay inside collapsed drawer; texts = %v", tt.Texts())
+	if strings.Contains(joined, "阶段一旁白") || strings.Contains(joined, "阶段二旁白") || strings.Contains(joined, "read openuid.go") || strings.Contains(joined, "edit service.go") {
+		tst.Fatalf("finished reply should only show its conclusion with default details closed: %v", tt.Texts())
 	}
 
 	// Expand outer drawer to reveal both phases.
-	if err := tt.Click("2 个阶段 · 读 1 · 改 1"); err != nil {
+	if err := tt.Click("查看工作过程"); err != nil {
 		tst.Fatalf("expand summary failed: %v; texts=%v", err, tt.Texts())
 	}
 	tt.Frame()
@@ -158,4 +158,33 @@ func TestChannelCompressionHistory(tst *testing.T) {
 	if tt.HasText("[ACP]") || !tt.HasText(t("2 个阶段", "2 phases")) || !tt.HasText("核查实现") || !tt.HasText("验证结果") || countText(tt, t("已压缩上下文，节省约 39.6K tokens", "Context compressed · ~39.6K tokens saved")) != 1 {
 		tst.Fatalf("unexpected timeline: %v", tt.Texts())
 	}
+}
+
+func TestStudioLiveProgressDefaultsToClosedAndReplacesNarration(tst *testing.T) {
+	a := homeTestApp(tst)
+	tab := a.runs.OpenAgent("p", tst.TempDir(), "codex", "Codex", "Codex")
+	tab.agentStatus = acpservice.StatusRunning
+	tab.agentEntries = []acp.Entry{
+		{Kind: acp.EntryUser, Text: "检查代码"},
+		{Kind: acp.EntryAgent, Text: "第一阶段开始"},
+		{Kind: acp.EntryTool, Tool: &acp.Tool{ID: "a", Kind: "execute", Title: "RAW_COMMAND_A", Status: "running"}},
+	}
+	tt := ui.NewTester(bindTestView(a, func() { a.agentTranscript(tab) }), 1000, 760)
+	tt.Frame()
+	if !tt.HasText("第一阶段开始") || tt.HasText("RAW_COMMAND_A") {
+		tst.Fatalf("default transcript: %v", tt.Texts())
+	}
+	tab.agentEntries = append(tab.agentEntries, acp.Entry{Kind: acp.EntryAgent, Text: "第二阶段开始"})
+	waitForCondition(tst, tt, func() bool {
+		return tt.HasText("第二阶段开始") && !tt.HasText("第一阶段开始")
+	}, "studio next stage streaming")
+	tab.agentEntries = append(tab.agentEntries, acp.Entry{Kind: acp.EntryTool, Tool: &acp.Tool{ID: "b", Kind: "execute", Title: "RAW_COMMAND_B", Status: "completed"}})
+	waitForCondition(tst, tt, func() bool {
+		return tt.HasText("第二阶段开始") && !tt.HasText("RAW_COMMAND_B") && !tt.HasText("第一阶段开始")
+	}, "studio retained stage")
+	tab.agentEntries = append(tab.agentEntries, acp.Entry{Kind: acp.EntryAgent, Text: "最终结果已确认"})
+	tab.agentStatus = acpservice.StatusReady
+	waitForCondition(tst, tt, func() bool {
+		return tt.HasText("最终结果已确认") && !tt.HasText("第二阶段开始")
+	}, "studio final result")
 }

@@ -727,7 +727,6 @@ func (h *Hub) ReconcileMeshRuntime() {
 		delete(h.live, key)
 		if !hasTopic {
 			delete(h.paused, topic)
-			delete(h.autoTitles, topic)
 		}
 		closed = append(closed, target{channel, topic, member})
 	}

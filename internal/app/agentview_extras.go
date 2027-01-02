@@ -254,15 +254,19 @@ func (a *App) approvalSnackbars() {
 				item.heading = t("群聊成员需要审批", "Group member needs approval")
 			}
 			item.summary = agentApprovalSummary(req.Request)
-			if allow, ok := approvalAllowChoice(req.Request); ok {
-				item.allowLabel = allow.label
-				optionID := allow.optionID
-				item.onAllow = func() { a.channelApprove(channelID, topicID, memberID, optionID) }
+			if id, ok := pickChannelPermissionOption(req.Request.Options, "allow_once"); ok && id != "" {
+				for _, opt := range req.Request.Options {
+					if opt.OptionID == id {
+						item.allowLabel = permissionOptionLabel(opt)
+						item.onAllow = func() { a.channelApproveRequest(channelID, topicID, memberID, req.ID, id) }
+						break
+					}
+				}
 			}
 			reject := approvalRejectChoice(req.Request)
 			item.rejectLabel = reject.label
 			optionID := reject.optionID
-			item.onReject = func() { a.channelApprove(channelID, topicID, memberID, optionID) }
+			item.onReject = func() { a.channelApproveRequest(channelID, topicID, memberID, req.ID, optionID) }
 			item.viewLabel = t("查看", "View")
 		} else if elicit := it.Elicit; elicit != nil {
 			item.heading = t("群聊成员等待回答", "Group member needs response")
@@ -1069,15 +1073,15 @@ func (a *App) agentTurnDiffModalView(tab *Tab) {
 	p := a.palette
 	modalUI(&tab.agentTurnDiffOpen, func() {
 		ui.Column().Style(s.Width(dialogWidth(780, dialogInsets)), s.MaxHeight(dialogHeight(580, dialogInsets)), s.Gap(10)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(t("本轮快照 Diff", "Turn checkpoint diff")).Style(panelTitle(p.Ink))
+			ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Text(t("本轮快照 Diff", "Turn checkpoint diff")).Style(desktopDialogTitle(p), s.SingleLine(true))
 				if tab.agentTurnDiffTitle != "" {
 					ui.Text("· "+tab.agentTurnDiffTitle).Style(s.FontSize(11.5), s.TextColor(p.Muted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 				} else {
 					ui.Spacer()
 				}
 				a.agentCopyButton(tab, t("复制 Patch", "Copy patch"), tab.agentTurnDiffPatch)
-				a.chromeButton("x", 22, t("关闭", "Close"), false, func() { tab.agentTurnDiffOpen = false })
+				a.desktopTopButton("x", t("关闭", "Close"), false, func() { tab.agentTurnDiffOpen = false })
 			})
 			ui.ScrollView().TrackScroll(a.scrollState("agent-turn-diff:"+tab.ID)).Style(s.Grow(1), s.MinHeight(0), s.MaxHeight(480), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0), s.Radius(6), s.Background(p.Raised)).Children(func() {

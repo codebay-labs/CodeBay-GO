@@ -147,7 +147,7 @@ func (a *App) openReaderTab(projectID, path string, external bool) *readerTab {
 			projectID:       projectID,
 			path:            path,
 			external:        external,
-			markdownPreview: isMarkdownPath(path),
+			markdownPreview: isDocumentPreviewPath(path),
 		}
 		a.readerTabs = append(a.readerTabs, tab)
 	}
@@ -165,7 +165,13 @@ func (a *App) activateReaderTab(tab *readerTab) {
 		return
 	}
 	if a.centerChat() {
+		firstFile := a.readerActive == nil
 		a.restoreEditor()
+		// Opening the first file enters the focused editor. Explicit Agent
+		// actions and the toolbar toggle still reveal the existing session.
+		if firstFile {
+			a.editorCollapsed = true
+		}
 	}
 	if a.readerActive == tab {
 		return
@@ -636,6 +642,34 @@ func (a *App) checkReaderDisk(tab *readerTab, force bool) {
 // readerTabDirty reports whether a tab holds edits not written to disk.
 func (a *App) readerTabDirty(tab *readerTab) bool {
 	return tab != nil && !tab.external && tab.state != nil && tab.state.Buffer.Version() != tab.saved
+}
+
+// Use the same useful path labels in the editor and its open-file list.
+func (a *App) readerTabDisplayName(tab *readerTab) string {
+	base := filepath.Base(tab.path)
+	for _, other := range a.readerTabs {
+		if other != tab && filepath.Base(other.path) == base {
+			dir := filepath.Dir(tab.path)
+			if dir == "." {
+				dir = t("项目根目录", "Project root")
+			}
+			if pr, ok := a.project(tab.projectID); ok && other.projectID != tab.projectID {
+				dir = pr.Name + " / " + dir
+			}
+			return base + " · " + dir
+		}
+	}
+	return base
+}
+func (a *App) readerTabTooltip(tab *readerTab) string {
+	path := a.readerTabAbsPath(tab)
+	if path == "" {
+		path = tab.path
+	}
+	if pr, ok := a.project(tab.projectID); ok && pr.Remote != "" && !tab.external {
+		return pr.Remote + " · " + path
+	}
+	return path
 }
 
 // readerTabAbsPath is the absolute path of a tab's file.

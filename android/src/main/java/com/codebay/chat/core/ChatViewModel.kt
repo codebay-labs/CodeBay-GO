@@ -194,6 +194,7 @@ class ChatViewModel internal constructor(
             updateProxy = initialUpdateProxy,
             update = UpdateUiState(lastCheckedAt = prefs.getLong("updateLastCheckedAt", 0L)),
             backgroundSyncEnabled = prefs.getBoolean("backgroundSync", true),
+            showExecutionDetails = prefs.getBoolean("showExecutionDetails", false),
         ),
     )
         private set
@@ -551,6 +552,11 @@ class ChatViewModel internal constructor(
         state = state.copy(themeMode = mode)
     }
 
+    fun setShowExecutionDetails(enabled: Boolean) {
+        prefs.edit().putBoolean("showExecutionDetails", enabled).apply()
+        state = state.copy(showExecutionDetails = enabled)
+    }
+
     private fun resetSession(screen: Screen) {
         generation++
         bridge = null
@@ -582,6 +588,7 @@ class ChatViewModel internal constructor(
             themeMode = theme,
             pairedBefore = paired,
             updateProxy = state.updateProxy,
+            showExecutionDetails = state.showExecutionDetails,
         )
     }
 
@@ -2596,10 +2603,14 @@ class ChatViewModel internal constructor(
         openScreen(Screen.Connect)
     }
 
-    fun toggleTool(toolKey: String) {
+    fun toggleTool(toolKey: String, messageId: Long = 0L) {
         if (guardUnauthorized()) return
-        val current = state.openTools[toolKey] ?: false
+        val current = state.openTools[toolKey] ?: state.showExecutionDetails
         state = state.copy(openTools = state.openTools + (toolKey to !current))
+        if (!current && messageId > 0L) {
+            val message = state.pages[ChatHelpers.currentChatKey(state)]?.list?.firstOrNull { it.id == messageId }
+            if (message != null && ToolWindows.nextLoadCursor(message) == 0) loadOlderTools(messageId)
+        }
     }
 
     fun loadOlderTools(messageId: Long) {
@@ -2610,11 +2621,7 @@ class ChatViewModel internal constructor(
         if (state.loadingTools.contains(loadKey)) return
         val currentPage = state.pages[key] ?: return
         val message = currentPage.list.firstOrNull { it.id == messageId } ?: return
-        val loaded = ToolWindows.normalize(message.tools)
-        if (loaded.isEmpty()) return
-        val before = ToolWindows.loadCursor(loaded)
-        val total = maxOf(message.toolCount, loaded.size)
-        if (before <= 0 || total <= loaded.size) return
+        val before = ToolWindows.nextLoadCursor(message) ?: return
         state = state.copy(loadingTools = state.loadingTools + loadKey)
         val gen = generation
         viewModelScope.launch {
@@ -2627,13 +2634,7 @@ class ChatViewModel internal constructor(
                     if (item.id != messageId) {
                         item
                     } else {
-                        val merged = ToolWindows.mergeOlder(item.tools, page.tools)
-                        item.copy(
-                            tools = merged,
-                            toolNames = merged.map { it.name },
-                            toolCount = maxOf(item.toolCount, page.total, merged.size),
-                            toolHistory = true,
-                        )
+                        ToolWindows.applyPage(item, page, latest = before == 0)
                     }
                 }
                 state = state.copy(pages = state.pages + (key to latestPage.copy(list = updated)))

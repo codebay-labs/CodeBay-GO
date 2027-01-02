@@ -84,6 +84,7 @@ func TestKnowledgePromptRelevanceAndHardByteBudget(t *testing.T) {
 
 func TestKnowledgeSearchReadExactVersionAndSourceOnly(t *testing.T) {
 	h, d, ch, top1, a, _ := team(t)
+	ch = workerChannel(t, h, ch)
 	ctx := context.Background()
 	old, newData := []byte("immutable original demo"), []byte("new demo version")
 	for _, data := range [][]byte{old, newData} {

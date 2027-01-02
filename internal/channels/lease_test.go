@@ -36,6 +36,7 @@ func (f *fakeIsolator) RemoveWorktree(_ context.Context, _, _, worktreePath stri
 
 func TestWorktreeIsolationOnConcurrentExec(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
+	ch = workerChannel(t, h, ch)
 	shared := t.TempDir()
 	a.WorkDir = shared
 	b.WorkDir = shared
@@ -81,6 +82,7 @@ func TestWorktreeIsolationOnConcurrentExec(t *testing.T) {
 
 func TestWorktreeIsolationAcrossTopicsSameMember(t *testing.T) {
 	h, d, ch, top1, a, _ := team(t)
+	ch = workerChannel(t, h, ch)
 	top2, err := h.store.CreateTopic(Topic{ChannelID: ch.ID, Title: "topic-2"})
 	if err != nil {
 		t.Fatal(err)
@@ -145,6 +147,7 @@ func TestAutoFallbackRunsConcurrentlyWithoutDirQueue(t *testing.T) {
 
 func TestLeaseSkippedForJudgeAndReadOnlyAndHonorsOverride(t *testing.T) {
 	h, d, ch, top, a, b := team(t)
+	ch = workerChannel(t, h, ch)
 	shared := t.TempDir()
 	overrideDir := t.TempDir()
 	a.WorkDir = shared
@@ -186,6 +189,7 @@ func (f *fakeIsolator) NonGitDirectory(context.Context, string, string) bool {
 
 func TestNonGitSameMemberParallelTopics(t *testing.T) {
 	h, d, ch, first, member, _ := team(t)
+	ch = workerChannel(t, h, ch)
 	member.Remote = "orb"
 	member.WorkDir = "/work/my-app"
 	if _, _, err := h.store.UpdateMember(member); err != nil {

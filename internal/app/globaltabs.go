@@ -88,7 +88,7 @@ func (a *App) globalTabStrip() {
 func (a *App) globalTabStripKey() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%s|%s|%s|%t|%t|%t|%s|%t|", a.mode(), a.activeProject, a.activeTab, a.front, a.dockCollapsed, a.workbenchOpen, a.stripCurrentProject, a.returnTo.tabID, a.returnTo.active)
-	fmt.Fprintf(&b, "ec:%t|", a.editorCollapsed)
+	fmt.Fprintf(&b, "ec:%t|rail:%t|", a.editorCollapsed, a.railCollapsed)
 	for _, tab := range a.mainTabs() {
 		fmt.Fprintf(&b, "%p:%s:%s:%d;", tab, tab.ID, tab.agentStatus, len(tab.agentEntries))
 	}
@@ -113,20 +113,56 @@ func (a *App) globalTabStripKey() string {
 
 func (a *App) globalTabStripView() {
 	mode := a.mode()
-	bar := ui.Row().Style(s.Height(topBarHeight), s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).DragWindow()
+	management := mode == workspace.Channels && a.channels != nil && (a.channels.profilesModalOpen || a.channels.cronOpen)
+	height := topBarHeight
+	switch mode {
+	case workspace.Channels:
+		if management {
+			height = lightsRowHeight
+		} else {
+			height = desktopTwoLineTitleHeight
+		}
+	case workspace.Code, workspace.Git:
+		height = lightsRowHeight
+	}
+	bar := ui.Row().Style(s.Height(height), s.Padding(0, 12), s.Gap(7), s.Align(s.Center)).DragWindow()
+	if mode == workspace.Channels {
+		bar.Style(s.Padding(0, 21))
+	}
 	bar.Children(func() {
+		a.desktopRevealControls()
 		if a.returnTo.active && a.returnTo.mode != mode {
 			a.returnAnchorPill()
 		}
 		if mode == workspace.Channels {
 			a.channelsTabStripContent()
+			// The two-line title may extend below the title bar, but all
+			// interactive chrome shares the native traffic-light baseline.
+			crewButton := a.desktopTitleBandButton
 			if a.channels != nil && a.frontKind() == "channels" && !a.channels.profilesModalOpen && !a.channels.cronOpen {
-				a.toggleButton("search", t("搜索当前话题 (⌘F)", "Search in topic (⌘F)"), a.channels.findOpen, func() { a.toggleChannelFind() })
+				crewButton("search", t("搜索当前话题 (⌘F)", "Search in topic (⌘F)"), a.channels.findOpen, func() { a.toggleChannelFind() })
 			}
-			a.toggleButton("panels", t("切换成员与群聊设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+			focusIcon := "expand"
+			if a.railCollapsed {
+				focusIcon = "minimize"
+			}
+			crewButton(focusIcon, t("专注阅读", "Focus reading"), a.railCollapsed, func() {
+				a.railCollapsed = !a.railCollapsed
+				if a.railCollapsed {
+					a.dockCollapsed = true
+				}
+				a.refreshModel()
+			})
+			if !management {
+				crewButton("panels", t("切换成员与群聊设置", "Toggle members & settings"), !a.dockCollapsed, func() { a.dockCollapsed = !a.dockCollapsed })
+			}
+			if a.frontKind() == "channels" && a.channels != nil && !a.channels.profilesModalOpen && !a.channels.cronOpen {
+				menu := crewButton("ellipsis", t("会话操作", "Conversation actions"), false, nil)
+				a.desktopActionSheet(menu, t("会话操作", "Conversation actions"), a.desktopConversationActions)
+			}
 			return
 		}
-		scroll := ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("global-tabs:%d", mode))).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.NoShrink(true))
+		scroll := ui.ScrollView().TrackScroll(a.scrollState(fmt.Sprintf("global-tabs:%d", mode))).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0))
 		scroll.Children(func() {
 			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 				switch mode {
@@ -166,7 +202,7 @@ func (a *App) globalTabStripView() {
 				}
 			})
 		})
-		a.dragBand()
+		a.dragBand().Style(s.Grow(0), s.Width(12))
 		switch mode {
 		case workspace.Agent:
 			a.iconButton("code", t("还原到编辑器", "Restore editor"), a.restoreEditor).Tooltip(t("还原到编辑器", "Restore editor"))
@@ -187,10 +223,10 @@ func (a *App) globalTabStripView() {
 				a.dockCollapsed = !a.dockCollapsed
 			})
 		case workspace.Code:
-			if a.readerActive != nil {
-				a.iconButton("sparkles", t("引用到 Agent（⌘L）", "Quote in Agent (⌘L)"), func() { a.quoteEditor(a.readerActive) })
+			a.headerButton("bot", t("切换 Agent 侧边栏", "Toggle Agent sidebar"), !a.editorCollapsed, func() { a.editorCollapsed = !a.editorCollapsed })
+			if pr, ok := a.project(a.activeProject); ok && pr.Remote == "" {
+				a.headerButton("terminal", t("打开终端", "Open terminal"), false, func() { a.openShell(pr.Path) })
 			}
-			a.toggleButton("panels", t("切换 Agent 侧边栏", "Toggle Agent sidebar"), !a.editorCollapsed, func() { a.editorCollapsed = !a.editorCollapsed })
 		case workspace.Git:
 			a.toggleButton("list", t("只显示当前项目", "Current project only"), a.stripCurrentProject, func() {
 				a.stripCurrentProject = !a.stripCurrentProject

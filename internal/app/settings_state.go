@@ -38,9 +38,45 @@ var settingsPages = []settingsPageSpec{
 	{"lsp", "语言服务", "Language Servers"},
 	{"notifications", "通知", "Notifications"},
 	{"im", "IM 设置", "IM Settings"},
+	{"chat", "聊天与协作", "Chat & Collaboration"},
 	{"ai", "AI", "AI"},
 	{"projects", "项目", "Projects"},
 	{"advanced", "高级", "Advanced"},
+	{"daemon", "后台服务", "Background service"},
+	{"mesh", "工作空间 Mesh", "Workspace Mesh"},
+	{"pairing", "手机配对", "Phone pairing"},
+	{"quota", "订阅与额度", "Subscriptions & quota"},
+	{"tasks", "后台任务与日志", "Tasks & logs"},
+	{"inbox", "通知中心", "Notification center"},
+}
+
+// Display ordering follows Sage Soft9. Keep stable page indices for existing
+// deep links and persisted window flows while grouping the actual navigation.
+type settingsNavGroup struct {
+	title string
+	keys  []string
+}
+
+func settingsNavigationGroups() []settingsNavGroup {
+	return []settingsNavGroup{
+		{t("工作空间", "Workspace"), []string{"daemon", "mesh", "pairing", "quota"}},
+		{t("偏好设置", "Preferences"), []string{"general", "notifications", "im", "chat", "agents", "ai", "editor", "terminal", "lsp", "projects", "advanced"}},
+		{t("运行记录", "Activity"), []string{"tasks", "inbox"}},
+	}
+}
+func settingsDisplayTitle(page settingsPageSpec) string {
+	switch page.key {
+	case "general":
+		return t("通用与外观", "General & appearance")
+	case "notifications":
+		return t("通知与提醒", "Notifications & reminders")
+	case "ai":
+		return t("AI 与补全", "AI & completion")
+	case "projects":
+		return t("项目与 Git", "Projects & Git")
+	default:
+		return page.title()
+	}
 }
 
 // settingsValue walks path through nested objects; a missing or mistyped key

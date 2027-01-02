@@ -167,6 +167,7 @@ data class ChatUiState(
     val drafts: Map<String, String> = emptyMap(),
     val draftImages: Map<String, List<DraftImage>> = emptyMap(),
     val quotes: Map<String, QuoteTarget> = emptyMap(),
+    val showExecutionDetails: Boolean = false,
     val openTools: Map<String, Boolean> = emptyMap(),
     val loadingTools: Set<String> = emptySet(),
     val sending: Set<String> = emptySet(),

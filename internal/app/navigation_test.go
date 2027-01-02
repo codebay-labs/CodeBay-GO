@@ -23,9 +23,7 @@ func TestNavigationHomeAndRail(tst *testing.T) {
 	}
 	tt := ui.NewTester(a.View, 1280, 820)
 	tt.Frame()
-	if err := tt.Click(t("项目管理", "Projects")); err != nil {
-		tst.Fatal(err)
-	}
+	chooseDesktopManagement(tst, tt, t("管理机器与项目", "Manage machines & projects"))
 	tt.Frame()
 	if a.mode() != workspace.Projects {
 		tst.Fatal("project page missing")
@@ -37,9 +35,24 @@ func TestNavigationHomeAndRail(tst *testing.T) {
 	a.activeProject = ""
 	a.openHome()
 	tt.Frame()
-	if a.mode() != workspace.Projects {
-		tst.Fatal("expected first-run project setup")
+	if a.mode() != workspace.Channels {
+		tst.Fatal("expected conversation-first launch")
 	}
+	if err := tt.Click(t("切换工作模式", "Switch workspace")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(t("Studio · 编写与审查代码", "Studio · Build & review code")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(t("打开你的第一个项目", "Open your first project")) {
+		tst.Fatal("missing first-run Studio setup")
+	}
+	if err := tt.Click(t("管理机器与项目", "Manage machines & projects")); err != nil {
+		tst.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click(t("添加机器", "Add machine")); err != nil {
 		tst.Fatal(err)
 	}

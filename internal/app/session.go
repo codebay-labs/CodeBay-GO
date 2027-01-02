@@ -819,3 +819,11 @@ func (a *App) tabUnavailable(tab *Tab) bool {
 	}
 	return false
 }
+
+// Runtime state predicates keep notification views independent of the ACP
+// execution service's status enum.
+func (tab *Tab) agentInProgress() bool {
+	return tab.agentStatus == acpservice.StatusRunning || tab.agentStatus == acpservice.StatusStarting
+}
+
+func (tab *Tab) agentHasFailure() bool { return tab.agentStatus == acpservice.StatusFailed }

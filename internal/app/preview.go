@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
+	"github.com/codebay-labs/codebay-go/internal/protocol"
 	"github.com/codebay-labs/codebay-go/internal/workspace"
 )
 
@@ -64,6 +65,10 @@ func isCSVPath(path string) bool {
 	return false
 }
 
+func isDocumentPreviewPath(path string) bool {
+	return isMarkdownPath(path) || isCSVPath(path)
+}
+
 // csvTable draws the head of a CSV or TSV file: rows of cells, cut at 200 rows
 // and 12 columns so a huge export cannot stall a frame.
 func csvTable(path, text string) {
@@ -97,7 +102,7 @@ func (a *App) readerFindState() *editor.State {
 	if a.previewPath == "" || a.mode() != workspace.Code || a.preview.Binary || a.previewImage != nil {
 		return nil
 	}
-	if isCSVPath(a.previewPath) || (isMarkdownPath(a.previewPath) && a.previewMarkdownPreview) {
+	if isDocumentPreviewPath(a.previewPath) && a.previewMarkdownPreview {
 		return nil
 	}
 	tab := a.readerActive
@@ -348,7 +353,7 @@ func (a *App) previewMarkdownBody() {
 		text = a.reader.Buffer.String()
 	}
 	ui.ScrollView().TrackScroll(a.scrollState("preview-markdown:" + a.previewPath)).Style(s.Grow(1)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(20, 28)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(960), s.AlignSelf(s.Center), s.Padding(24, 26)).Children(func() {
 			markdown.View(text, &markdown.Options{
 				Theme:     a.markdownTheme(),
 				OnLink:    a.openPreviewLink,
@@ -361,7 +366,15 @@ func (a *App) previewMarkdownBody() {
 
 // markdownTheme paints a page on the card, as the reader's text is.
 func (a *App) markdownTheme() *markdown.Theme {
-	theme := markdown.DefaultTheme(a.palette.Theme())
+	theme := conversationMarkdownTheme(a.palette)
+	theme.FontSize = 14
+	theme.LineHeight = 1.65
+	theme.StrongWeight = 550
+	theme.InlineCodeSize = .88
+	for i, size := range [...]float32{22, 18, 16, 15, 14, 14} {
+		theme.Headings[i].Size = size / theme.FontSize
+		theme.Headings[i].Weight = 550
+	}
 	return theme
 }
 
@@ -521,7 +534,7 @@ func (a *App) previewViewBody() {
 // stay in one row as the conversation pane is resized.
 func (a *App) previewHeaderBar() {
 	p := a.palette
-	bar := ui.Row().Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.Padding(0, 10), s.Gap(3), s.Align(s.Center))
+	bar := ui.Row().Style(s.Width(s.Fill), s.Height(38), s.NoShrink(true), s.Padding(0, 10), s.Gap(5), s.Align(s.Center))
 	bar.Children(func() {
 		tab := a.currentReaderTab()
 		text := !a.preview.Binary && a.previewImage == nil && a.previewErr == "" && (a.preview.Text != "" || tab != nil && tab.loaded)
@@ -556,12 +569,10 @@ func (a *App) previewHeaderBar() {
 			if detail == "" {
 				detail = filepath.Base(a.previewPath)
 			}
-			label, ink := detail, p.Muted
+			label, ink := a.activeProjectName()+" › "+strings.ReplaceAll(filepath.ToSlash(a.previewPath), "/", " › "), p.Muted
 			if text {
 				detail += fmt.Sprintf(t(" · %d 字节", " · %d bytes"), state.bytes)
-				if !state.compact {
-					label = detail
-				}
+
 			}
 			if state.err != "" {
 				label, ink = state.err, p.Red
@@ -571,34 +582,147 @@ func (a *App) previewHeaderBar() {
 			}
 			ui.Text(label).Style(s.FontSize(metaFont), s.TextColor(ink), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(a.previewPath + "\n" + detail)
 		})
-		if !text {
-			return
-		}
-		if isMarkdownPath(a.previewPath) {
-			watchUI(func() bool { return bar.Bounds().W < 370 }, func(compact bool) {
-				if !compact {
+		watchUI(func() bool { return bar.Bounds().W < 420 }, func(compact bool) {
+			if text && isDocumentPreviewPath(a.previewPath) {
+				if compact {
+					label := t("预览", "Preview")
+					if a.previewMarkdownPreview {
+						label = t("源码", "Source")
+					}
+					a.headerButton("code", label, false, func() {
+						a.previewMarkdownPreview = !a.previewMarkdownPreview
+						a.readerFocus = !a.previewMarkdownPreview
+					})
+				} else {
 					a.markdownModeToggle()
-					return
 				}
-				label := t("预览", "Preview")
-				if a.previewMarkdownPreview {
-					label = t("源码", "Source")
-				}
-				a.toggleButton("code", label, !a.previewMarkdownPreview, func() {
-					a.previewMarkdownPreview = !a.previewMarkdownPreview
-					a.readerFocus = !a.previewMarkdownPreview
-				}).Tooltip(label)
-			})
-		}
-		watchUI(func() bool { return a.readerWrap }, func(wrap bool) {
-			label := t("换行", "Wrap")
-			a.toggleButton("wrap", label, wrap, a.toggleReaderWrap).Tooltip(label)
+			}
+			a.desktopFileActions(tab, text)
+			if tab != nil && !tab.external && text {
+				a.desktopFileTool("git-branch", "Diff", compact, false, func() { a.openReaderDiff(tab) })
+				watchUI(a.previewDirty, func(dirty bool) {
+					a.desktopFileTool("save", t("保存", "Save"), compact, !dirty, a.savePreview).Tooltip(t("保存（⌘S）", "Save (⌘S)"))
+				})
+			}
 		})
-		find := t("在文件里搜索（⌘F）", "Find in file (⌘F)")
-		a.iconButton("search", find, func() { a.previewEditor().Run(editor.Find) }).Tooltip(find)
-		ui.Box().Style(s.Width(1), s.Height(14), s.NoShrink(true), s.Background(p.Separator))
-		a.previewFileActions()
 	})
+}
+
+// openReaderDiff queries only the repository that owns this file.
+func (a *App) openReaderDiff(tab *readerTab) {
+	if tab == nil || tab.external {
+		return
+	}
+	pr, ok := a.project(tab.projectID)
+	if !ok {
+		return
+	}
+	full := filepath.Join(pr.Path, tab.path)
+	if filepath.IsAbs(tab.path) {
+		full = tab.path
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), gitReadTimeout)
+		defer cancel()
+		status, err := a.gitForProject(pr).ReadStatus(ctx, filepath.Dir(full))
+		root := status.RepositoryRoot
+		if root == "" {
+			root = pr.Path
+		}
+		rel, relErr := filepath.Rel(root, full)
+		var found *protocol.GitFileChange
+		if err == nil && relErr == nil {
+			for _, change := range status.Changes {
+				if filepath.Clean(change.Path) == filepath.Clean(rel) {
+					ch := change
+					found = &ch
+					if ch.Area == protocol.GitAreaUnstaged {
+						break
+					}
+				}
+			}
+		}
+		a.post(func() {
+			if a.mode() != workspace.Code || a.currentReaderTab() != tab {
+				return
+			}
+			if found == nil {
+				toast := ui.Toast{Title: t("该文件没有 Git 变更", "No Git changes for this file"), Timeout: 3 * time.Second}
+				if err != nil {
+					toast.Title = t("读取 Git 变更失败", "Could not read Git changes")
+					toast.Description = err.Error()
+					toast.Type = "error"
+				}
+				a.notifyToast(toast)
+				return
+			}
+			repo := pr
+			repo.Path = root
+			a.jumpToMode(workspace.Git, "")
+			a.ensureWorkbench()
+			a.openWBPreviewDiff(repo, *found)
+		})
+	}()
+}
+
+func (a *App) desktopFileTool(icon, label string, compact, disabled bool, run func()) ui.Element {
+	p := a.palette
+	if compact {
+		return a.headerButton(icon, label, false, run).Disabled(disabled)
+	}
+	ink := p.Muted
+	if disabled {
+		ink = p.Faint
+	}
+	row := ui.ButtonBase().Style(s.Height(28), s.Padding(0, 7), s.Gap(6), s.Radius(5), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(p.Hover))).Label(label).Disabled(disabled)
+	row.Children(func() {
+		ui.Icon(Chrome(icon)).Style(s.Width(14), s.Height(14), s.TextColor(ink))
+		ui.Text(label).Style(s.FontSize(12), s.FontWeight(400), s.TextColor(ink))
+	})
+	row.OnClick(run)
+	return row
+}
+
+func (a *App) desktopFileActions(tab *readerTab, text bool) {
+	if tab == nil {
+		return
+	}
+	actions := []desktopAction{}
+	if text {
+		actions = append(actions,
+			desktopAction{icon: "wrap", label: t("换行", "Wrap"), checked: a.readerWrap, run: a.toggleReaderWrap},
+			desktopAction{icon: "search", label: t("在文件里搜索（⌘F）", "Find in file (⌘F)"), run: func() {
+				if a.previewMarkdownPreview && isDocumentPreviewPath(a.previewPath) {
+					a.previewMarkdownPreview = false
+					a.readerFocus = true
+				}
+				a.previewEditor().Run(editor.Find)
+			}},
+			desktopAction{icon: "copy", label: t("复制内容", "Copy content"), run: func() {
+				text := a.preview.Text
+				if a.reader != nil && a.readerPath == a.previewPath {
+					text = a.reader.Buffer.String()
+				}
+				ui.Current().WriteClipboard(text)
+			}},
+			desktopAction{icon: "bot", label: t("引用到 Agent（⌘L）", "Quote in Agent (⌘L)"), run: func() { a.quoteEditor(tab) }},
+		)
+	}
+	actions = append(actions, desktopAction{icon: "link", label: t("复制路径", "Copy Path"), run: func() { ui.Current().WriteClipboard(a.readerTabAbsPath(tab)) }})
+	if !tab.external {
+		if pr, ok := a.project(tab.projectID); ok {
+			if pr.Remote == "" {
+				actions = append(actions, desktopAction{icon: "folder-open", label: t("在访达中显示", "Reveal in Finder"), run: func() { a.revealEntry(pr, tab.path) }})
+			}
+			actions = append(actions, desktopAction{icon: "arrow-up", label: t("用其他应用打开", "Open in another app"), run: func() { a.openEntryExternal(pr, tab.path) }}, desktopAction{icon: "arrow-down", label: t("下载 / 另存为…", "Download / Save as…"), run: func() { a.downloadEntry(pr, tab.path) }})
+			if !text {
+				actions = append(actions, desktopAction{icon: "git-branch", label: "Diff", run: func() { a.openReaderDiff(tab) }})
+			}
+		}
+	}
+	actions = append(actions, desktopAction{icon: "refresh", label: t("刷新（重新读取磁盘）", "Reload from disk"), run: func() { a.checkReaderDisk(tab, true) }})
+	menu := a.headerButton("ellipsis", t("文件操作", "File actions"), false, nil)
+	a.desktopActionSheet(menu, t("文件操作", "File actions"), func() []desktopAction { return actions })
 }
 
 func (a *App) readerConflictBanner() {
@@ -662,8 +786,12 @@ func (a *App) previewFooterAfterConflict() {
 			ui.Text(a.previewErr).Style(s.FontSize(12), s.TextColor(p.Red), s.Padding(16))
 		case a.previewImage != nil:
 			ui.Image(func() ui.ImageSource { return a.previewImage }).Fit(ui.Contain).Style(s.Grow(1), s.Padding(12))
-		case isCSVPath(a.previewPath) && a.preview.Text != "":
-			csvTable(a.previewPath, a.preview.Text)
+		case isCSVPath(a.previewPath) && a.previewMarkdownPreview && (a.preview.Text != "" || a.reader != nil):
+			text := a.preview.Text
+			if a.reader != nil && a.readerPath == a.previewPath {
+				text = a.reader.Buffer.String()
+			}
+			ui.ScrollView().TrackScroll(a.scrollState("preview-csv:"+a.previewPath)).Style(s.Grow(1), s.Padding(14)).Children(func() { csvTable(a.previewPath, text) })
 		case isMarkdownPath(a.previewPath) && a.previewMarkdownPreview && a.preview.Text != "":
 			a.previewMarkdownBody()
 		// A new file is empty and read: the editor is where its first line
@@ -967,8 +1095,11 @@ func languageDisplayName(id string) string {
 func (a *App) readerTabChip(tab *readerTab) {
 	p := a.palette
 	active := a.readerActive == tab && a.frontKind() == "reader"
-	name := filepath.Base(tab.path)
-	chip := panelTab(p, active).Style(s.MinWidth(96))
+	name := a.readerTabDisplayName(tab)
+	chip := ui.Row().Style(s.Height(41), s.MinWidth(96), s.MaxWidth(220), s.Padding(0, 10), s.Gap(7), s.Align(s.Center), s.Hover(s.Background(p.Hover)))
+	if active {
+		chip.Style(s.Background(p.Drawer))
+	}
 	if a.readerTabReveal == tab {
 		// Keep the file just chosen on screen: the strip scrolls to show it.
 		chip.ScrollIntoView(ui.ScrollIntoViewOptions{})
@@ -976,12 +1107,15 @@ func (a *App) readerTabChip(tab *readerTab) {
 	}
 	hovered := ui.NewSignal(false)
 	chip.Children(func() {
-		ui.Image(FileIcon(tab.path, false, false, p.Dark)).Style(s.Width(12), s.Height(12))
+		if active {
+			ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Height(2), s.Background(p.Brand))
+		}
+
 		ink := p.Muted
 		if active {
 			ink = p.Ink
 		}
-		ui.Text(name).Style(s.Italic(tab.transient), s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(name)
+		ui.Text(name).Style(s.Italic(tab.transient), s.FontSize(12), s.TextColor(ink), s.Grow(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(a.readerTabTooltip(tab))
 		if tab.external {
 			ui.Text(t("只读", "RO")).Style(s.FontSize(9), s.TextColor(p.Faint))
 		}
@@ -1026,32 +1160,31 @@ func (a *App) readerTabChip(tab *readerTab) {
 // note opens as its rendered page, and the source is one click away.
 func (a *App) markdownModeToggle() {
 	p := a.palette
-	ui.Row().Style(s.Height(toolButtonSize), s.Padding(1), s.Radius(7), s.Gap(1), s.Background(p.Chip), s.Align(s.Center)).Children(func() {
-		segment := func(label string, on bool, run func()) {
-			button := ui.Row().Style(s.Height(toolButtonSize-4), s.Padding(0, 8), s.Radius(6), s.Align(s.Center)).Label(label)
+	ui.Row().Style(s.Height(28), s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		for _, choice := range []struct {
+			label   string
+			preview bool
+		}{{t("预览", "Preview"), true}, {t("源码", "Source"), false}} {
+			choice := choice
+			on := a.previewMarkdownPreview == choice.preview
 			ink := p.Muted
 			if on {
-				button.Style(s.Background(p.Surface))
-				ink = p.Ink
-			} else {
-				button.Style(s.Hover(s.Background(p.Hover)))
+				ink = p.Brand
 			}
-			button.Children(func() {
-				ui.Text(label).Style(s.FontSize(11), s.TextColor(ink))
+			btn := ui.ButtonBase().Style(s.Height(28), s.Padding(0, 7), s.Align(s.Center), s.Justify(s.Center), s.Radius(5), s.Hover(s.Background(p.Hover))).Label(choice.label)
+			btn.Children(func() {
+				ui.Text(choice.label).Style(s.FontSize(12), s.TextColor(ink))
+				if on {
+					ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Left(5), s.Right(5), s.Height(2), s.Background(p.Brand))
+				}
 			})
-			button.OnClick(func() {
-				if !on {
-					run()
+			btn.OnClick(func() {
+				a.previewMarkdownPreview = choice.preview
+				if !choice.preview {
+					a.readerFocus = true
 				}
 			})
 		}
-		segment(t("预览", "Preview"), a.previewMarkdownPreview, func() {
-			a.previewMarkdownPreview = true
-		})
-		segment(t("源码", "Source"), !a.previewMarkdownPreview, func() {
-			a.previewMarkdownPreview = false
-			a.readerFocus = true
-		})
 	})
 }
 
@@ -1096,6 +1229,15 @@ func (a *App) cardEditorTheme() *editor.Theme {
 	theme := editor.DefaultTheme(a.palette.Theme())
 	theme.Background = ground
 	theme.ActiveLine = ground
+	if a.palette.Dark {
+		theme.Text = hex(0xE8E8E6)
+		theme.LineNumber = hex(0xA5A5A1)
+		for kind, color := range map[editor.TokenKind]uint32{editor.TokenKeyword: 0xE9A6D4, editor.TokenType: 0x91D0BD, editor.TokenFunction: 0x91D0BD, editor.TokenProperty: 0xA9C9E9, editor.TokenNumber: 0xA9C9E9, editor.TokenString: 0xE6B884, editor.TokenOperator: 0xE8E8E6, editor.TokenComment: 0x969A95} {
+			theme.Tokens[kind].Color = hex(color)
+		}
+		theme.Added = hex(0x6DA88E)
+		theme.Deleted = hex(0xB76F71)
+	}
 	if theme.Cursor == ground {
 		// A theme whose caret is the ground would hide it on a card.
 		theme.Cursor = a.palette.Ink

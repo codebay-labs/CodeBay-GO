@@ -84,8 +84,9 @@ type channelsTestDaemon struct {
 	serverConn net.Conn
 	pipeDone   chan struct{}
 
-	mu      sync.Mutex
-	methods map[string]int
+	mu           sync.Mutex
+	methods      map[string]int
+	beforeMethod func(string)
 
 	qmu        sync.Mutex
 	qcond      *sync.Cond
@@ -266,7 +267,11 @@ func (h *channelsTestDaemon) pipeLoop(reg *rpc.Registry, conn net.Conn) {
 		_ = json.Unmarshal(frame.Payload, &head)
 		h.mu.Lock()
 		h.methods[head.Method]++
+		hook := h.beforeMethod
 		h.mu.Unlock()
+		if hook != nil {
+			hook(head.Method)
+		}
 		ctx := protocol.WithCaller(context.Background(), &protocol.CallerContext{Kind: protocol.CallerLocalIPC})
 		reply := reg.Handle(ctx, frame.Payload)
 		if err := ipc.WriteFrame(conn, ipc.Frame{Type: ipc.TypeRPC, Payload: reply}); err != nil {

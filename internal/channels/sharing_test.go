@@ -46,8 +46,9 @@ func TestChannelSharingScopeAndTextRecall(t *testing.T) {
 
 func TestChannelSharingIndependentFilters(t *testing.T) {
 	h, d, c, top, a, b := team(t)
+	c = workerChannel(t, h, c)
 	ctx := context.Background()
-	h.SendUserMessage(ctx, c.ID, top.ID, "user-data")
+	h.SendUserMessageWithMentions(ctx, c.ID, top.ID, "user-data", []string{a.ID}, nil)
 	first, _ := d.pop()
 	ticket := channelmcp.Ticket{ID: first.SessionKey, Turn: first.MessageID}
 	call := func(name string, args channelmcp.Args, data string) channelmcp.Result {
